@@ -186,7 +186,7 @@ const PdfThumbnailItem = React.memo(({
 });
 
 // -------------------------------------------------------------
-// Subcomponent: Individual PDF Page Item for continuous vertical scroll (រូប១)
+// Subcomponent: Individual PDF Page Item for continuous vertical scroll
 // Pre-calculates exact height to eliminate scroll jumping and flickering
 // -------------------------------------------------------------
 interface PdfPageItemProps {
@@ -395,7 +395,7 @@ export default function VisualPdfViewer({
   // 100% zoom = 1.35x base point size (approx 803px width, standard optimal reading width)
   const scale = (zoomPercent / 100) * 1.35;
 
-  // Zoom handlers (រូបទី៣: អាចវាយបញ្ចូលលេខដើម្បីប្តូរកម្រិតបង្ហាញជា %)
+  // Zoom handlers
   const handleZoomIn = () => {
     const next = Math.min(300, Math.round((zoomPercent + 15) / 5) * 5);
     setZoomPercent(next);
@@ -727,47 +727,48 @@ export default function VisualPdfViewer({
     if (activeCanvas) {
       try {
         const dataUrl = activeCanvas.toDataURL('image/png');
-        const printWindow = window.open('', '_blank');
-        if (printWindow) {
-          printWindow.document.write(`
-            <!DOCTYPE html>
-            <html>
-              <head>
-                <title>${doc.title} - ទំព័រ ${currentPage}</title>
-                <style>
-                  body { margin: 0; display: flex; justify-content: center; align-items: center; background: #fff; }
-                  img { max-width: 100%; height: auto; }
-                  @media print {
-                    body { margin: 0; }
-                    img { width: 100%; }
-                  }
-                </style>
-              </head>
-              <body>
-                <img src="${dataUrl}" />
-              </body>
-            </html>
-          `);
-          printWindow.document.close();
-          printWindow.focus();
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        document.body.appendChild(iframe);
+
+        const docTitle = doc.title.replace(/[<>]/g, '');
+        iframe.srcdoc = `<!DOCTYPE html>
+<html>
+  <head>
+    <title>${docTitle} - ទំព័រ ${currentPage}</title>
+    <style>
+      body { margin: 0; display: flex; justify-content: center; align-items: center; background: #fff; }
+      img { max-width: 100%; height: auto; }
+      @media print { body { margin: 0; } img { width: 100%; } }
+    </style>
+  </head>
+  <body><img src="${dataUrl}" /></body>
+</html>`;
+        iframe.onload = () => {
           setTimeout(() => {
-            printWindow.print();
-          }, 400);
-          return;
-        }
+            try {
+              iframe.contentWindow?.focus();
+              iframe.contentWindow?.print();
+            } catch {
+              window.print();
+            }
+            setTimeout(() => {
+              if (iframe.parentNode) document.body.removeChild(iframe);
+            }, 1500);
+          }, 250);
+        };
+        return;
       } catch (e) {
-        console.warn('Canvas print failed, trying window.open:', e);
+        console.warn('Canvas print failed:', e);
       }
     }
 
-    const urlToUse = resolvedUrl || doc.fileUrl;
-    if (urlToUse && !urlToUse.startsWith('data:')) {
-      const printWindow = window.open(urlToUse, '_blank');
-      if (printWindow) {
-        printWindow.focus();
-        printWindow.print();
-      }
-    }
+    window.print();
   };
 
   const handleRotate = () => {
@@ -905,7 +906,7 @@ export default function VisualPdfViewer({
             </button>
           )}
 
-          {/* Zoom controls with percentage input (រូបទី៣: អាចវាយបញ្ចូលលេខដើម្បីប្ដូរកម្រិតបង្ហាញជា %) */}
+          {/* Zoom controls with percentage input */}
           {!isGoogleDrive && (
             <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800/90 px-1.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
               <button

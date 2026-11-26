@@ -30,7 +30,6 @@ import {
   HelpCircle,
   Sliders,
   Upload,
-  Key,
   Award,
   Compass,
   Cpu,
@@ -39,12 +38,14 @@ import {
   Paperclip,
   Brain,
   Flame,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Square
 } from 'lucide-react';
 import { formatGoogleDriveImageUrl, DEFAULT_GOOGLE_DRIVE_LOGO_LINK } from '../lib/driveUtils';
 import { removeWhiteBackgroundFromDataUrl } from '../lib/imageUtils';
 import { useLanguage } from '../context/LanguageContext';
-import { generateQuestions, getSavedApiKey, saveApiKey, FileData } from '../lib/gemini';
+import { generateQuestions, stopGenerateQuestions, FileData } from '../lib/gemini';
+import { appToast } from '../lib/toast';
 import { useConfirm } from '../context/ConfirmContext.tsx';
 import { PREBUILT_LESSONS } from '../lib/templates';
 import { Question, ClassInfo, QuizSubject } from '../types';
@@ -74,26 +75,26 @@ import {
 } from 'docx';
 
 export const AVAILABLE_FONTS = [
-  { id: 'Khmer OS', name: 'Khmer OS', cssValue: "'Khmer OS', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
-  { id: 'Khmer OS Content', name: 'Khmer OS Content', cssValue: "'Khmer OS Content', 'Content', sans-serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
-  { id: 'Khmer OS Siemreap', name: 'Khmer OS Siemreap', cssValue: "'Khmer OS Siemreap', 'Siemreap', sans-serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
-  { id: 'Khmer OS Battambang', name: 'Khmer OS Battambang', cssValue: "'Khmer OS Battambang', 'Battambang', sans-serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
-  { id: 'Khmer OS Muol Light', name: 'Khmer OS Muol Light', cssValue: "'Khmer OS Muol Light', 'Moul', sans-serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
-  { id: 'Khmer OS Muol', name: 'Khmer OS Muol', cssValue: "'Khmer OS Muol', 'Moul', sans-serif", wordFontName: 'Khmer OS Muol', googleFontId: 'Moul' },
-  { id: 'Battambang', name: 'បាត់ដំបង (Battambang)', cssValue: "'Battambang', 'Khmer OS Battambang', sans-serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
-  { id: 'Moul', name: 'អក្សរមូល (Moul)', cssValue: "'Moul', 'Khmer OS Muol Light', sans-serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
-  { id: 'Ang DaunTep', name: 'សន្លឹកសៀវភៅ (Ang DaunTep)', cssValue: "'Ang DaunTep', 'AngDaunTep', 'Khmer OS Ang DaunTep', sans-serif", wordFontName: 'Khmer OS Ang DaunTep', googleFontId: 'AngDaunTep' },
-  { id: 'Content', name: 'មាតិកា (Content)', cssValue: "'Content', 'Khmer OS Content', sans-serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
-  { id: 'Kantumruy Pro', name: 'កន្ទុយរុយ (Kantumruy Pro)', cssValue: "'Kantumruy Pro', sans-serif", wordFontName: 'Kantumruy Pro', googleFontId: 'Kantumruy Pro' },
-  { id: 'Siemreap', name: 'សៀមរាប (Siemreap)', cssValue: "'Siemreap', sans-serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
-  { id: 'Hanuman', name: 'ហនុមាន (Hanuman)', cssValue: "'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
-  { id: 'Nokora', name: 'នគរ (Nokora)', cssValue: "'Nokora', serif", wordFontName: 'Khmer OS Bokor', googleFontId: 'Nokora' },
-  { id: 'Odor Mean Chey', name: 'ឧត្តរមានជ័យ (Odor)', cssValue: "'Odor Mean Chey', sans-serif", wordFontName: 'Khmer OS Metal Chrieng', googleFontId: 'Odor Mean Chey' },
-  { id: 'Preahvihear', name: 'ព្រះវិហារ (Preahvihear)', cssValue: "'Preahvihear', sans-serif", wordFontName: 'Khmer OS Freehand', googleFontId: 'Preahvihear' },
-  { id: 'Koulen', name: 'កូលែន (Koulen)', cssValue: "'Koulen', sans-serif", wordFontName: 'Koulen', googleFontId: 'Koulen' },
-  { id: 'Angkor', name: 'អង្គរ (Angkor)', cssValue: "'Angkor', display", wordFontName: 'Angkor', googleFontId: 'Angkor' },
-  { id: 'Bokor', name: 'បូកគោ (Bokor)', cssValue: "'Bokor', display", wordFontName: 'Bokor', googleFontId: 'Bokor' },
-  { id: 'Fasthand', name: 'ដៃរហ័ស (Fasthand)', cssValue: "'Fasthand', cursive", wordFontName: 'Fasthand', googleFontId: 'Fasthand' }
+  { id: 'Khmer OS', name: 'Khmer OS', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
+  { id: 'Khmer OS Content', name: 'Khmer OS Content', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Content', 'Content', serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
+  { id: 'Khmer OS Siemreap', name: 'Khmer OS Siemreap', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Siemreap', 'Siemreap', serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
+  { id: 'Khmer OS Battambang', name: 'Khmer OS Battambang', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Battambang', 'Battambang', serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
+  { id: 'Khmer OS Muol Light', name: 'Khmer OS Muol Light', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Muol Light', 'Moul', serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
+  { id: 'Khmer OS Muol', name: 'Khmer OS Muol', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Muol', 'Moul', serif", wordFontName: 'Khmer OS Muol', googleFontId: 'Moul' },
+  { id: 'Battambang', name: 'បាត់ដំបង (Battambang)', cssValue: "'Times New Roman', 'Tinos', 'Battambang', 'Khmer OS Battambang', serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
+  { id: 'Moul', name: 'អក្សរមូល (Moul)', cssValue: "'Times New Roman', 'Tinos', 'Moul', 'Khmer OS Muol Light', serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
+  { id: 'Ang DaunTep', name: 'សន្លឹកសៀវភៅ (Ang DaunTep)', cssValue: "'Times New Roman', 'Tinos', 'Ang DaunTep', 'AngDaunTep', 'Khmer OS Ang DaunTep', serif", wordFontName: 'Khmer OS Ang DaunTep', googleFontId: 'AngDaunTep' },
+  { id: 'Content', name: 'មាតិកា (Content)', cssValue: "'Times New Roman', 'Tinos', 'Content', 'Khmer OS Content', serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
+  { id: 'Kantumruy Pro', name: 'កន្ទុយរុយ (Kantumruy Pro)', cssValue: "'Times New Roman', 'Tinos', 'Kantumruy Pro', serif", wordFontName: 'Kantumruy Pro', googleFontId: 'Kantumruy Pro' },
+  { id: 'Siemreap', name: 'សៀមរាប (Siemreap)', cssValue: "'Times New Roman', 'Tinos', 'Siemreap', serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
+  { id: 'Hanuman', name: 'ហនុមាន (Hanuman)', cssValue: "'Times New Roman', 'Tinos', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
+  { id: 'Nokora', name: 'នគរ (Nokora)', cssValue: "'Times New Roman', 'Tinos', 'Nokora', serif", wordFontName: 'Khmer OS Bokor', googleFontId: 'Nokora' },
+  { id: 'Odor Mean Chey', name: 'ឧត្តរមានជ័យ (Odor)', cssValue: "'Times New Roman', 'Tinos', 'Odor Mean Chey', serif", wordFontName: 'Khmer OS Metal Chrieng', googleFontId: 'Odor Mean Chey' },
+  { id: 'Preahvihear', name: 'ព្រះវិហារ (Preahvihear)', cssValue: "'Times New Roman', 'Tinos', 'Preahvihear', serif", wordFontName: 'Khmer OS Freehand', googleFontId: 'Preahvihear' },
+  { id: 'Koulen', name: 'កូលែន (Koulen)', cssValue: "'Times New Roman', 'Tinos', 'Koulen', serif", wordFontName: 'Koulen', googleFontId: 'Koulen' },
+  { id: 'Angkor', name: 'អង្គរ (Angkor)', cssValue: "'Times New Roman', 'Tinos', 'Angkor', display", wordFontName: 'Angkor', googleFontId: 'Angkor' },
+  { id: 'Bokor', name: 'បូកគោ (Bokor)', cssValue: "'Times New Roman', 'Tinos', 'Bokor', display", wordFontName: 'Bokor', googleFontId: 'Bokor' },
+  { id: 'Fasthand', name: 'ដៃរហ័ស (Fasthand)', cssValue: "'Times New Roman', 'Tinos', 'Fasthand', cursive", wordFontName: 'Fasthand', googleFontId: 'Fasthand' }
 ];
 
 export const FONT_SIZES = [5, 6, 7, 8, 9, 10, 10.5, 11, 11.5, 12, 13, 14, 15, 16, 18, 20, 24];
@@ -271,20 +272,17 @@ export const SECTION_PRESETS: ExamSectionPreset[] = [
     name: 'ផ្តោតលើលំហាត់ STEM',
     desc: 'QCM 4, ផ្គូផ្គង 2, បំពេញ 2, ទ្រឹស្ដី 2, លំហាត់ 5 (សរុប 15)',
     icon: '🧮',
-    counts: { choice: 4, matching: 2, fill_blank: 2, theory: 2, exercise: 4 },
+    counts: { choice: 4, matching: 2, fill_blank: 2, theory: 2, exercise: 5 },
     points: { choice: 2, matching: 2, fill_blank: 2, theory: 2, exercise: 3 }
   }
 ];
 
-// Helper to detect demo questions so they are removed cleanly
+// Helper to detect demo questions so they are removed cleanly without deleting real teacher questions
 const isDemoQuestion = (q: ExamQuestion): boolean => {
   if (!q) return false;
   const demoIds = ['ep-p1', 'ep-p2', 'ep-p3', 'ep-p4', 'ep-p5', 'ep-c1', 'ep-c2', 'ep-c3', 'ep-c4', 'ep-c5'];
   if (demoIds.includes(q.id)) return true;
   if (q.id && (q.id.startsWith('ep-p') || q.id.startsWith('ep-c') || q.id.startsWith('demo-'))) return true;
-  if (q.text && (q.text.includes("Ohm's Law") || q.text.includes("ច្បាប់អូម") || q.text.includes("តង់ស្យុង U") || q.text.includes("អាស៊ីតក្លរួអ៊ីដ្រិច"))) {
-    return true;
-  }
   return false;
 };
 
@@ -382,8 +380,9 @@ export default function ExamsPanel({
       setSelectedExamToCopyId('');
       return;
     }
-    const key = `khmer_exams_${copySourceClassId}`;
-    const saved = localStorage.getItem(key);
+    const subjectKey = propActiveSubjectId ? `khmer_exams_${copySourceClassId}_${propActiveSubjectId}` : '';
+    const legacyKey = `khmer_exams_${copySourceClassId}`;
+    const saved = (subjectKey && localStorage.getItem(subjectKey)) || localStorage.getItem(legacyKey);
     if (saved) {
       try {
         const parsed: ExamPaper[] = JSON.parse(saved);
@@ -395,7 +394,7 @@ export default function ExamsPanel({
     } else {
       setSourceExams([]);
     }
-  }, [copySourceClassId]);
+  }, [copySourceClassId, propActiveSubjectId]);
 
   const handleCopyExamFromClass = () => {
     const examToClone = sourceExams.find(e => e.id === selectedExamToCopyId);
@@ -421,7 +420,7 @@ export default function ExamsPanel({
     saveState(updated);
     setSelectedExamId(clonedExam.id);
     setIsCopyModalOpen(false);
-    alert(`បានចម្លងវិញ្ញាសា «${examToClone.title}» ចូលក្នុងថ្នាក់ ${activeClassName} ដោយជោគជ័យ!`);
+    appToast(`បានចម្លងវិញ្ញាសា «${examToClone.title}» ចូលក្នុងថ្នាក់ ${activeClassName} ដោយជោគជ័យ!`, 'success');
   };
 
   // Edit Exams Modal (Creator / Metadata editor)
@@ -562,12 +561,34 @@ export default function ExamsPanel({
       const applyCloudExams = (rawExams: any[]) => {
         if (!Array.isArray(rawExams)) return;
         const formatted = sanitizeExams(rawExams, defaultSchool);
-        setExams(formatted);
-        safeSetJSON(key, formatted);
-        setSelectedExamId(prevId => {
-          if (prevId && formatted.some((e: any) => e.id === prevId)) return prevId;
-          const cloudMatched = formatted.filter((e: any) => e.type === activeType);
-          return cloudMatched[0]?.id || formatted[0]?.id || '';
+        setExams(prevLocal => {
+          // Never wipe non-empty local exams with an empty cloud array
+          if (formatted.length === 0 && prevLocal.length > 0) {
+            return prevLocal;
+          }
+          // Merge local and cloud exams by ID so newly created local exams are never overwritten
+          const mergedMap = new Map<string, ExamPaper>();
+          formatted.forEach(e => mergedMap.set(e.id, e));
+          prevLocal.forEach(localExam => {
+            if (!mergedMap.has(localExam.id)) {
+              mergedMap.set(localExam.id, localExam);
+            } else {
+              const cloudExam = mergedMap.get(localExam.id)!;
+              const localQCount = (localExam.subjects || []).reduce((acc, s) => acc + (s.questions?.length || 0), 0);
+              const cloudQCount = (cloudExam.subjects || []).reduce((acc, s) => acc + (s.questions?.length || 0), 0);
+              if (localQCount > cloudQCount || (localExam.subjects?.length || 0) > (cloudExam.subjects?.length || 0)) {
+                mergedMap.set(localExam.id, localExam);
+              }
+            }
+          });
+          const merged = Array.from(mergedMap.values());
+          safeSetJSON(key, merged);
+          setSelectedExamId(prevId => {
+            if (prevId && merged.some((e: any) => e.id === prevId)) return prevId;
+            const cloudMatched = merged.filter((e: any) => e.type === activeType);
+            return cloudMatched[0]?.id || merged[0]?.id || '';
+          });
+          return merged;
         });
       };
 
@@ -649,8 +670,6 @@ export default function ExamsPanel({
   const [expertAiUploadedOfficeFiles, setExpertAiUploadedOfficeFiles] = useState<FileData[]>([]);
   const [isExpertDragging, setIsExpertDragging] = useState(false);
   const expertFileInputRef = useRef<HTMLInputElement>(null);
-  const [expertAiApiKeyInput, setExpertAiApiKeyInput] = useState(() => getSavedApiKey() || '');
-  const [expertAiShowKeyInput, setExpertAiShowKeyInput] = useState(false);
   const [isExpertGenerating, setIsExpertGenerating] = useState(false);
 
   // Sync default grade and subject when active exam/classroom shifts
@@ -796,17 +815,12 @@ export default function ExamsPanel({
   };
 
   const handleExpertAiGenerate = async () => {
-    if (!activeExam) {
-      alert("សូមជ្រើសរើស ឬបង្កើតវិញ្ញាសារប្រឡងជាមុនសិន!");
-      return;
-    }
-
     const totalCountToRequest = expertAiSectionMode === 'by_section'
       ? (expertAiSectionCounts.choice + expertAiSectionCounts.matching + expertAiSectionCounts.fill_blank + expertAiSectionCounts.theory + expertAiSectionCounts.exercise)
       : expertAiCount;
 
     if (totalCountToRequest <= 0) {
-      alert("សូមកំណត់ចំនួនសំណួរយ៉ាងហោចណាស់ ១ សំណួរ ឬ ១ លំហាត់!");
+      appToast("សូមកំណត់ចំនួនសំណួរយ៉ាងហោចណាស់ ១ សំណួរ ឬ ១ លំហាត់!", 'warning');
       return;
     }
 
@@ -854,62 +868,114 @@ export default function ExamsPanel({
             ? (expertAiSectionPoints[cat as keyof typeof expertAiSectionPoints] || expertAiPointsPerQuestion || 2)
             : (g.points || expertAiPointsPerQuestion || 2);
 
+          const rawOpts = Array.isArray(g.options) && g.options.length > 0 ? [...g.options] : [];
+          const stepByStep = String(g.solutionStepByStep || '').trim();
+          const expl = String(g.explanation || '').trim();
+          const fullModelAnswer = [stepByStep, expl].filter(Boolean).join('\n');
+
+          if ((cat === 'theory' || cat === 'exercise') && fullModelAnswer && rawOpts.length <= 1) {
+            if (rawOpts.length === 0 || (rawOpts[0] && rawOpts[0].length < fullModelAnswer.length)) {
+              rawOpts[0] = fullModelAnswer;
+            }
+          }
+
           return {
             id: `eq-ai-expert-${Date.now()}-${idx}-${Math.random()}`,
             text: g.text,
-            options: g.options || [],
+            options: rawOpts,
             correctIndex: typeof g.correctIndex === 'number' ? g.correctIndex : 0,
             questionType: (g.questionType === 'pisa' || expertAiQuestionType === 'pisa') ? 'pisa' : 'general',
             category: cat,
-            explanation: g.explanation || "",
+            explanation: expl || stepByStep || "",
             points: allocatedPoints
           };
         });
 
-        const updatedExams = exams.map(e => {
-          if (e.id === activeExam.id) {
-            const subjectIdx = e.subjects.findIndex(s => s.name === expertAiSubject);
-            let updatedSubjects = [...e.subjects];
+        let targetExamId = activeExam?.id || '';
+        let targetExamType: 'monthly' | 'semester' = activeExam?.type || expertAiExamType || activeType;
+        let targetSubId = '';
+        let updatedExams: ExamPaper[] = [];
 
-            if (subjectIdx !== -1) {
-              updatedSubjects[subjectIdx] = {
-                ...updatedSubjects[subjectIdx],
-                questions: [...updatedSubjects[subjectIdx].questions, ...mappedQuestions]
-              };
-            } else {
-              const newSub: ExamSubject = {
-                id: `sub-ai-${Date.now()}`,
+        if (!activeExam) {
+          targetExamId = `exam-${Date.now()}`;
+          targetSubId = `sub-ai-${Date.now()}`;
+          targetExamType = expertAiExamType || activeType;
+          const autoExam: ExamPaper = {
+            id: targetExamId,
+            title: `${targetExamType === 'monthly' ? 'វិញ្ញាសាប្រឡងប្រចាំខែ' : 'វិញ្ញាសាប្រឡងឆមាស'} - ${expertAiSubject}`,
+            type: targetExamType,
+            schoolName: defaultSchool,
+            timeLimit: '60 នាទី',
+            examDate: new Date().toISOString().slice(0, 10),
+            createdAt: Date.now(),
+            subjects: [
+              {
+                id: targetSubId,
                 name: expertAiSubject,
                 questions: mappedQuestions
-              };
-              updatedSubjects.push(newSub);
-            }
+              }
+            ]
+          };
+          unmarkExamAsDeleted(autoExam.id);
+          updatedExams = [autoExam, ...exams];
+        } else {
+          updatedExams = exams.map(e => {
+            if (e.id === activeExam.id) {
+              const subjectIdx = e.subjects.findIndex(s => s.name === expertAiSubject);
+              let updatedSubjects = [...e.subjects];
 
-            return {
-              ...e,
-              subjects: updatedSubjects
-            };
-          }
-          return e;
-        });
+              if (subjectIdx !== -1) {
+                targetSubId = updatedSubjects[subjectIdx].id;
+                updatedSubjects[subjectIdx] = {
+                  ...updatedSubjects[subjectIdx],
+                  questions: [...updatedSubjects[subjectIdx].questions, ...mappedQuestions]
+                };
+              } else {
+                targetSubId = `sub-ai-${Date.now()}`;
+                const newSub: ExamSubject = {
+                  id: targetSubId,
+                  name: expertAiSubject,
+                  questions: mappedQuestions
+                };
+                updatedSubjects.push(newSub);
+              }
+
+              return {
+                ...e,
+                subjects: updatedSubjects
+              };
+            }
+            return e;
+          });
+        }
 
         saveState(updatedExams);
-        alert(`សំណួរ & លំហាត់ជំនាញ AI MoEYS ចំនួន ${mappedQuestions.length} ត្រូវ​បាន​បង្កើត និង​បញ្ចូល​ទៅ​ក្នុង​មុខ​វិជ្ជា «${expertAiSubject}» នៃវិញ្ញាសាដោយជោគជ័យ!`);
+        setActiveType(targetExamType);
+        if (targetExamId) setSelectedExamId(targetExamId);
+        if (targetSubId) setActiveSubjectId(targetSubId);
+        appToast(`សំណួរ & លំហាត់ជំនាញ AI MoEYS ចំនួន ${mappedQuestions.length} ត្រូវបានបង្កើត និងបញ្ចូលទៅក្នុងមុខវិជ្ជា «${expertAiSubject}» ដោយជោគជ័យ!`, 'success');
         setIsExpertAiModalOpen(false);
       } else {
         throw new Error("No questions returned");
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort')) {
+        return;
+      }
       console.error(err);
-      alert(`កំហុសក្នុងការបង្កើត៖ ${err?.message || "សូមពិនិត្យមើលការភ្ជាប់ ឬ សោ API Key!"}`);
+      appToast(`កំហុសក្នុងការបង្កើត៖ ${err?.message || "សូមព្យាយាមម្ដងទៀត"}`, 'error');
     } finally {
       setIsExpertGenerating(false);
     }
   };
 
+  const handleStopExpertGenerate = () => {
+    stopGenerateQuestions();
+    setIsExpertGenerating(false);
+  };
+
   // Gemini AI state
   const [isAiGenerating, setIsAiGenerating] = useState(false);
-  const [aiApiKeyInput, setAiApiKeyInput] = useState(getSavedApiKey() || '');
   const [showAiConfig, setShowAiConfig] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('សូមបង្កើតសំណួរជ្រើសរើសចម្លើយ ៥ សំណួរអំពីមេរៀននេះ');
 
@@ -942,26 +1008,35 @@ export default function ExamsPanel({
   // Create new exam paper
   const handleCreateExam = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    const initialSubName = propActiveSubjectName || expertAiSubject || 'គណិតវិទ្យា';
+    const finalTitle = newTitle.trim() || `${newType === 'monthly' ? 'វិញ្ញាសាប្រឡងប្រចាំខែ' : 'វិញ្ញាសាប្រឡងឆមាស'} - ${initialSubName}`;
+    const defaultSub: ExamSubject = {
+      id: `sub-init-${Date.now()}`,
+      name: initialSubName,
+      questions: []
+    };
 
     const newExam: ExamPaper = {
       id: `exam-${Date.now()}`,
-      title: newTitle.trim(),
+      title: finalTitle,
       type: newType,
       schoolName: newSchool.trim() || defaultSchool,
       timeLimit: newTime.trim() || '60 នាទី',
       examDate: newDate,
       createdAt: Date.now(),
-      subjects: []
+      subjects: [defaultSub]
     };
 
     const updated = [newExam, ...exams];
     unmarkExamAsDeleted(newExam.id);
     saveState(updated);
+    setActiveType(newType);
     setSelectedExamId(newExam.id);
+    setActiveSubjectId(defaultSub.id);
     setIsCreateModalOpen(false);
     // Reset inputs
     setNewTitle('');
+    appToast(`បានបង្កើតវិញ្ញាសាថ្មី «${finalTitle}» ដោយជោគជ័យ!`, 'success');
   };
 
   // Edit current exam title or meta details inline
@@ -1093,11 +1168,64 @@ export default function ExamsPanel({
     });
   };
 
-  // Edit questions handler - open modal
+  // Edit questions handler - open modal (auto-creates exam/subject if none exists yet)
   const openQuestionsEditor = () => {
-    const actSub = activeExam?.subjects.find(s => s.id === activeSubjectId);
-    if (!actSub) return;
-    setLocalQuestions(JSON.parse(JSON.stringify(actSub.questions)));
+    const starterQuestion: ExamQuestion = {
+      id: `eq-added-${Date.now()}-${Math.random()}`,
+      text: 'សំណួរទី ១...',
+      options: ['ជម្រើសចម្លើយ ទី ១', 'ជម្រើសចម្លើយ ទី ២', 'ជម្រើសចម្លើយ ទី ៣', 'ជម្រើសចម្លើយ ទី ៤'],
+      correctIndex: 0,
+      points: 2,
+      category: 'choice'
+    };
+
+    if (!activeExam) {
+      const initialSubName = propActiveSubjectName || expertAiSubject || 'គណិតវិទ្យា';
+      const defaultSub: ExamSubject = {
+        id: `sub-init-${Date.now()}`,
+        name: initialSubName,
+        questions: [starterQuestion]
+      };
+      const autoExam: ExamPaper = {
+        id: `exam-${Date.now()}`,
+        title: `${activeType === 'monthly' ? 'វិញ្ញាសាប្រឡងប្រចាំខែ' : 'វិញ្ញាសាប្រឡងឆមាស'} - ${initialSubName}`,
+        type: activeType,
+        schoolName: defaultSchool,
+        timeLimit: '60 នាទី',
+        examDate: new Date().toISOString().slice(0, 10),
+        createdAt: Date.now(),
+        subjects: [defaultSub]
+      };
+      unmarkExamAsDeleted(autoExam.id);
+      const updated = [autoExam, ...exams];
+      saveState(updated);
+      setSelectedExamId(autoExam.id);
+      setActiveSubjectId(defaultSub.id);
+      setLocalQuestions([starterQuestion]);
+      setSelectedQIndex(0);
+      setIsEditQuestionsOpen(true);
+      return;
+    }
+
+    let actSub = activeExam.subjects.find(s => s.id === activeSubjectId) || activeExam.subjects[0];
+    if (!actSub) {
+      const initialSubName = propActiveSubjectName || expertAiSubject || 'គណិតវិទ្យា';
+      actSub = {
+        id: `sub-init-${Date.now()}`,
+        name: initialSubName,
+        questions: []
+      };
+      const updated = exams.map(e =>
+        e.id === activeExam.id ? { ...e, subjects: [actSub!] } : e
+      );
+      saveState(updated);
+    }
+
+    setActiveSubjectId(actSub.id);
+    const initialQuestions = actSub.questions && actSub.questions.length > 0
+      ? JSON.parse(JSON.stringify(actSub.questions))
+      : [starterQuestion];
+    setLocalQuestions(initialQuestions);
     setSelectedQIndex(0);
     setIsEditQuestionsOpen(true);
   };
@@ -1105,10 +1233,25 @@ export default function ExamsPanel({
   // Save edited questions
   const saveQuestionsEdits = () => {
     if (!activeExam) return;
+    const targetSubId = activeSubjectId || activeExam.subjects[0]?.id;
     const updated = exams.map(e => {
       if (e.id === activeExam.id) {
+        if (e.subjects.length === 0) {
+          const newSubId = `sub-init-${Date.now()}`;
+          setActiveSubjectId(newSubId);
+          return {
+            ...e,
+            subjects: [
+              {
+                id: newSubId,
+                name: propActiveSubjectName || expertAiSubject || 'គណិតវិទ្យា',
+                questions: localQuestions
+              }
+            ]
+          };
+        }
         const updatedSubjects = e.subjects.map(s => {
-          if (s.id === activeSubjectId) {
+          if (s.id === targetSubId) {
             return {
               ...s,
               questions: localQuestions
@@ -1126,6 +1269,7 @@ export default function ExamsPanel({
 
     saveState(updated);
     setIsEditQuestionsOpen(false);
+    appToast('បានរក្សាទុកសំណួរវិញ្ញាសាដោយជោគជ័យ!', 'success');
   };
 
   // Add question to temporary local list
@@ -1171,38 +1315,58 @@ export default function ExamsPanel({
 
   // AI Generation triggers
   const handleAiGenerate = async () => {
-    if (!getSavedApiKey() && !aiApiKeyInput.trim()) {
-      setShowAiConfig(true);
-      return;
-    }
-    
     setIsAiGenerating(true);
     try {
       const subjectName = activeExam?.subjects.find(s => s.id === activeSubjectId)?.name || 'ភាសាខ្មែរ';
-      const promptText = `សូមបង្កើតសំណួរជ្រើសរើសចម្លើយ (Multiple choice questions in Khmer) ចំនួន ៥ សំណួរ អំពី ${subjectName} ជំនាញវិទ្យាល័យ សម្រាប់ថ្នាក់ទី ${activeClassName}។ មុខវិជ្ជា៖ ${subjectName}។ ព័ត៌មានបន្ថែម៖ ${aiPrompt}។ លក្ខខណ្ឌចាំបាច់៖ សំណួរ និងជម្រើសចម្លើយត្រូវតែខ្លី ខ្លឹម ច្បាស់ ងាយយល់រហ័ស មិនវែងអន្លាយឡើយ។`;
-      
-      const generated = await generateQuestions(promptText, 5, [], [], [], 'general', 'khmer');
-      
+      const currentSelectedCategory = localQuestions[selectedQIndex]?.category || 'choice';
+      const generated = await generateQuestions({
+        lessonText: aiPrompt,
+        count: 5,
+        questionType: currentSelectedCategory === 'exercise' ? 'problem' : currentSelectedCategory === 'fill_blank' ? 'fill_blank' : 'qcm',
+        categoryCounts: {
+          choice: currentSelectedCategory === 'choice' ? 5 : 0,
+          matching: currentSelectedCategory === 'matching' ? 5 : 0,
+          fill_blank: currentSelectedCategory === 'fill_blank' ? 5 : 0,
+          theory: currentSelectedCategory === 'theory' ? 5 : 0,
+          exercise: currentSelectedCategory === 'exercise' ? 5 : 0,
+        },
+        pisaLanguage: 'khmer',
+        grade: activeClassName,
+        subject: subjectName
+      });
+
       if (generated && generated.length > 0) {
-        const mappedQuestions: ExamQuestion[] = generated.map((g, idx) => ({
-          id: `eq-ai-${Date.now()}-${idx}`,
-          text: g.text,
-          options: g.options,
-          correctIndex: g.correctIndex,
-          points: 2
-        }));
+        const mappedQuestions: ExamQuestion[] = generated.map((g, idx) => {
+          const cat = (g.category as any) || currentSelectedCategory;
+          const rawOpts = Array.isArray(g.options) && g.options.length > 0 ? [...g.options] : [];
+          const stepByStep = String(g.solutionStepByStep || '').trim();
+          const expl = String(g.explanation || '').trim();
+          const fullModelAnswer = [stepByStep, expl].filter(Boolean).join('\n');
+          if ((cat === 'theory' || cat === 'exercise') && fullModelAnswer && rawOpts.length === 0) {
+            rawOpts[0] = fullModelAnswer;
+          }
+          return {
+            id: `eq-ai-${Date.now()}-${idx}`,
+            text: g.text,
+            options: rawOpts,
+            correctIndex: typeof g.correctIndex === 'number' ? g.correctIndex : 0,
+            category: cat,
+            explanation: expl || stepByStep || "",
+            points: g.points || (cat === 'exercise' ? 10 : cat === 'theory' ? 5 : 2)
+          };
+        });
 
         setLocalQuestions(prev => [...prev, ...mappedQuestions]);
         setSelectedQIndex(localQuestions.length);
-        setIsAiGenerating(false);
-        alert('សំណួរ AI ចំនួន ៥ ត្រូវបានបង្កើតជោគជ័យ!');
+        appToast('សំណួរ AI ចំនួន ៥ ត្រូវបានបង្កើតជោគជ័យ!', 'success');
       } else {
         throw new Error("No questions returned");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      appToast(e?.message || 'កំហុសក្នុងការបង្កើតសំណួរ AI! សូមព្យាយាមម្តងទៀត។', 'error');
+    } finally {
       setIsAiGenerating(false);
-      alert('កំហុសក្នុងការបង្កើតសំណួរ AI! សូមពិនិត្យមើលសោ API Key របស់អ្នកស្រឡាញ់។');
     }
   };
 
@@ -1555,10 +1719,10 @@ export default function ExamsPanel({
           theoryAnsHtml = `
             <div style="margin-top: 10px; padding: 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; text-align: left; font-family: inherit;">
               <div style="font-size: 8.5pt; font-weight: bold; color: #065f46; margin-bottom: 6px; text-transform: uppercase;">● ចម្លើយគំរូ (Model Answer)</div>
-              <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${modelAns}</div>
-              ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] ? `
+              <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${renderFormulaToHtml(modelAns)}</div>
+              ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] && card.question.explanation !== modelAns ? `
                 <div style="font-size: 8.5pt; color: #64748b; margin-top: 8px; border-top: 1px dashed #d1fae5; padding-top: 6px; font-style: italic;">
-                  💡 ការពន្យល់បន្ថែម៖ ${card.question.explanation}
+                  💡 ការពន្យល់បន្ថែម៖ ${renderFormulaToHtml(card.question.explanation)}
                 </div>
               ` : ''}
             </div>
@@ -1599,10 +1763,10 @@ export default function ExamsPanel({
           exerciseAnsHtml = `
             <div style="margin-top: 10px; padding: 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; text-align: left; font-family: inherit;">
               <div style="font-size: 8.5pt; font-weight: bold; color: #065f46; margin-bottom: 6px; text-transform: uppercase;">● ដំណោះស្រាយគំរូ (Model Solution)</div>
-              <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${modelSol}</div>
-              ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] ? `
+              <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${renderFormulaToHtml(modelSol)}</div>
+              ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] && card.question.explanation !== modelSol ? `
                 <div style="font-size: 8.5pt; color: #64748b; margin-top: 8px; border-top: 1px dashed #d1fae5; padding-top: 6px; font-style: italic;">
-                  💡 គន្លឹះដោះស្រាយ៖ ${card.question.explanation}
+                  💡 គន្លឹះដោះស្រាយ៖ ${renderFormulaToHtml(card.question.explanation)}
                 </div>
               ` : ''}
             </div>
@@ -1850,7 +2014,9 @@ export default function ExamsPanel({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `ExamPaper_${activeSubject.name}_${activeExam.title}.doc`;
+    const safeSub = activeSubject.name.replace(/[/\\?%*:|"<>]/g, '_');
+    const safeTitle = activeExam.title.replace(/[/\\?%*:|"<>]/g, '_');
+    link.download = `ExamPaper_${safeSub}_${safeTitle}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2952,12 +3118,7 @@ export default function ExamsPanel({
                   bold: true,
                   color: "059669",
                 }),
-                new TextRun({
-                  text: modelAns,
-                  font: selectedBodyFontObj.name,
-                  size: bodyFontSize * 2,
-                  bold: true,
-                })
+                ...convertHtmlToTextRuns(modelAns, selectedBodyFontObj.name, bodyFontSize)
               ]
             })
           );
@@ -3037,12 +3198,7 @@ export default function ExamsPanel({
                   bold: true,
                   color: "059669",
                 }),
-                new TextRun({
-                  text: modelSol,
-                  font: selectedBodyFontObj.name,
-                  size: bodyFontSize * 2,
-                  bold: true,
-                })
+                ...convertHtmlToTextRuns(modelSol, selectedBodyFontObj.name, bodyFontSize)
               ]
             })
           );
@@ -3104,7 +3260,9 @@ export default function ExamsPanel({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `ExamPaper_${activeSubject.name}_${activeExam.title}.docx`;
+      const safeSub = activeSubject.name.replace(/[/\\?%*:|"<>]/g, '_');
+      const safeTitle = activeExam.title.replace(/[/\\?%*:|"<>]/g, '_');
+      link.download = `ExamPaper_${safeSub}_${safeTitle}.docx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -3676,7 +3834,7 @@ export default function ExamsPanel({
                               isSelected
                                 ? 'bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-600/15'
                                 : isDarkMode
-                                  ? 'bg-[#182033] border-indigo-950/80 text-indigo-400 hover:bg-[#1f2942]'
+                                  ? 'bg-[#182033] border-indigo-950/80 text-white hover:bg-[#1f2942]'
                                   : 'bg-slate-50 border-slate-200 text-slate-650 hover:bg-slate-100'
                             }`}
                           >
@@ -3718,33 +3876,31 @@ export default function ExamsPanel({
                     <div className="py-10 px-6 text-center rounded-3xl border-2 border-dashed border-slate-200 dark:border-slate-800/80 space-y-3">
                       <HelpCircle className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-700" />
                       <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                        {activeSubject ? 'មិនទាន់មានសំណួរនៅក្នុងមុខវិជ្ជានេះនៅឡើយទេ' : 'សូមជ្រើសរើស ឬបន្ថែមមុខវិជ្ជាជាមុនសិន'}
+                        {activeSubject ? 'មិនទាន់មានសំណួរនៅក្នុងមុខវិជ្ជានេះនៅឡើយទេ' : 'មិនទាន់មានមុខវិជ្ជា ឬសំណួរនៅឡើយទេ — ចុចប៊ូតុងខាងក្រោមដើម្បីបង្កើតភ្លាមៗ'}
                       </p>
-                      {activeSubject && (
-                        <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={openQuestionsEditor}
-                            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow transition-all cursor-pointer border-none flex items-center gap-1.5"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>បន្ថែមសំណួរដោយដៃ</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIsExpertAiModalOpen(true)}
-                            className="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow transition-all cursor-pointer border-none flex items-center gap-1.5"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>បង្កើតដោយ AI</span>
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={openQuestionsEditor}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow transition-all cursor-pointer border-none flex items-center gap-1.5"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>បន្ថែមសំណួរដោយដៃ</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsExpertAiModalOpen(true)}
+                          className="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow transition-all cursor-pointer border-none flex items-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>បង្កើតដោយ AI</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     activeSubject.questions.map((q, idx) => (
                     <div
-                      key={q.id || idx}
+                      key={q.id ? `q-list-${q.id}-${idx}` : `q-list-idx-${idx}`}
                       className={`p-4 rounded-3xl border transition-all duration-300 text-left space-y-3 ${
                         isDarkMode ? 'bg-[#131b2e]/40 border-indigo-950/40 text-slate-200' : 'bg-slate-50/50 border-slate-150 text-slate-700'
                       }`}
@@ -3770,7 +3926,7 @@ export default function ExamsPanel({
                             const isCorrect = oIdx === q.correctIndex;
                             return (
                               <div 
-                                key={oIdx} 
+                                key={q.id ? `opt-${q.id}-${oIdx}` : `opt-idx-${idx}-${oIdx}`} 
                                 className={`p-2.5 rounded-xl border text-[11px] font-bold transition-all flex items-center gap-2 ${
                                   isCorrect 
                                     ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-extrabold'
@@ -3819,14 +3975,14 @@ export default function ExamsPanel({
                         <div className="pl-8 space-y-1 w-full max-w-md opacity-75">
                           <span className="text-[9px] font-bold text-slate-400 uppercase">បន្ទាត់សរសេរចម្លើយសិស្ស (៥ បន្ទាត់សន្លឹកកិច្ចការ)៖</span>
                           {[1, 2, 3, 4, 5].map((line) => (
-                            <div key={line} className="border-b border-dashed border-slate-350 dark:border-slate-800 h-4.5 w-full"></div>
+                            <div key={`theory-line-${idx}-${line}`} className="border-b border-dashed border-slate-350 dark:border-slate-800 h-4.5 w-full"></div>
                           ))}
                         </div>
                       ) : (
                         <div className="pl-8 space-y-1 w-full max-w-md opacity-75">
                           <span className="text-[9px] font-bold text-slate-400 uppercase">បន្ទាត់សរសេរគណនា ឬតែងសេចក្ដី (៨ បន្ទាត់សន្លឹកកិច្ចការ)៖</span>
                           {[1, 2, 3, 4, 5, 6, 7, 8].map((line) => (
-                            <div key={line} className="border-b border-dashed border-slate-350 dark:border-slate-800 h-4.5 w-full"></div>
+                            <div key={`calc-line-${idx}-${line}`} className="border-b border-dashed border-slate-350 dark:border-slate-800 h-4.5 w-full"></div>
                           ))}
                         </div>
                       )}
@@ -4232,7 +4388,7 @@ export default function ExamsPanel({
                                     return (
                                       <div key={q.id || globalIdx} className="space-y-1.5 avoid-break">
                                         <div className="font-extrabold text-left text-slate-950 leading-relaxed">
-                                          <span>{toKhmerNum(qIdx + 1)}. {q.text}</span>
+                                          <span>{toKhmerNum(qIdx + 1)}. <FormulaRenderer text={q.text} /></span>
                                           <span className="text-[9px] text-slate-500 font-normal ml-1.5 font-sans">({q.points || 2} ពិន្ទុ)</span>
                                         </div>
                                         {highlightKey ? (
@@ -4242,11 +4398,11 @@ export default function ExamsPanel({
                                               ចម្លើយគំរូ (Model Answer)
                                             </div>
                                             <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed pl-3.5 whitespace-pre-wrap font-sans">
-                                              {q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានចម្លើយគំរូ"}
+                                              <FormulaRenderer text={q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានចម្លើយគំរូ"} />
                                             </div>
-                                            {q.explanation && q.options && q.options[q.correctIndex] && (
+                                            {q.explanation && q.options && q.options[q.correctIndex] && q.explanation !== q.options[q.correctIndex] && (
                                               <div className="text-[10px] text-slate-500 pl-3.5 italic border-t border-dashed border-emerald-100 dark:border-emerald-900/40 pt-1.5">
-                                                💡 ការពន្យល់បន្ថែម៖ {q.explanation}
+                                                💡 ការពន្យល់បន្ថែម៖ <FormulaRenderer text={q.explanation} />
                                               </div>
                                             )}
                                           </div>
@@ -4272,7 +4428,7 @@ export default function ExamsPanel({
                                     return (
                                       <div key={q.id || globalIdx} className="space-y-1.5 avoid-break">
                                         <div className="font-extrabold text-left text-slate-950 leading-relaxed">
-                                          <span>លំហាត់ទី{toKhmerNum(qIdx + 1)}៖ {q.text}</span>
+                                          <span>លំហាត់ទី{toKhmerNum(qIdx + 1)}៖ <FormulaRenderer text={q.text} /></span>
                                           <span className="text-[9px] text-slate-500 font-normal ml-1.5 font-sans">({q.points || 2} ពិន្ទុ)</span>
                                         </div>
                                         {highlightKey ? (
@@ -4282,11 +4438,11 @@ export default function ExamsPanel({
                                               ដំណោះស្រាយគំរូ (Model Solution)
                                             </div>
                                             <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed pl-3.5 whitespace-pre-wrap font-sans">
-                                              {q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានដំណោះស្រាយគំរូ"}
+                                              <FormulaRenderer text={q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានដំណោះស្រាយគំរូ"} />
                                             </div>
-                                            {q.explanation && q.options && q.options[q.correctIndex] && (
+                                            {q.explanation && q.options && q.options[q.correctIndex] && q.explanation !== q.options[q.correctIndex] && (
                                               <div className="text-[10px] text-slate-500 pl-3.5 italic border-t border-dashed border-emerald-100 dark:border-emerald-900/40 pt-1.5">
-                                                💡 គន្លឹះដោះស្រាយ៖ {q.explanation}
+                                                💡 គន្លឹះដោះស្រាយ៖ <FormulaRenderer text={q.explanation} />
                                               </div>
                                             )}
                                           </div>
@@ -4322,11 +4478,40 @@ export default function ExamsPanel({
 
             </div>
           ) : (
-            <div className={`p-16 text-center border rounded-3xl ${
+            <div className={`p-12 sm:p-16 text-center border rounded-3xl space-y-4 ${
               isDarkMode ? 'bg-[#111827] border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
             }`}>
-              <FileText className="w-12 h-12 mx-auto text-indigo-500/40 mb-3" />
-              <p className="text-sm font-bold">សូមជ្រើសរើស ឬបង្កើតវិញ្ញាសាថ្មី!</p>
+              <FileText className="w-12 h-12 mx-auto text-indigo-500/40 mb-2" />
+              <div className="space-y-1">
+                <p className="text-base font-black text-slate-700 dark:text-slate-200">មិនទាន់មានវិញ្ញាសាប្រឡងនៅឡើយទេ</p>
+                <p className="text-xs text-slate-400">សូមចុចប៊ូតុងខាងក្រោមដើម្បីបង្កើតវិញ្ញាសាថ្មី ឬបង្កើតសំណួរប្រឡងដោយស្វ័យប្រវត្តិជាមួយ AI Expert</p>
+              </div>
+              <div className="flex items-center justify-center gap-3 flex-wrap pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsExpertAiModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-xl font-black text-xs shadow-lg shadow-amber-500/20 cursor-pointer active:scale-95 transition-all border-none"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>បង្កើតវិញ្ញាសាដោយ AI Expert</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs shadow-lg shadow-indigo-600/20 cursor-pointer active:scale-95 transition-all border-none"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>បង្កើតវិញ្ញាសាថ្មី</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openQuestionsEditor}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-black text-xs shadow-lg shadow-purple-600/20 cursor-pointer active:scale-95 transition-all border-none"
+                >
+                  <Edit3 className="w-4 h-4" />
+                  <span>បង្កើតសំណួរដោយដៃ</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -4648,7 +4833,7 @@ export default function ExamsPanel({
                       };
                       return (
                         <div
-                          key={q.id || idx}
+                          key={q.id ? `modal-q-${q.id}-${idx}` : `modal-q-idx-${idx}`}
                           onClick={() => setSelectedQIndex(idx)}
                           className={`p-3 rounded-2xl border cursor-pointer transition-all flex items-start gap-3 justify-between ${
                             isSelected
@@ -4859,19 +5044,6 @@ export default function ExamsPanel({
                         {showAiConfig && (
                           <div className="mt-3 p-3 bg-slate-50 dark:bg-slate-900/40 rounded-xl space-y-3 border dark:border-slate-800">
                             <div>
-                              <label className="text-[9px] font-bold text-slate-400">សោរ Gemini API Key</label>
-                              <input
-                                type="password"
-                                placeholder="បញ្ចូលសោរ API Key របស់អ្នក..."
-                                value={aiApiKeyInput}
-                                onChange={(e) => {
-                                  setAiApiKeyInput(e.target.value);
-                                  saveApiKey(e.target.value);
-                                }}
-                                className="w-full mt-1 px-2.5 py-1.5 border rounded-lg text-xs dark:bg-slate-950 dark:border-slate-800 text-slate-700 dark:text-white"
-                              />
-                            </div>
-                            <div>
                               <label className="text-[9px] font-bold text-slate-400">ប្រធានបទដែលចង់ឱ្យ AI បង្កើត</label>
                               <textarea
                                 value={aiPrompt}
@@ -4965,16 +5137,6 @@ export default function ExamsPanel({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setExpertAiShowKeyInput(!expertAiShowKeyInput)}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-indigo-200 dark:border-slate-800 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800/60 transition-all cursor-pointer bg-white dark:bg-slate-900"
-                    title="កំណត់សោរ Gemini API Key"
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">API Key</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => setIsExpertAiModalOpen(false)}
                     className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white transition-all border-none cursor-pointer bg-transparent"
                   >
@@ -4982,29 +5144,6 @@ export default function ExamsPanel({
                   </button>
                 </div>
               </div>
-
-              {/* API Key Dropdown if toggled */}
-              {expertAiShowKeyInput && (
-                <div className="px-5 py-3 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                  <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs shrink-0">
-                    <Key className="w-4 h-4" />
-                    <span>Gemini API Key:</span>
-                  </div>
-                  <input
-                    type="password"
-                    placeholder="បញ្ចូល Google Gemini API Key (ឧ. AIzaSy...)"
-                    value={expertAiApiKeyInput}
-                    onChange={(e) => {
-                      setExpertAiApiKeyInput(e.target.value);
-                      saveApiKey(e.target.value);
-                    }}
-                    className="flex-1 w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-amber-300 dark:border-amber-800 dark:bg-slate-950 dark:text-white"
-                  />
-                  <span className="text-[10px] text-slate-400">
-                    * ប្រព័ន្ធរក្សាទុកស្វ័យប្រវត្តិ
-                  </span>
-                </div>
-              )}
 
               {/* Main Tab Navigation */}
               <div className="px-5 pt-3 pb-2 border-b dark:border-slate-800/80 flex items-center gap-2 overflow-x-auto shrink-0 bg-slate-50/50 dark:bg-slate-900/50">
@@ -5018,7 +5157,7 @@ export default function ExamsPanel({
                   }`}
                 >
                   <BookOpen className="w-4 h-4" />
-                  <span>១. កម្មវិធីសិក្សាជាតិ (MoEYS)</span>
+                  <span>{language === 'km' ? '១. កម្មវិធីសិក្សាជាតិ (MoEYS)' : '1. Curriculum (MoEYS)'}</span>
                 </button>
 
                 <button
@@ -5031,7 +5170,7 @@ export default function ExamsPanel({
                   }`}
                 >
                   <Layers className="w-4 h-4" />
-                  <span>២. ផ្នែកវិញ្ញាសា & ចំនួនសំណួរ</span>
+                  <span>{language === 'km' ? '២. ផ្នែកវិញ្ញាសា & ចំនួនសំណួរ' : '2. Sections & Questions'}</span>
                 </button>
 
                 <button
@@ -5044,7 +5183,7 @@ export default function ExamsPanel({
                   }`}
                 >
                   <Sliders className="w-4 h-4" />
-                  <span>៣. កម្រិតវិភាគ & លក្ខខណ្ឌ</span>
+                  <span>{language === 'km' ? '៣. កម្រិតវិភាគ & លក្ខខណ្ឌ' : '3. Bloom Levels & Specs'}</span>
                 </button>
 
                 <button
@@ -5057,7 +5196,7 @@ export default function ExamsPanel({
                   }`}
                 >
                   <Paperclip className="w-4 h-4" />
-                  <span>៤. ឯកសារ & រូបភាពជំនួយ</span>
+                  <span>{language === 'km' ? '៤. ឯកសារ & រូបភាពជំនួយ' : '4. Reference Files & Notes'}</span>
                   {(expertAiUploadedImages.length > 0 || expertAiUploadedPdfs.length > 0 || expertAiUploadedOfficeFiles.length > 0) && (
                     <span className="w-2 h-2 rounded-full bg-pink-400 animate-ping"></span>
                   )}
@@ -5077,16 +5216,16 @@ export default function ExamsPanel({
                       <div className="md:col-span-4 space-y-1.5">
                         <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1.5">
                           <GraduationCap className="w-3.5 h-3.5 text-indigo-500" />
-                          <span>កម្រិតថ្នាក់ (Grade Level)</span>
+                          <span>{language === 'km' ? 'កម្រិតថ្នាក់ (Grade Level)' : 'Grade Level'}</span>
                         </label>
                         <select
                           value={expertAiGrade}
                           onChange={(e) => setExpertAiGrade(e.target.value)}
                           className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl text-xs font-black dark:text-white focus:ring-2 focus:ring-indigo-500 shadow-xs"
                         >
-                          {MOEYS_GRADES.map((g) => (
+                          {MOEYS_GRADES.map((g, idx) => (
                             <option key={g} value={g}>
-                              {g}
+                              {language === 'km' ? g : `Grade ${idx + 1}`}
                             </option>
                           ))}
                         </select>
@@ -5096,11 +5235,12 @@ export default function ExamsPanel({
                       <div className="md:col-span-8 space-y-1.5">
                         <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1.5">
                           <BookOpen className="w-3.5 h-3.5 text-purple-500" />
-                          <span>មុខវិជ្ជាក្រសួងអប់រំ (MoEYS Subject)</span>
+                          <span>{language === 'km' ? 'មុខវិជ្ជាក្រសួងអប់រំ (MoEYS Subject)' : 'MoEYS Subject'}</span>
                         </label>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-36 overflow-y-auto p-1.5 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800">
                           {MOEYS_SUBJECTS.map((sub) => {
                             const isSelected = expertAiSubject === sub.name;
+                            const displayName = t('subj_' + sub.id) || sub.name;
                             return (
                               <button
                                 key={sub.id}
@@ -5113,7 +5253,7 @@ export default function ExamsPanel({
                                 }`}
                               >
                                 <span className="text-sm">{sub.icon}</span>
-                                <span className="truncate">{sub.name}</span>
+                                <span className="truncate">{displayName}</span>
                               </button>
                             );
                           })}
@@ -5121,43 +5261,65 @@ export default function ExamsPanel({
                       </div>
                     </div>
 
+                    {/* Prebuilt Lesson Selector */}
+                    <div className="md:col-span-3">
+                      <label className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">
+                        {language === 'km' ? 'ជ្រើសរើសមេរៀនគំរូ (Select Prebuilt Lesson)' : 'Select Prebuilt Lesson'}
+                      </label>
+                      <select
+                        className="w-full px-3 py-2 border rounded-xl text-xs font-bold dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white"
+                        onChange={(e) => {
+                          const lesson = PREBUILT_LESSONS.find(l => l.id === e.target.value);
+                          if (lesson) {
+                            setExpertAiChapter(lesson.title);
+                            setExpertAiLesson(lesson.description);
+                          }
+                        }}
+                      >
+                        <option value="">{language === 'km' ? '-- ជ្រើសរើស --' : '-- Select --'}</option>
+                        {PREBUILT_LESSONS.map(l => (
+                          <option key={l.id} value={l.id}>{l.title}</option>
+                        ))}
+                      </select>
+                    </div>
+
                     {/* Chapter & Lesson Row */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 bg-slate-50/80 dark:bg-slate-950/40 rounded-2xl border border-slate-200 dark:border-slate-800/80">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 bg-slate-50/80 dark:bg-slate-950/40 rounded-2xl border border-slate-200 dark:border-slate-800/80 md:col-span-3">
                       <div>
                         <label className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">
-                          ជំពូក (Chapter / Unit)
+                          {language === 'km' ? 'ជំពូក (Chapter / Unit)' : 'Chapter / Unit'}
                         </label>
                         <input
                           type="text"
                           value={expertAiChapter}
                           onChange={(e) => setExpertAiChapter(e.target.value)}
-                          placeholder="ឧ. ជំពូកទី ១ ឬ ចលនាត្រង់"
+                          placeholder={language === 'km' ? 'ឧ. ជំពូកទី ១ ឬ ចលនាត្រង់' : 'e.g. Chapter 1 or Linear Motion'}
                           className="w-full px-3 py-2 border rounded-xl text-xs font-bold dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white"
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">
-                          មេរៀន (Lesson / Topic)
+                          {language === 'km' ? 'មេរៀន (Lesson / Topic)' : 'Lesson / Topic'}
                         </label>
                         <input
                           type="text"
                           value={expertAiLesson}
                           onChange={(e) => setExpertAiLesson(e.target.value)}
-                          placeholder="ឧ. មេរៀនទី ២ ឬ ច្បាប់ញូតុន"
+                          placeholder={language === 'km' ? 'ឧ. មេរៀនទី ២ ឬ ច្បាប់ញូតុន' : "e.g. Lesson 2 or Newton's Laws"}
                           className="w-full px-3 py-2 border rounded-xl text-xs font-bold dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white"
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">
-                          ចំណងជើងរង ឬប្រធានបទគន្លឹះ (Specific Focus)
+                          {language === 'km' ? 'ចំណងជើងរង ឬប្រធានបទគន្លឹះ (Specific Focus)' : 'Subtopic or Key Focus'}
                         </label>
                         <input
                           type="text"
                           value={expertAiTopic}
                           onChange={(e) => setExpertAiTopic(e.target.value)}
-                          placeholder="ឧ. កម្លាំងកកិត និងច្បាប់រក្សាថាមពល"
+                          placeholder={language === 'km' ? 'ឧ. កម្លាំងកកិត និងច្បាប់រក្សាថាមពល' : 'e.g. Friction forces & Conservation of Energy'}
                           className="w-full px-3 py-2 border rounded-xl text-xs font-bold dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white"
                         />
                       </div>
@@ -5168,16 +5330,18 @@ export default function ExamsPanel({
                       <div className="flex items-center justify-between">
                         <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                          <span>ប្រភេទសំណួរ (Question Assessment Types)</span>
+                          <span>{language === 'km' ? 'ប្រភេទសំណួរ (Question Assessment Types)' : 'Question Assessment Types'}</span>
                         </label>
                         <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
-                          {QUESTION_TYPES.find(t => t.id === expertAiQuestionType)?.name || 'សំណួរចម្រុះ'}
+                          {t('qt_' + expertAiQuestionType + '_name') || (language === 'km' ? 'សំណួរចម្រុះ' : 'Mixed Types')}
                         </span>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                         {QUESTION_TYPES.map((type) => {
                           const isSelected = expertAiQuestionType === type.id;
+                          const qName = t('qt_' + type.id + '_name') || type.name;
+                          const qDesc = t('qt_' + type.id + '_desc') || type.desc;
                           return (
                             <button
                               key={type.id}
@@ -5198,11 +5362,11 @@ export default function ExamsPanel({
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="text-xs font-black truncate text-slate-800 dark:text-slate-100 flex items-center justify-between">
-                                  <span>{type.name}</span>
+                                  <span>{qName}</span>
                                   {isSelected && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />}
                                 </div>
                                 <div className="text-[10px] text-slate-400 dark:text-slate-500 line-clamp-2 mt-0.5 leading-relaxed font-medium">
-                                  {type.desc}
+                                  {qDesc}
                                 </div>
                               </div>
                             </button>
@@ -5224,7 +5388,7 @@ export default function ExamsPanel({
                           <span>{t('exam_config_mode')}</span>
                         </h4>
                         <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 font-medium">
-                          {language === 'kh' ? 'កំណត់រចនាសម្ព័ន្ធវិញ្ញាសាជាផ្នែកៗ ឬកំណត់ចំនួនសំណួរសរុបតែម្តង' : 'Configure exam by section or set total questions count at once'}
+                          {language === 'km' ? 'កំណត់រចនាសម្ព័ន្ធវិញ្ញាសាជាផ្នែកៗ ឬកំណត់ចំនួនសំណួរសរុបតែម្តង' : 'Configure exam by section or set total questions count at once'}
                         </p>
                       </div>
                       
@@ -5254,6 +5418,57 @@ export default function ExamsPanel({
                       </div>
                     </div>
 
+                    {/* Chapter, Lesson, and Lesson Detail Editor Card (Requested by User) */}
+                    <div className="p-3.5 bg-gradient-to-r from-indigo-50/70 via-purple-50/50 to-pink-50/50 dark:from-slate-900/80 dark:via-indigo-950/30 dark:to-slate-900/80 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 shadow-xs space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-black text-indigo-700 dark:text-indigo-400 uppercase flex items-center gap-1.5">
+                          <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>{language === 'km' ? 'ខ្លឹមសារមេរៀន និងជំពូក (Lesson & Chapter Details)' : 'Lesson & Chapter Details'}</span>
+                        </label>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                          {expertAiGrade} • {expertAiSubject}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="text-[10px] font-black text-slate-600 dark:text-slate-400 block mb-1">
+                            {language === 'km' ? 'ជំពូក (Chapter / Unit)' : 'Chapter / Unit'}
+                          </label>
+                          <input
+                            type="text"
+                            value={expertAiChapter}
+                            onChange={(e) => setExpertAiChapter(e.target.value)}
+                            placeholder={language === 'km' ? 'ឧ. ជំពូកទី ១ ឬ ចលនាត្រង់' : 'e.g. Chapter 1'}
+                            className="w-full px-3 py-1.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-black text-slate-600 dark:text-slate-400 block mb-1">
+                            {language === 'km' ? 'មេរៀន (Lesson / Topic)' : 'Lesson / Topic'}
+                          </label>
+                          <input
+                            type="text"
+                            value={expertAiLesson}
+                            onChange={(e) => setExpertAiLesson(e.target.value)}
+                            placeholder={language === 'km' ? 'ឧ. មេរៀនទី ២ ឬ ច្បាប់ញូតុន' : 'e.g. Lesson 2'}
+                            className="w-full px-3 py-1.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-black text-slate-600 dark:text-slate-400 block mb-1">
+                            {language === 'km' ? 'ខ្លឹមសារលម្អិត / ប្រធានបទគន្លឹះ (Detail of Lesson)' : 'Detail of Lesson / Key Focus'}
+                          </label>
+                          <input
+                            type="text"
+                            value={expertAiTopic}
+                            onChange={(e) => setExpertAiTopic(e.target.value)}
+                            placeholder={language === 'km' ? 'ឧ. រូបមន្តគណនា និងការអនុវត្ត' : 'e.g. Key formulas and practice'}
+                            className="w-full px-3 py-1.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
                     {expertAiSectionMode === 'by_section' ? (
                       <div className="space-y-5">
                         {/* Section Presets Selection (Quick Click) */}
@@ -5271,6 +5486,9 @@ export default function ExamsPanel({
                                 expertAiSectionCounts.theory === preset.counts.theory &&
                                 expertAiSectionCounts.exercise === preset.counts.exercise;
                                 
+                              const presetName = t(preset.id) !== preset.id ? t(preset.id) : (language === 'km' ? preset.name : preset.name);
+                              const presetDesc = t(preset.id + '_desc') !== (preset.id + '_desc') ? t(preset.id + '_desc') : (language === 'km' ? preset.desc : preset.desc);
+
                               return (
                                 <button
                                   key={preset.id}
@@ -5291,11 +5509,11 @@ export default function ExamsPanel({
                                     <span className="text-xl shrink-0">{preset.icon}</span>
                                     <div>
                                       <div className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-1">
-                                        <span>{t(preset.id)}</span>
+                                        <span>{presetName}</span>
                                         {isSelected && <Check className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />}
                                       </div>
                                       <div className="text-[10px] text-slate-400 dark:text-slate-500 line-clamp-2 mt-0.5 leading-relaxed font-medium">
-                                        {t(preset.id + '_desc')}
+                                        {presetDesc}
                                       </div>
                                     </div>
                                   </div>
@@ -5431,10 +5649,10 @@ export default function ExamsPanel({
                                 </div>
                                 <div>
                                   <h5 className="text-xs font-black text-slate-800 dark:text-white">
-                                    {language === 'kh' ? 'ផ្នែកទី ៣៖ សំណួរបំពេញចន្លោះ' : 'Section 3: Fill in the Blanks'}
+                                    {language === 'km' ? 'ផ្នែកទី ៣៖ សំណួរបំពេញចន្លោះ' : 'Section 3: Fill in the Blanks'}
                                   </h5>
                                   <p className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
-                                    {language === 'kh' ? 'បំពេញចន្លោះនូវពាក្យគន្លឹះ ច្បាប់ ឬទិន្នន័យជាក់លាក់' : 'Fill in the blanks with keywords, rules, or specific data'}
+                                    {language === 'km' ? 'បំពេញចន្លោះនូវពាក្យគន្លឹះ ច្បាប់ ឬទិន្នន័យជាក់លាក់' : 'Fill in the blanks with keywords, rules, or specific data'}
                                   </p>
                                 </div>
                               </div>
@@ -5486,10 +5704,10 @@ export default function ExamsPanel({
                                 </div>
                                 <div>
                                   <h5 className="text-xs font-black text-slate-800 dark:text-white">
-                                    {language === 'kh' ? 'ផ្នែកទី ៤៖ សំណួរទ្រឹស្ដី & ការយល់ដឹង' : 'Section 4: Theory & Concepts'}
+                                    {language === 'km' ? 'ផ្នែកទី ៤៖ សំណួរទ្រឹស្ដី & ការយល់ដឹង' : 'Section 4: Theory & Concepts'}
                                   </h5>
                                   <p className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
-                                    {language === 'kh' ? 'សំណួរយល់ដឹង ទ្រឹស្ដី អនុវត្តន៍ជាក់ស្ដែង និងអត្ថបទវិភាគ' : 'Concept understanding, theories, practical applications, and essays'}
+                                    {language === 'km' ? 'សំណួរយល់ដឹង ទ្រឹស្ដី អនុវត្តន៍ជាក់ស្ដែង និងអត្ថបទវិភាគ' : 'Concept understanding, theories, practical applications, and essays'}
                                   </p>
                                 </div>
                               </div>
@@ -5541,10 +5759,10 @@ export default function ExamsPanel({
                                 </div>
                                 <div>
                                   <h5 className="text-xs font-black text-slate-800 dark:text-white">
-                                    {language === 'kh' ? 'ផ្នែកទី ៥៖ លំហាត់ & ដោះស្រាយបញ្ហា' : 'Section 5: Exercises & Problem Solving'}
+                                    {language === 'km' ? 'ផ្នែកទី ៥៖ លំហាត់ & ដោះស្រាយបញ្ហា' : 'Section 5: Exercises & Problem Solving'}
                                   </h5>
                                   <p className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
-                                    {language === 'kh' ? 'លំហាត់គណនា ដោះស្រាយ រូបមន្ត គីមីវិទ្យា រូបវិទ្យា គណិតវិទ្យា...' : 'Calculation exercises, problem solving, physics, chemistry, math...'}
+                                    {language === 'km' ? 'លំហាត់គណនា ដោះស្រាយ រូបមន្ត គីមីវិទ្យា រូបវិទ្យា គណិតវិទ្យា...' : 'Calculation exercises, problem solving, physics, chemistry, math...'}
                                   </p>
                                 </div>
                               </div>
@@ -5595,25 +5813,25 @@ export default function ExamsPanel({
                           <div>
                             <h4 className="text-xs font-black text-emerald-800 dark:text-emerald-400 flex items-center gap-1.5">
                               <Award className="w-3.5 h-3.5 text-emerald-500 animate-bounce" />
-                              <span>សង្ខេបការកំណត់ផ្នែកវិញ្ញាសា (Sections Summary)</span>
+                              <span>{language === 'km' ? 'សង្ខេបការកំណត់ផ្នែកវិញ្ញាសា (Sections Summary)' : 'Sections Configuration Summary'}</span>
                             </h4>
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed font-medium">
-                              ផ្នែកដែលបានកំណត់នឹងមានលក្ខណៈដូចខាងលើ ដោយគណនាពិន្ទុរួមស្វ័យប្រវត្តិ។
+                              {language === 'km' ? 'ផ្នែកដែលបានកំណត់នឹងមានលក្ខណៈដូចខាងលើ ដោយគណនាពិន្ទុរួមស្វ័យប្រវត្តិ។' : 'The configured sections will be generated accordingly with automatic score calculation.'}
                             </p>
                           </div>
 
                           <div className="flex items-center gap-4 text-xs font-black text-slate-800 dark:text-white">
                             <div className="text-right">
-                              <span className="text-slate-400 font-bold block text-[9px] uppercase">សំណួរសរុប</span>
+                              <span className="text-slate-400 font-bold block text-[9px] uppercase">{language === 'km' ? 'សំណួរសរុប' : 'Total Questions'}</span>
                               <span className="font-mono text-base text-indigo-600 dark:text-indigo-400">
-                                {expertAiSectionCounts.choice + expertAiSectionCounts.matching + expertAiSectionCounts.fill_blank + expertAiSectionCounts.theory + expertAiSectionCounts.exercise} សំណួរ
+                                {expertAiSectionCounts.choice + expertAiSectionCounts.matching + expertAiSectionCounts.fill_blank + expertAiSectionCounts.theory + expertAiSectionCounts.exercise} {language === 'km' ? 'សំណួរ' : 'questions'}
                               </span>
                             </div>
                             <div className="h-8 w-[1px] bg-slate-200 dark:bg-slate-800"></div>
                             <div className="text-right">
-                              <span className="text-slate-400 font-bold block text-[9px] uppercase">ពិន្ទុសរុប</span>
+                              <span className="text-slate-400 font-bold block text-[9px] uppercase">{language === 'km' ? 'ពិន្ទុសរុប' : 'Total Points'}</span>
                               <span className="font-mono text-base text-emerald-600 dark:text-emerald-400">
-                                {expertAiSectionPoints.choice * expertAiSectionCounts.choice + expertAiSectionPoints.matching * expertAiSectionCounts.matching + expertAiSectionPoints.fill_blank * expertAiSectionCounts.fill_blank + expertAiSectionPoints.theory * expertAiSectionCounts.theory + expertAiSectionPoints.exercise * expertAiSectionCounts.exercise} ពិន្ទុ
+                                {expertAiSectionPoints.choice * expertAiSectionCounts.choice + expertAiSectionPoints.matching * expertAiSectionCounts.matching + expertAiSectionPoints.fill_blank * expertAiSectionCounts.fill_blank + expertAiSectionPoints.theory * expertAiSectionCounts.theory + expertAiSectionPoints.exercise * expertAiSectionCounts.exercise} {language === 'km' ? 'ពិន្ទុ' : 'pts'}
                               </span>
                             </div>
                           </div>
@@ -5624,7 +5842,7 @@ export default function ExamsPanel({
                       <div className="space-y-4 p-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
                         <div className="space-y-1.5">
                           <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase">
-                            ចំនួនសំណួរដែលត្រូវបង្កើត (Total Questions)
+                            {language === 'km' ? 'ចំនួនសំណួរដែលត្រូវបង្កើត (Total Questions)' : 'Total Questions to Generate'}
                           </label>
                           <div className="flex items-center gap-1.5">
                             {[5, 10, 15, 20, 25, 30].map((count) => (
@@ -5646,7 +5864,7 @@ export default function ExamsPanel({
 
                         <div className="space-y-1.5 pt-3 border-t dark:border-slate-800">
                           <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase">
-                            ពិន្ទុក្នុង ១ សំណួរ (Points per Question)
+                            {language === 'km' ? 'ពិន្ទុក្នុង ១ សំណួរ (Points per Question)' : 'Points per Question'}
                           </label>
                           <div className="flex items-center gap-1.5">
                             {[1, 2, 3, 5, 10].map((pt) => (
@@ -5660,7 +5878,7 @@ export default function ExamsPanel({
                                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                                 }`}
                               >
-                                {pt} ពិន្ទុ
+                                {pt} {language === 'km' ? 'ពិន្ទុ' : 'pts'}
                               </button>
                             ))}
                           </div>
@@ -5683,6 +5901,7 @@ export default function ExamsPanel({
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                         {BLOOM_LEVELS.map((bloom) => {
                           const isSelected = expertAiBloomLevel === bloom.id;
+                          const bloomName = t(bloom.id) || (language === 'km' ? bloom.name : bloom.id);
                           return (
                             <button
                               key={bloom.id}
@@ -5695,9 +5914,9 @@ export default function ExamsPanel({
                               }`}
                             >
                               <span className="text-base">{bloom.icon}</span>
-                              <span className="text-[11px] font-black">{t(bloom.id)}</span>
+                              <span className="text-[11px] font-black">{bloomName}</span>
                               <span className="text-[8px] opacity-75 font-mono">
-                                {bloom.id === 'all' ? 'L1-L6' : `${language === 'kh' ? 'កម្រិត ' : 'Level '}${bloom.id === 'remember' ? '1' : bloom.id === 'understand' ? '2' : bloom.id === 'apply' ? '3' : bloom.id === 'analyze' ? '4' : bloom.id === 'evaluate' ? '5' : '6'}`}
+                                {bloom.id === 'all' ? 'L1-L6' : `${language === 'km' ? 'កម្រិត ' : 'Level '}${bloom.id === 'remember' ? '1' : bloom.id === 'understand' ? '2' : bloom.id === 'apply' ? '3' : bloom.id === 'analyze' ? '4' : bloom.id === 'evaluate' ? '5' : '6'}`}
                               </span>
                             </button>
                           );
@@ -5716,6 +5935,7 @@ export default function ExamsPanel({
                         <div className="grid grid-cols-4 gap-1.5">
                           {DIFFICULTY_LEVELS.map((dif) => {
                             const isSelected = expertAiDifficulty === dif.id;
+                            const diffName = t(dif.id) || (language === 'km' ? dif.name : (dif.id === 'all' ? 'Mixed' : dif.id.charAt(0).toUpperCase() + dif.id.slice(1)));
                             return (
                               <button
                                 key={dif.id}
@@ -5727,7 +5947,7 @@ export default function ExamsPanel({
                                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                                 }`}
                               >
-                                {t(dif.id)}
+                                {diffName}
                               </button>
                             );
                           })}
@@ -5745,10 +5965,10 @@ export default function ExamsPanel({
                           onChange={(e) => setExpertAiExamType(e.target.value)}
                           className="w-full px-3 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl text-xs font-black dark:text-white"
                         >
-                          <option value="monthly">{t('exam_context_monthly')}</option>
-                          <option value="semester">{language === 'kh' ? 'វិញ្ញាសាប្រឡងឆមាស' : 'Semester Exam Assessment'}</option>
-                          <option value="national">{language === 'kh' ? 'វិញ្ញាសាសាកល្បងឌីប្លូម / បាក់ឌុប' : 'Mock National Exam Assessment'}</option>
-                          <option value="olympiad">{language === 'kh' ? 'វិញ្ញាសាសិស្សពូកែ' : 'Outstanding Student / Olympiad Assessment'}</option>
+                          <option value="monthly">{language === 'km' ? 'វិញ្ញាសាប្រចាំខែ (Monthly Assessment)' : 'Monthly Exam Assessment'}</option>
+                          <option value="semester">{language === 'km' ? 'វិញ្ញាសាប្រឡងឆមាស' : 'Semester Exam Assessment'}</option>
+                          <option value="national">{language === 'km' ? 'វិញ្ញាសាសាកល្បងឌីប្លូម / បាក់ឌុប' : 'Mock National Exam Assessment'}</option>
+                          <option value="olympiad">{language === 'km' ? 'វិញ្ញាសាសិស្សពូកែ' : 'Outstanding Student / Olympiad Assessment'}</option>
                         </select>
                       </div>
                     </div>
@@ -5757,7 +5977,7 @@ export default function ExamsPanel({
                     <div className="p-4 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
                       <div className="flex items-center justify-between">
                         <label className="text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase">
-                          ចំនួនសំណួរដែលត្រូវបង្កើត (Total Questions)
+                          {language === 'km' ? 'ចំនួនសំណួរដែលត្រូវបង្កើត (Total Questions)' : 'Total Questions to Generate'}
                         </label>
                         <div className="flex items-center gap-1.5">
                           {[5, 10, 15, 20, 25, 30].map((count) => (
@@ -5779,7 +5999,7 @@ export default function ExamsPanel({
 
                       <div className="flex items-center justify-between pt-2 border-t dark:border-slate-800">
                         <label className="text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase">
-                          ពិន្ទុក្នុង ១ សំណួរ (Points per Question)
+                          {language === 'km' ? 'ពិន្ទុក្នុង ១ សំណួរ (Points per Question)' : 'Points per Question'}
                         </label>
                         <div className="flex items-center gap-1.5">
                           {[1, 2, 3, 5, 10].map((pt) => (
@@ -5793,7 +6013,7 @@ export default function ExamsPanel({
                                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                               }`}
                             >
-                              {pt} ពិន្ទុ
+                              {pt} {language === 'km' ? 'ពិន្ទុ' : 'pts'}
                             </button>
                           ))}
                         </div>
@@ -5810,7 +6030,7 @@ export default function ExamsPanel({
                     <div className="space-y-2">
                       <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1.5">
                         <Upload className="w-3.5 h-3.5 text-pink-500" />
-                        <span>ឯកសារយោង និងរូបភាពសៀវភៅពុម្ព (Reference Files & Images)</span>
+                        <span>{language === 'km' ? 'ឯកសារយោង និងរូបភាពសៀវភៅពុម្ព (Reference Files & Images)' : 'Reference Files & Textbook Images'}</span>
                       </label>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -5825,10 +6045,10 @@ export default function ExamsPanel({
                           />
                           <ImageIcon className="w-6 h-6 text-indigo-500 mb-1.5" />
                           <span className="text-xs font-black text-slate-700 dark:text-slate-200">
-                            បញ្ចូលរូបភាព (Images / Photos)
+                            {language === 'km' ? 'បញ្ចូលរូបភាព (Images / Photos)' : 'Upload Images / Photos'}
                           </span>
                           <span className="text-[10px] text-slate-400 mt-0.5">
-                            រូបទំព័រសៀវភៅពុម្ព, លំហាត់ ឬក្រាហ្វិក
+                            {language === 'km' ? 'រូបទំព័រសៀវភៅពុម្ព, លំហាត់ ឬក្រាហ្វិក' : 'Textbook pages, exercises, diagrams'}
                           </span>
                         </div>
 
@@ -5843,10 +6063,10 @@ export default function ExamsPanel({
                           />
                           <FileText className="w-6 h-6 text-purple-500 mb-1.5" />
                           <span className="text-xs font-black text-slate-700 dark:text-slate-200">
-                            បញ្ចូលឯកសារ PDF / Word / PPTX
+                            {language === 'km' ? 'បញ្ចូលឯកសារ PDF / Word / PPTX' : 'Upload PDF / Word / PPTX'}
                           </span>
                           <span className="text-[10px] text-slate-400 mt-0.5">
-                            កម្រងវិញ្ញាសាចាស់ៗ, កិច្ចតែងការ, ឯកសារក្រសួង
+                            {language === 'km' ? 'កម្រងវិញ្ញាសាចាស់ៗ, កិច្ចតែងការ, ឯកសារក្រសួង' : 'Past exams, lesson plans, curriculum docs'}
                           </span>
                         </div>
                       </div>
@@ -5854,12 +6074,12 @@ export default function ExamsPanel({
                       {/* Display Uploaded Files */}
                       {(expertAiUploadedImages.length > 0 || expertAiUploadedPdfs.length > 0 || expertAiUploadedOfficeFiles.length > 0) && (
                         <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-2xl border dark:border-slate-800 space-y-2">
-                          <span className="text-[10px] font-black text-slate-400 uppercase">ឯកសារដែលបានបញ្ចូល៖</span>
+                          <span className="text-[10px] font-black text-slate-400 uppercase">{language === 'km' ? 'ឯកសារដែលបានបញ្ចូល៖' : 'Uploaded Files:'}</span>
                           <div className="flex flex-wrap gap-1.5">
                             {expertAiUploadedImages.map((img, i) => (
                               <div key={i} className="flex items-center gap-1.5 px-2.5 py-1 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 rounded-xl text-xs font-bold">
                                 <ImageIcon className="w-3 h-3" />
-                                <span className="max-w-[120px] truncate">{img.name || `រូបភាព ${i+1}`}</span>
+                                <span className="max-w-[120px] truncate">{img.name || `${language === 'km' ? 'រូបភាព' : 'Image'} ${i+1}`}</span>
                                 <button type="button" onClick={() => removeExpertImage(i)} className="text-slate-400 hover:text-red-500">
                                   <X className="w-3 h-3" />
                                 </button>
@@ -5877,7 +6097,7 @@ export default function ExamsPanel({
                             {expertAiUploadedOfficeFiles.map((doc, i) => (
                               <div key={i} className="flex items-center gap-1.5 px-2.5 py-1 bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-500/20 rounded-xl text-xs font-bold">
                                 <FileText className="w-3 h-3" />
-                                <span className="max-w-[120px] truncate">{doc.name || `ឯកសារ ${i+1}`}</span>
+                                <span className="max-w-[120px] truncate">{doc.name || `${language === 'km' ? 'ឯកសារ' : 'Doc'} ${i+1}`}</span>
                                 <button type="button" onClick={() => removeExpertOfficeFile(i)} className="text-slate-400 hover:text-red-500">
                                   <X className="w-3 h-3" />
                                 </button>
@@ -5892,11 +6112,11 @@ export default function ExamsPanel({
                     <div className="space-y-1.5">
                       <label className="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                        <span>សេចក្ដីណែនាំគន្លឹះបន្ថែមរបស់លោកគ្រូ អ្នកគ្រូ (Custom Prompt)</span>
+                        <span>{language === 'km' ? 'សេចក្ដីណែនាំគន្លឹះបន្ថែមរបស់លោកគ្រូ អ្នកគ្រូ (Custom Prompt)' : 'Additional Teacher Instructions (Custom Prompt)'}</span>
                       </label>
                       <textarea
                         rows={3}
-                        placeholder="ឧ. សូមសង្កត់ធ្ងន់លើលំហាត់គណនាសមីការគីមី និងទ្រឹស្ដីដែលមានក្នុងសៀវភៅពុម្ពទំព័រ ២៥-៣០..."
+                        placeholder={language === 'km' ? 'ឧ. សូមសង្កត់ធ្ងន់លើលំហាត់គណនាសមីការគីមី និងទ្រឹស្ដីដែលមានក្នុងសៀវភៅពុម្ពទំព័រ ២៥-៣០...' : 'e.g. Focus on chemical equation calculations and key concepts from textbook pages 25-30...'}
                         value={expertAiInstructions}
                         onChange={(e) => setExpertAiInstructions(e.target.value)}
                         className="w-full px-3.5 py-2.5 border rounded-2xl text-xs font-medium dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white focus:ring-2 focus:ring-indigo-500"
@@ -5913,40 +6133,67 @@ export default function ExamsPanel({
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                   {expertAiSectionMode === 'by_section' ? (
                     <span>
-                      {expertAiGrade} • {expertAiSubject} • សរុប {expertAiSectionCounts.choice + expertAiSectionCounts.matching + expertAiSectionCounts.fill_blank + expertAiSectionCounts.theory + expertAiSectionCounts.exercise} សំណួរ ({expertAiSectionPoints.choice * expertAiSectionCounts.choice + expertAiSectionPoints.matching * expertAiSectionCounts.matching + expertAiSectionPoints.fill_blank * expertAiSectionCounts.fill_blank + expertAiSectionPoints.theory * expertAiSectionCounts.theory + expertAiSectionPoints.exercise * expertAiSectionCounts.exercise} ពិន្ទុសរុប)
+                      {expertAiGrade} • {expertAiSubject}
+                      {expertAiChapter ? ` • ${expertAiChapter}` : ''}
+                      {expertAiLesson ? ` • ${expertAiLesson}` : ''}
+                      {expertAiTopic ? ` (${expertAiTopic})` : ''} • {language === 'km' ? 'សរុប' : 'Total'} {expertAiSectionCounts.choice + expertAiSectionCounts.matching + expertAiSectionCounts.fill_blank + expertAiSectionCounts.theory + expertAiSectionCounts.exercise} {language === 'km' ? 'សំណួរ' : 'questions'} ({expertAiSectionPoints.choice * expertAiSectionCounts.choice + expertAiSectionPoints.matching * expertAiSectionCounts.matching + expertAiSectionPoints.fill_blank * expertAiSectionCounts.fill_blank + expertAiSectionPoints.theory * expertAiSectionCounts.theory + expertAiSectionPoints.exercise * expertAiSectionCounts.exercise} {language === 'km' ? 'ពិន្ទុសរុប' : 'total pts'})
                     </span>
                   ) : (
-                    <span>{expertAiGrade} • {expertAiSubject} • {expertAiCount} សំណួរ ({expertAiPointsPerQuestion} ពិន្ទុ/សំណួរ)</span>
+                    <span>
+                      {expertAiGrade} • {expertAiSubject}
+                      {expertAiChapter ? ` • ${expertAiChapter}` : ''}
+                      {expertAiLesson ? ` • ${expertAiLesson}` : ''}
+                      {expertAiTopic ? ` (${expertAiTopic})` : ''} • {expertAiCount} {language === 'km' ? 'សំណួរ' : 'questions'} ({expertAiPointsPerQuestion} {language === 'km' ? 'ពិន្ទុ/សំណួរ' : 'pts/question'})
+                    </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
                   <button
                     type="button"
-                    onClick={() => setIsExpertAiModalOpen(false)}
+                    onClick={() => {
+                      if (isExpertGenerating) handleStopExpertGenerate();
+                      setIsExpertAiModalOpen(false);
+                    }}
                     className="px-4 py-2.5 text-xs font-bold text-slate-400 hover:text-slate-600 dark:hover:text-white border-none cursor-pointer bg-transparent"
                   >
-                    បោះបង់
+                    {t('cancel') || (language === 'km' ? 'បោះបង់' : 'Cancel')}
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={isExpertGenerating}
-                    onClick={handleExpertAiGenerate}
-                    className="flex-1 sm:flex-none px-6 py-2.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:via-purple-700 hover:to-pink-700 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all outline-none border-none disabled:opacity-50"
-                  >
-                    {isExpertGenerating ? (
-                      <>
-                        <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin"></span>
-                        <span>កំពុងវិភាគ & បង្កើតសំណួរវិញ្ញាសារ...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-4 h-4 text-white animate-pulse" />
-                        <span>✨ ចាប់ផ្ដើមបង្កើតវិញ្ញាសារ (AI Expert)</span>
-                      </>
-                    )}
-                  </button>
+                  {isExpertGenerating ? (
+                    <>
+                      <div className="flex-1 sm:flex-none px-5 py-2.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 opacity-90 select-none">
+                        <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin shrink-0"></span>
+                        <span className="inline-flex items-center">
+                          <span>{language === 'km' ? 'កំពុងវិភាគ & បង្កើតសំណួរវិញ្ញាសារ' : 'Analyzing & Generating Exam Questions'}</span>
+                          <span className="inline-flex items-center ml-0.5 tracking-widest">
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}>.</motion.span>
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}>.</motion.span>
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}>.</motion.span>
+                          </span>
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleStopExpertGenerate}
+                        className="px-5 py-2.5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-rose-500/25 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all outline-none border-none shrink-0"
+                        title={language === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                        <span>{language === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleExpertAiGenerate}
+                      className="flex-1 sm:flex-none px-6 py-2.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:via-purple-700 hover:to-pink-700 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all outline-none border-none"
+                    >
+                      <Sparkles className="w-4 h-4 text-white animate-pulse" />
+                      <span>{language === 'km' ? '✨ ចាប់ផ្ដើមបង្កើតវិញ្ញាសារ (AI Expert)' : '✨ Generate Exam Assessment (AI Expert)'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

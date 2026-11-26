@@ -28,8 +28,8 @@ function stripHeavyBase64FromStudentsJson(jsonStr: string): string {
     if (Array.isArray(data)) {
       const stripped = data.map((item: any) => {
         if (item && typeof item === 'object') {
-          // If avatarUrl is a giant data URL (> 20KB), remove it from the cached copy to preserve student record
-          if (typeof item.avatarUrl === 'string' && item.avatarUrl.startsWith('data:image/') && item.avatarUrl.length > 20000) {
+          // If avatarUrl is an uncompressed giant data URL (> 150KB), remove it from the cached copy to preserve student record
+          if (typeof item.avatarUrl === 'string' && item.avatarUrl.startsWith('data:image/') && item.avatarUrl.length > 150000) {
             const { avatarUrl, ...rest } = item;
             return rest;
           }

@@ -20,15 +20,14 @@ import {
   Edit3,
   CheckCircle2,
   FolderOpen,
-  HelpCircle,
-  Key
+  HelpCircle
 } from 'lucide-react';
 import { WordDocItem } from '../../types/lessonMaterials';
 import {
   exportGeneratedLessonArticleToDocx,
   GeneratedLessonArticleData
 } from '../../lib/lessonWordExporter';
-import { getSavedApiKey, saveApiKey } from '../../lib/gemini';
+import { generateLessonArticle } from '../../lib/gemini';
 
 interface AiLessonWriterModalProps {
   isOpen: boolean;
@@ -103,26 +102,12 @@ export default function AiLessonWriterModal({
   const [editDetailed, setEditDetailed] = useState('');
   const [editSummary, setEditSummary] = useState('');
   const [isCopied, setIsCopied] = useState(false);
-  const [showApiKeyInput, setShowApiKeyInput] = useState(false);
-  const [apiKeyInput, setApiKeyInput] = useState('');
-  const [isKeySavedSuccess, setIsKeySavedSuccess] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      setApiKeyInput(getSavedApiKey());
+    if (isOpen && activeClassName) {
+      setGrade(activeClassName);
     }
-  }, [isOpen]);
-
-  const handleSaveKey = () => {
-    if (!apiKeyInput.trim()) return;
-    saveApiKey(apiKeyInput.trim());
-    localStorage.setItem('khmer_ai_gemini_api_key', apiKeyInput.trim());
-    setIsKeySavedSuccess(true);
-    setTimeout(() => {
-      setIsKeySavedSuccess(false);
-      setShowApiKeyInput(false);
-    }, 1200);
-  };
+  }, [isOpen, activeClassName]);
 
   const handleProcessFiles = (files: FileList | File[]) => {
     Array.from(files).forEach(file => {
@@ -186,41 +171,22 @@ export default function AiLessonWriterModal({
       .map(f => ({ name: f.name, mimeType: f.mimeType, data: f.data }));
 
     try {
-      const apiKey = getSavedApiKey() || localStorage.getItem('khmer_ai_gemini_api_key') || '';
-      const response = await fetch('/api/generate-lesson-article', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey
-        },
-        body: JSON.stringify({
-          subject,
-          grade,
-          chapter,
-          lessonTitle: lessonTitle.trim() || 'មេរៀនថ្មី',
-          lessonText: lessonNotes,
-          images: imagesPayload,
-          pdfs: pdfsPayload,
-          officeFiles: officePayload,
-          customInstructions,
-          schoolName,
-          teacherName
-        })
+      const data = await generateLessonArticle({
+        subject,
+        grade,
+        chapter,
+        lessonTitle: lessonTitle.trim() || 'មេរៀនថ្មី',
+        lessonText: lessonNotes,
+        images: imagesPayload,
+        pdfs: pdfsPayload,
+        officeFiles: officePayload,
+        customInstructions,
+        schoolName,
+        teacherName
       });
 
-      let data: any;
-      const responseText = await response.text();
-      try {
-        data = JSON.parse(responseText);
-      } catch (jsonErr) {
-        if (!response.ok) {
-          throw new Error(`ម៉ាស៊ីនបម្រើឆ្លើយតបកំហុស (${response.status})៖ ${responseText.slice(0, 150)}`);
-        }
-        throw new Error('ការឆ្លើយតបពី Server មិនត្រឹមត្រូវជាទម្រង់ JSON ទេ។ សូមព្យាយាមម្តងទៀត។');
-      }
-
-      if (!response.ok || data.error) {
-        throw new Error(data.error || 'មានបញ្ហាក្នុងការបង្កើតអត្ថបទមេរៀន');
+      if (!data || (!data.detailedContent && !data.summaryContent)) {
+        throw new Error('មានបញ្ហាក្នុងការបង្កើតអត្ថបទមេរៀន');
       }
 
       setGeneratedResult(data);
@@ -296,7 +262,18 @@ ${editDetailed}
 === មេរៀនសង្ខេបនៅខាងក្រោយ ===
 ${editSummary}
 `;
-    navigator.clipboard.writeText(textToCopy);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(textToCopy).catch(() => {});
+    } else {
+      const textarea = document.createElement('textarea');
+      textarea.value = textToCopy;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try { document.execCommand('copy'); } catch {}
+      document.body.removeChild(textarea);
+    }
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2000);
   };
@@ -333,19 +310,6 @@ ${editSummary}
           </div>
           <div className="flex items-center gap-2">
             <button
-              type="button"
-              onClick={() => setShowApiKeyInput(!showApiKeyInput)}
-              className={`p-2 rounded-xl transition-all cursor-pointer border flex items-center gap-1.5 text-xs font-medium ${
-                showApiKeyInput
-                  ? 'bg-white text-blue-700 border-white shadow-sm'
-                  : 'text-white/90 hover:text-white bg-white/10 hover:bg-white/20 border-white/20'
-              }`}
-              title="កំណត់ API Key"
-            >
-              <Key className="w-4 h-4" />
-              <span className="hidden sm:inline">API Key</span>
-            </button>
-            <button
               onClick={onClose}
               className="p-2 text-white/80 hover:text-white rounded-xl hover:bg-white/10 transition-colors cursor-pointer border-none bg-transparent"
             >
@@ -353,51 +317,6 @@ ${editSummary}
             </button>
           </div>
         </div>
-
-        {/* API Key Drawer */}
-        <AnimatePresence>
-          {showApiKeyInput && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="bg-blue-50 dark:bg-slate-900 border-b border-blue-100 dark:border-slate-800 p-4 shrink-0 overflow-hidden"
-            >
-              <div className="max-w-2xl mx-auto space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Key className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Gemini API Key (សោរសម្ងាត់ AI)</span>
-                  </label>
-                  {isKeySavedSuccess && (
-                    <span className="text-xs text-emerald-600 font-bold flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" /> បានរក្សាទុកជោគជ័យ!
-                    </span>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    value={apiKeyInput}
-                    onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder="បញ្ចូល Gemini API Key របស់អ្នក (AIzaSy...)"
-                    className="flex-1 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveKey}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer border-none shadow-sm"
-                  >
-                    រក្សាទុក
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  ចំណាំ៖ ប្រសិនបើ Server មានភ្ជាប់ Key រួចហើយ លោកអ្នកមិនចាំបាច់បញ្ចូលក៏បាន។ ប្រសិនបើជួបបញ្ហា សូមបញ្ចូល Key ផ្ទាល់ខ្លួននៅទីនេះ។
-                </p>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
 
         {/* Modal Body */}
         <div className="overflow-y-auto flex-1 p-5 sm:p-6 space-y-6">
@@ -596,12 +515,19 @@ ${editSummary}
                 <button
                   type="submit"
                   disabled={isGenerating}
-                  className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:opacity-95 text-white rounded-2xl text-xs sm:text-sm font-bold shadow-lg shadow-indigo-600/25 transition-all cursor-pointer active:scale-95 border-none disabled:opacity-50"
+                  className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:opacity-95 text-white rounded-2xl text-xs sm:text-sm font-bold shadow-lg shadow-indigo-600/25 transition-all cursor-pointer active:scale-95 border-none disabled:opacity-90"
                 >
                   {isGenerating ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>AI កំពុងរៀបចំសរសេរមេរៀន...</span>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span className="inline-flex items-center">
+                        <span>AI កំពុងរៀបចំសរសេរមេរៀន</span>
+                        <span className="inline-flex items-center ml-0.5 tracking-widest">
+                          <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}>.</motion.span>
+                          <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}>.</motion.span>
+                          <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}>.</motion.span>
+                        </span>
+                      </span>
                     </>
                   ) : (
                     <>

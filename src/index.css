@@ -1,17 +1,23 @@
-@import url('https://fonts.googleapis.com/css2?family=Angkor&family=Battambang:wght@400;700;900&family=Bokor&family=Content:wght@400;700&family=Fasthand&family=Hanuman:wght@400;700;900&family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=Koulen&family=Moul&family=Nokora:wght@400;700&family=Odor+Mean+Chey&family=Preahvihear&family=Siemreap&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Angkor&family=Battambang:wght@400;700;900&family=Bokor&family=Content:wght@400;700&family=Fasthand&family=Hanuman:wght@400;700;900&family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=Koulen&family=Moul&family=Nokora:wght@400;700&family=Odor+Mean+Chey&family=Preahvihear&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Battambang", "Khmer OS Battambang", "Khmer Battambang", "Kantumruy Pro", "Noto Sans Khmer", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-battambang: "Battambang", "Khmer OS Battambang", "Khmer Battambang", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", "Kantumruy Pro", "Noto Sans Khmer", serif;
+  --font-serif: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Moul", serif;
+  --font-battambang: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif;
+  --font-mono: "Times New Roman", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
-  html, body, button, input, select, textarea {
-    font-family: 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', 'Kantumruy Pro', 'Siemreap', system-ui, sans-serif;
+  html, body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  html, body, button, input, select, textarea, optgroup, option {
+    font-family: 'Times New Roman', 'Time New Romand', Times, 'Tinos', 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', 'Kantumruy Pro', 'Siemreap', serif;
   }
   body {
     @apply font-sans text-slate-900 antialiased bg-white selection:bg-indigo-500/20 selection:text-indigo-900 dark:selection:bg-indigo-500/30 dark:selection:text-indigo-200;
@@ -143,6 +149,16 @@
   text-align: center !important;
 }
 
+.math-fraction,
+.math-numerator,
+.math-denominator,
+.math-sqrt,
+.math-sqrt-inner,
+sub,
+sup {
+  font-family: 'Times New Roman', 'Time New Romand', 'STIX Two Math', 'Tinos', inherit;
+}
+
 .math-sqrt {
   display: inline-flex !important;
   align-items: flex-start !important;
@@ -153,7 +169,7 @@
   font-size: 1.15em !important;
   line-height: 1 !important;
   margin-right: -0.05em !important;
-  font-family: sans-serif !important;
+  font-family: 'Times New Roman', 'STIX Two Math', 'Tinos', serif !important;
 }
 
 .math-sqrt-inner {
@@ -192,61 +208,65 @@ sup {
    KHMER & MATH COMPREHENSIVE FONT ALIASES & COMPATIBILITY
    ============================================================ */
 
-/* Khmer OS Siemreap / Siemreap */
+/* Khmer OS Siemreap (Strictly Khmer Unicode range so English/Numbers/Formulas stay Times New Roman) */
 @font-face {
   font-family: 'Khmer OS Siemreap';
-  src: local('Khmer OS Siemreap'), local('KhmerOS Siemreap'), local('Siemreap'), url('https://fonts.gstatic.com/s/siemreap/v24/jizZREpt52Q9GfE140Vn-00.woff2') format('woff2');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Siemreap';
-  src: local('Siemreap'), local('Khmer OS Siemreap'), url('https://fonts.gstatic.com/s/siemreap/v24/jizZREpt52Q9GfE140Vn-00.woff2') format('woff2');
+  src: local('Khmer OS Siemreap'), local('KhmerOS Siemreap'), local('Siemreap');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 
-/* Khmer OS Battambang / Battambang / Khmer Battambang */
+/* Khmer OS Battambang / Khmer Battambang (Strictly Khmer Unicode range) */
 @font-face {
   font-family: 'Khmer OS Battambang';
-  src: local('Khmer OS Battambang'), local('KhmerOS Battambang'), local('Battambang'), url('https://fonts.gstatic.com/s/battambang/v26/kJEnBzbL32ywu6O993_b71yY.woff2') format('woff2');
+  src: local('Khmer OS Battambang'), local('KhmerOS Battambang'), local('Battambang');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer Battambang';
-  src: local('Khmer Battambang'), local('Khmer OS Battambang'), local('Battambang'), url('https://fonts.gstatic.com/s/battambang/v26/kJEnBzbL32ywu6O993_b71yY.woff2') format('woff2');
+  src: local('Khmer Battambang'), local('Khmer OS Battambang'), local('Battambang');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 
-/* Khmer OS Content / Khmer OS / Content */
+/* Khmer OS Content / Khmer OS (Strictly Khmer Unicode range) */
 @font-face {
   font-family: 'Khmer OS Content';
-  src: local('Khmer OS Content'), local('KhmerOS Content'), local('Content'), url('https://fonts.gstatic.com/s/content/v23/z7NLdRft0b2n2A32n_c.woff2') format('woff2');
+  src: local('Khmer OS Content'), local('KhmerOS Content'), local('Content');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer OS';
-  src: local('Khmer OS'), local('KhmerOS'), local('Khmer OS System'), local('Content'), url('https://fonts.gstatic.com/s/content/v23/z7NLdRft0b2n2A32n_c.woff2') format('woff2');
+  src: local('Khmer OS'), local('KhmerOS'), local('Khmer OS System');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 
 /* Khmer OS Muol Light / Khmer OS Moullight / Moul Light / Muol Light */
 @font-face {
   font-family: 'Khmer OS Muol Light';
-  src: local('Khmer OS Muol Light'), local('KhmerOS Muol Light'), local('Khmer OS Moullight'), local('Moulpali'), local('Moul'), url('https://fonts.gstatic.com/s/moulpali/v23/z7NLdRft0b2n2A32n_c.woff2') format('woff2');
+  src: local('Khmer OS Muol Light'), local('KhmerOS Muol Light'), local('Khmer OS Moullight'), local('Moulpali'), local('Moul');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer OS Moullight';
   src: local('Khmer OS Moullight'), local('Khmer OS Muol Light'), local('Moulpali'), local('Moul');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer OS Moul';
-  src: local('Khmer OS Moul'), local('Khmer OS Muol'), local('Moul'), url('https://fonts.gstatic.com/s/moul/v24/nuFvD-F4W45j-zU_lA.woff2') format('woff2');
+  src: local('Khmer OS Moul'), local('Khmer OS Muol'), local('Moul');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer OS Muol';
-  src: local('Khmer OS Muol'), local('Khmer OS Moul'), local('Moul'), url('https://fonts.gstatic.com/s/moul/v24/nuFvD-F4W45j-zU_lA.woff2') format('woff2');
+  src: local('Khmer OS Muol'), local('Khmer OS Moul'), local('Moul');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 
@@ -254,16 +274,19 @@ sup {
 @font-face {
   font-family: 'ANdong tep';
   src: local('ANdong tep'), local('Andong Tep'), local('Khmer OS Andong Tep'), local('Kantumruy Pro');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Andong Tep';
   src: local('Andong Tep'), local('ANdong tep'), local('Khmer OS Andong Tep'), local('Kantumruy Pro');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Khmer OS Andong Tep';
   src: local('Khmer OS Andong Tep'), local('ANdong tep'), local('Andong Tep'), local('Kantumruy Pro');
+  unicode-range: U+1780-17FF, U+19E0-19FF;
   font-display: swap;
 }
 
@@ -279,15 +302,45 @@ sup {
   font-display: swap;
 }
 
-/* Times New Roman / Tinos / Time New Romand */
+/* Times New Roman / Tinos / Time New Romand (Strictly Latin, Numbers, Greek & Math Unicode ranges so Khmer always falls back to selected Khmer font) */
 @font-face {
   font-family: 'Times New Roman';
-  src: local('Times New Roman'), local('Times'), local('Tinos'), url('https://fonts.gstatic.com/s/tinos/v24/buExpoOum9G3Zev35-66.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400 500;
+  src: local('Times New Roman'), local('TimesNewRomanPSMT'), local('Times'), local('Tinos'), url('https://fonts.gstatic.com/s/tinos/v24/buE4poGnedXvwjX2fmRD8Q.woff2') format('woff2');
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Times New Roman';
+  font-style: normal;
+  font-weight: 600 900;
+  src: local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'), local('Times Bold'), local('Tinos Bold'), url('https://fonts.gstatic.com/s/tinos/v24/buE1poGnedXvwj1AW3Fp2i43-Q.woff2') format('woff2');
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Times New Roman';
+  font-style: italic;
+  font-weight: 400 500;
+  src: local('Times New Roman Italic'), local('TimesNewRomanPS-ItalicMT'), local('Times Italic'), local('Tinos Italic');
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Times New Roman';
+  font-style: italic;
+  font-weight: 600 900;
+  src: local('Times New Roman Bold Italic'), local('TimesNewRomanPS-BoldItalicMT'), local('Times Bold Italic'), local('Tinos Bold Italic');
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
   font-display: swap;
 }
 @font-face {
   font-family: 'Time New Romand';
+  font-style: normal;
+  font-weight: 400 900;
   src: local('Times New Roman'), local('Times'), local('Tinos');
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
   font-display: swap;
 }
 
@@ -482,13 +535,13 @@ sup {
 }
 
 .exam-header-title {
-  font-family: 'Khmer OS Muol Light', 'Moul', 'Moulpali', serif;
+  font-family: 'Times New Roman', 'Tinos', 'Khmer OS Muol Light', 'Moul', 'Moulpali', serif;
   letter-spacing: 0.5px;
   line-height: 1.65;
 }
 
 .exam-header-sub {
-  font-family: 'Khmer OS Siemreap', 'Siemreap', 'Khmer OS Battambang', 'Battambang', sans-serif;
+  font-family: 'Times New Roman', 'Tinos', 'Khmer OS Siemreap', 'Siemreap', 'Khmer OS Battambang', 'Battambang', serif;
   line-height: 1.55;
 }
 

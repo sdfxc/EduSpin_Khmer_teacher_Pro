@@ -604,7 +604,7 @@ export default function VisualPowerPointViewer({
     return () => {
       isCancelled = true;
     };
-  }, [doc.fileStorageId, doc.fileUrl, resolvedFileUrl]);
+  }, [doc.fileStorageId, doc.fileUrl]);
 
   // Synchronize zoom input string when zoomLevel changes
   useEffect(() => {

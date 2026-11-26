@@ -652,9 +652,8 @@ export default function SlidesManager({
                             type="text"
                             value={slide.title}
                             onChange={(e) => {
-                              const updated = [...deckSlides];
-                              updated[sIndex].title = e.target.value;
-                              setDeckSlides(updated);
+                              const val = e.target.value;
+                              setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, title: val } : item));
                             }}
                             placeholder="ចំណងជើងស្លាយ"
                             className="px-3 py-1.5 rounded-xl border text-xs font-bold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100"
@@ -663,9 +662,8 @@ export default function SlidesManager({
                             type="text"
                             value={slide.subtitle || ''}
                             onChange={(e) => {
-                              const updated = [...deckSlides];
-                              updated[sIndex].subtitle = e.target.value;
-                              setDeckSlides(updated);
+                              const val = e.target.value;
+                              setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, subtitle: val } : item));
                             }}
                             placeholder="ចំណងជើងរង (ប្រសិនបើមាន)"
                             className="px-3 py-1.5 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100"
@@ -680,9 +678,8 @@ export default function SlidesManager({
                             rows={3}
                             value={slide.bulletPoints.join('\n')}
                             onChange={(e) => {
-                              const updated = [...deckSlides];
-                              updated[sIndex].bulletPoints = e.target.value.split('\n').filter(p => p.trim() !== '');
-                              setDeckSlides(updated);
+                              const bullets = e.target.value.split('\n').filter(p => p.trim() !== '');
+                              setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, bulletPoints: bullets } : item));
                             }}
                             placeholder="ចំណុចទី១&#10;ចំណុចទី២&#10;ចំណុចទី៣"
                             className="w-full px-3 py-2 rounded-xl border text-xs font-sans leading-relaxed bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100"
@@ -694,9 +691,8 @@ export default function SlidesManager({
                             type="text"
                             value={slide.formulaOrKeyPoint || ''}
                             onChange={(e) => {
-                              const updated = [...deckSlides];
-                              updated[sIndex].formulaOrKeyPoint = e.target.value;
-                              setDeckSlides(updated);
+                              const val = e.target.value;
+                              setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, formulaOrKeyPoint: val } : item));
                             }}
                             placeholder="រូបមន្ត ឬចំណុចសំខាន់ (ឧ. U = R × I)"
                             className="px-3 py-1.5 rounded-xl border text-xs font-mono bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100"
@@ -705,9 +701,8 @@ export default function SlidesManager({
                             type="text"
                             value={slide.notes || ''}
                             onChange={(e) => {
-                              const updated = [...deckSlides];
-                              updated[sIndex].notes = e.target.value;
-                              setDeckSlides(updated);
+                              const val = e.target.value;
+                              setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, notes: val } : item));
                             }}
                             placeholder="កំណត់ចំណាំគ្រូ (Teacher talking notes)"
                             className="px-3 py-1.5 rounded-xl border text-xs bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100"
@@ -732,18 +727,15 @@ export default function SlidesManager({
                                 if (file.type.startsWith('image/')) {
                                   const reader = new FileReader();
                                   reader.onload = (rev) => {
-                                    const updated = [...deckSlides];
-                                    updated[sIndex].imageUrl = rev.target?.result as string;
-                                    setDeckSlides(updated);
+                                    const imgUrl = rev.target?.result as string;
+                                    setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, imageUrl: imgUrl } : item));
                                   };
                                   reader.readAsDataURL(file);
                                 }
                               } else {
                                 const text = e.dataTransfer.getData('text');
                                 if (text && text.startsWith('http')) {
-                                  const updated = [...deckSlides];
-                                  updated[sIndex].imageUrl = text;
-                                  setDeckSlides(updated);
+                                  setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, imageUrl: text } : item));
                                 }
                               }
                             }}
@@ -756,9 +748,8 @@ export default function SlidesManager({
                                     if (blob) {
                                       const reader = new FileReader();
                                       reader.onload = (rev) => {
-                                        const updated = [...deckSlides];
-                                        updated[sIndex].imageUrl = rev.target?.result as string;
-                                        setDeckSlides(updated);
+                                        const imgUrl = rev.target?.result as string;
+                                        setDeckSlides(prev => prev.map((item, idx) => idx === sIndex ? { ...item, imageUrl: imgUrl } : item));
                                       };
                                       reader.readAsDataURL(blob);
                                       return;

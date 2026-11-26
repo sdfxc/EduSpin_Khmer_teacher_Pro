@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   BookOpen,
@@ -25,7 +25,7 @@ import {
 import { LessonPlanItem } from '../../types/lessonMaterials';
 import { exportLessonPlanToDocx } from '../../lib/lessonWordExporter';
 import { useConfirm } from '../../context/ConfirmContext';
-import { getSavedApiKey } from '../../lib/gemini';
+import { generateLessonPlan } from '../../lib/gemini';
 
 interface LessonPlansManagerProps {
   plans: LessonPlanItem[];
@@ -73,6 +73,13 @@ export default function LessonPlansManager({
   const [formChapter, setFormChapter] = useState('');
   const [formDuration, setFormDuration] = useState('៥០ នាទី');
   const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
+
+  useEffect(() => {
+    if (activeClassName) {
+      setAiGrade(activeClassName);
+      setFormGrade(activeClassName);
+    }
+  }, [activeClassName]);
 
   // Objectives
   const [objKnowledge, setObjKnowledge] = useState<string>('');
@@ -136,38 +143,19 @@ export default function LessonPlansManager({
     setAiError(null);
 
     try {
-      const apiKey = getSavedApiKey() || localStorage.getItem('khmer_ai_gemini_api_key') || '';
-      const res = await fetch('/api/generate-lesson-plan', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey
-        },
-        body: JSON.stringify({
-          subject: aiSubject,
-          grade: aiGrade,
-          chapter: aiChapter,
-          lessonTitle: aiLessonTitle,
-          duration: aiDuration,
-          schoolName: schoolName,
-          teacherName: teacherName,
-          extraInstructions: aiExtraInstructions
-        })
+      const generatedPlan = await generateLessonPlan({
+        subject: aiSubject,
+        grade: aiGrade,
+        chapter: aiChapter,
+        lessonTitle: aiLessonTitle,
+        duration: aiDuration,
+        schoolName: schoolName,
+        teacherName: teacherName,
+        extraInstructions: aiExtraInstructions
       });
 
-      const responseText = await res.text();
-      let generatedPlan: any;
-      try {
-        generatedPlan = JSON.parse(responseText);
-      } catch (jsonErr) {
-        if (!res.ok) {
-          throw new Error(`កំហុសម៉ាស៊ីនបម្រើ (${res.status})៖ ${responseText.slice(0, 150)}`);
-        }
-        throw new Error('ការឆ្លើយតបពី Server មិនត្រឹមត្រូវជាទម្រង់ JSON ទេ។');
-      }
-
-      if (!res.ok || generatedPlan.error) {
-        throw new Error(generatedPlan.error || 'បរាជ័យក្នុងការបង្កើតកិច្ចតែងការដោយ AI');
+      if (!generatedPlan || !generatedPlan.steps) {
+        throw new Error('បរាជ័យក្នុងការបង្កើតកិច្ចតែងការដោយ AI');
       }
 
       const newPlan: LessonPlanItem = {
@@ -232,7 +220,7 @@ export default function LessonPlansManager({
       setIsViewModalOpen(true);
     } catch (err: any) {
       console.error(err);
-      setAiError(err.message || 'មានបញ្ហាក្នុងការបង្កើត សូមពិនិត្យ API Key ឬការតភ្ជាប់បណ្តាញ');
+      setAiError(err.message || 'មានបញ្ហាក្នុងការបង្កើតផែនការបង្រៀន សូមពិនិត្យការតភ្ជាប់បណ្តាញ ហើយព្យាយាមម្ដងទៀត');
     } finally {
       setIsGeneratingAi(false);
     }
@@ -719,12 +707,19 @@ export default function LessonPlansManager({
                   <button
                     type="submit"
                     disabled={isGeneratingAi || !aiLessonTitle.trim()}
-                    className="flex items-center gap-2 px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-2xl text-xs sm:text-sm font-bold shadow-md shadow-emerald-600/20 transition-all cursor-pointer active:scale-95 border-none disabled:opacity-50"
+                    className="flex items-center gap-2 px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-2xl text-xs sm:text-sm font-bold shadow-md shadow-emerald-600/20 transition-all cursor-pointer active:scale-95 border-none disabled:opacity-90"
                   >
                     {isGeneratingAi ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>កំពុងរៀបចំកិច្ចតែងការ...</span>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span className="inline-flex items-center">
+                          <span>កំពុងរៀបចំកិច្ចតែងការ</span>
+                          <span className="inline-flex items-center ml-0.5 tracking-widest">
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}>.</motion.span>
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}>.</motion.span>
+                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}>.</motion.span>
+                          </span>
+                        </span>
                       </>
                     ) : (
                       <>

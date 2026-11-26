@@ -12,6 +12,8 @@ import {
 import { 
   getFirestore,
   initializeFirestore,
+  setLogLevel,
+  disableNetwork,
   getDocFromServer,
   doc, 
   getDoc, 
@@ -26,6 +28,12 @@ import {
   QuerySnapshot
 } from 'firebase/firestore';
 export { doc, setDoc, getDoc, getDocs, collection, deleteDoc, query, where, onSnapshot };
+
+// Silence internal Firestore SDK transport warnings ("Could not reach Cloud Firestore backend...")
+// because our safe wrappers already gracefully fall back to localStorage offline mode.
+try {
+  setLogLevel('silent');
+} catch {}
 import { getDeletedClassIds, getDeletedStudentIds, getDeletedExamIds } from './deletionRegistry';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -61,8 +69,7 @@ export const setQuotaExceeded = (exceeded: boolean = true) => {
         localStorage.setItem(QUOTA_STORAGE_KEY, Date.now().toString());
         window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', {
           detail: {
-            projectId: firebaseConfig.projectId,
-            databaseId: firebaseConfig.firestoreDatabaseId
+            projectId: firebaseConfig.projectId
           }
         }));
       } else {
@@ -90,13 +97,13 @@ export {
 try {
   initializeFirestore(app, {
     experimentalForceLongPolling: true,
-  }, firebaseConfig.firestoreDatabaseId);
+  });
 } catch {
   // Already initialized or fallback
 }
 
-// Initialize Firestore with database ID specified in firebaseConfig as per Firebase skill
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); /* CRITICAL: The app will break without this line */
+// Initialize Firestore
+export const db = getFirestore(app); /* CRITICAL: The app will break without this line */
 
 // Validate connection on boot as recommended in skill guidelines with non-blocking timeout
 export async function testConnection() {
@@ -348,6 +355,448 @@ export function saveTeacherToLocalRegistry(teacher: any) {
 export const saveLocalAccount = saveTeacherToLocalRegistry;
 export const getLocalAccounts = getLocalTeacherRegistry;
 
+// Legacy Firebase configuration from previous app version (elevated-timer-s8gvj)
+const LEGACY_FIREBASE_CONFIG = {
+  projectId: "elevated-timer-s8gvj",
+  appId: "1:674731925281:web:e55cbbccf68ca1b9092860",
+  apiKey: "AIzaSyDh-lzvpNX6mg7SAAajtAlD1aMkAy1rvOs",
+  authDomain: "elevated-timer-s8gvj.firebaseapp.com",
+  firestoreDatabaseId: "ai-studio-b727153d-b991-4d5d-b685-54aeb74f5665",
+  storageBucket: "elevated-timer-s8gvj.firebasestorage.app",
+  messagingSenderId: "674731925281"
+};
+
+let legacyDbInstance: ReturnType<typeof getFirestore> | null = null;
+export function getLegacyFirestore() {
+  if (isQuotaExceeded()) return null;
+  if (legacyDbInstance) return legacyDbInstance;
+  try {
+    const existingLegacy = getApps().find(a => a.name === 'legacy-khmer-teacher-pro');
+    const legacyApp = existingLegacy || initializeApp(LEGACY_FIREBASE_CONFIG, 'legacy-khmer-teacher-pro');
+    try {
+      initializeFirestore(legacyApp, {
+        experimentalForceLongPolling: true,
+      }, LEGACY_FIREBASE_CONFIG.firestoreDatabaseId);
+    } catch {
+      // Already initialized
+    }
+    legacyDbInstance = getFirestore(legacyApp, LEGACY_FIREBASE_CONFIG.firestoreDatabaseId);
+    return legacyDbInstance;
+  } catch (err) {
+    console.warn('[LegacyFirestore] Could not initialize legacy Firestore:', err);
+    return null;
+  }
+}
+
+export function isDemoClassObject(cls: any): boolean {
+  if (!cls) return false;
+  const id = String(cls.id || '').trim().toLowerCase();
+  const name = String(cls.name || '').trim().toLowerCase();
+  if (
+    id === 'class-demo' ||
+    id === 'demo' ||
+    id === 'class-7a' ||
+    id === 'class-8a' ||
+    id === 'class-grade-8k1' ||
+    name === 'demo' ||
+    name === 'ថ្នាក់ demo' ||
+    name === 'ថ្នាក់គំរូ' ||
+    name.includes('ថ្នាក់គំរូ') ||
+    name.includes('demo class')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isDemoStudentObject(student: any): boolean {
+  if (!student) return false;
+  const id = String(student.id || '').trim().toLowerCase();
+  if (id.startsWith('std-8k1-') || id.startsWith('sim-')) {
+    return true;
+  }
+  return false;
+}
+
+const ACCOUNT_SNAPSHOT_PREFIX = 'khmer_teacher_account_snapshot_';
+
+/**
+ * Saves a complete per-account localStorage snapshot so that when an account logs out
+ * or switches accounts on the same device, all of its classes, students, quiz cards,
+ * subjects, chapters, lesson plans, and exams are permanently remembered for that account.
+ */
+export function saveAccountLocalSnapshot(teacherId: string, username?: string, email?: string) {
+  if (typeof window === 'undefined' || !teacherId) return;
+  try {
+    const classKey = `khmer_teacher_classes_${teacherId}`;
+    const rawClasses = localStorage.getItem(classKey) || localStorage.getItem('khmer_teacher_classes');
+    const deletedSet = getDeletedClassIds(teacherId);
+    let parsedClasses: any[] = [];
+    if (rawClasses) {
+      try {
+        const arr = JSON.parse(rawClasses);
+        if (Array.isArray(arr)) {
+          parsedClasses = arr.filter(c => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id)));
+        }
+      } catch {}
+    }
+
+    const perClassData: Record<string, Record<string, string>> = {};
+    const classPrefixes = ['students_class_', 'quiz_cards_class_', 'subjects_class_', 'chapters_class_'];
+
+    parsedClasses.forEach(cls => {
+      if (!cls?.id) return;
+      perClassData[cls.id] = {};
+      classPrefixes.forEach(prefix => {
+        const val = localStorage.getItem(`${prefix}${cls.id}`);
+        if (val) {
+          if (prefix === 'students_class_') {
+            try {
+              const stds = JSON.parse(val);
+              if (Array.isArray(stds)) {
+                perClassData[cls.id][`${prefix}${cls.id}`] = JSON.stringify(stds.filter((s: any) => !isDemoStudentObject(s)));
+                return;
+              }
+            } catch {}
+          }
+          perClassData[cls.id][`${prefix}${cls.id}`] = val;
+        }
+      });
+    });
+
+    const examsRaw = localStorage.getItem('khmer_teacher_exams');
+    const lessonPlansRaw = localStorage.getItem('khmer_teacher_lesson_plans_v1');
+    const aiLessonsRaw = localStorage.getItem('khmer_teacher_ai_lessons_v1');
+
+    const snapshot = {
+      teacherId,
+      username: username || '',
+      email: email || '',
+      updatedAt: new Date().toISOString(),
+      classes: parsedClasses,
+      perClassData,
+      examsRaw: examsRaw || null,
+      lessonPlansRaw: lessonPlansRaw || null,
+      aiLessonsRaw: aiLessonsRaw || null
+    };
+
+    const payload = JSON.stringify(snapshot);
+    localStorage.setItem(`${ACCOUNT_SNAPSHOT_PREFIX}${teacherId}`, payload);
+    if (username) {
+      localStorage.setItem(`${ACCOUNT_SNAPSHOT_PREFIX}user_${username.trim().toLowerCase()}`, payload);
+    }
+    if (email) {
+      localStorage.setItem(`${ACCOUNT_SNAPSHOT_PREFIX}email_${email.trim().toLowerCase()}`, payload);
+    }
+  } catch (err) {
+    console.warn('[AccountSnapshot] Could not save account snapshot:', err);
+  }
+}
+
+/**
+ * Restores a previously saved per-account snapshot into localStorage when an account logs in.
+ */
+export function restoreAccountLocalSnapshot(teacherId: string, username?: string, email?: string): any[] | null {
+  if (typeof window === 'undefined' || !teacherId) return null;
+  try {
+    let raw = localStorage.getItem(`${ACCOUNT_SNAPSHOT_PREFIX}${teacherId}`);
+    if (!raw && username) {
+      raw = localStorage.getItem(`${ACCOUNT_SNAPSHOT_PREFIX}user_${username.trim().toLowerCase()}`);
+    }
+    if (!raw && email) {
+      raw = localStorage.getItem(`${ACCOUNT_SNAPSHOT_PREFIX}email_${email.trim().toLowerCase()}`);
+    }
+    if (!raw) return null;
+
+    const snapshot = JSON.parse(raw);
+    if (!snapshot || typeof snapshot !== 'object') return null;
+
+    const deletedSet = getDeletedClassIds(teacherId);
+    const restoredClasses = Array.isArray(snapshot.classes)
+      ? snapshot.classes.filter((c: any) => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id)))
+      : [];
+
+    if (restoredClasses.length > 0) {
+      const existingClassRaw = localStorage.getItem(`khmer_teacher_classes_${teacherId}`);
+      let mergedClasses = [...restoredClasses];
+      if (existingClassRaw) {
+        try {
+          const existingArr = JSON.parse(existingClassRaw);
+          if (Array.isArray(existingArr)) {
+            const byId = new Map<string, any>();
+            restoredClasses.forEach((c: any) => byId.set(c.id, c));
+            existingArr
+              .filter((c: any) => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id)))
+              .forEach((c: any) => byId.set(c.id, c));
+            mergedClasses = Array.from(byId.values());
+          }
+        } catch {}
+      }
+      localStorage.setItem(`khmer_teacher_classes_${teacherId}`, JSON.stringify(mergedClasses));
+      localStorage.setItem('khmer_teacher_classes', JSON.stringify(mergedClasses));
+    }
+
+    if (snapshot.perClassData && typeof snapshot.perClassData === 'object') {
+      Object.entries(snapshot.perClassData).forEach(([clsId, keyMap]: [string, any]) => {
+        if (deletedSet.has(String(clsId)) || isDemoClassObject({ id: clsId })) return;
+        if (keyMap && typeof keyMap === 'object') {
+          Object.entries(keyMap).forEach(([k, v]) => {
+            if (typeof v === 'string' && !localStorage.getItem(k)) {
+              if (k.startsWith('students_class_')) {
+                try {
+                  const stds = JSON.parse(v);
+                  if (Array.isArray(stds)) {
+                    localStorage.setItem(k, JSON.stringify(stds.filter((s: any) => !isDemoStudentObject(s))));
+                    return;
+                  }
+                } catch {}
+              }
+              localStorage.setItem(k, v);
+            }
+          });
+        }
+      });
+    }
+
+    if (snapshot.examsRaw && !localStorage.getItem('khmer_teacher_exams')) {
+      localStorage.setItem('khmer_teacher_exams', snapshot.examsRaw);
+    }
+    if (snapshot.lessonPlansRaw && !localStorage.getItem('khmer_teacher_lesson_plans_v1')) {
+      localStorage.setItem('khmer_teacher_lesson_plans_v1', snapshot.lessonPlansRaw);
+    }
+    if (snapshot.aiLessonsRaw && !localStorage.getItem('khmer_teacher_ai_lessons_v1')) {
+      localStorage.setItem('khmer_teacher_ai_lessons_v1', snapshot.aiLessonsRaw);
+    }
+
+    return restoredClasses;
+  } catch (err) {
+    console.warn('[AccountSnapshot] Could not restore account snapshot:', err);
+    return null;
+  }
+}
+
+/**
+ * Searches the legacy Firestore database (elevated-timer-s8gvj) for teacher account data,
+ * classes, students, and exams, and migrates any found records into localStorage and primary db.
+ */
+export async function migrateLegacyTeacherDataIfNeeded(
+  teacherId: string,
+  username?: string,
+  email?: string
+): Promise<{ migratedClasses: any[]; migratedTeacher?: any }> {
+  const result: { migratedClasses: any[]; migratedTeacher?: any } = { migratedClasses: [] };
+  if (typeof window !== 'undefined' && teacherId) {
+    try {
+      if (sessionStorage.getItem(`legacy_migrated_checked_${teacherId}`) === '1') {
+        return result;
+      }
+      sessionStorage.setItem(`legacy_migrated_checked_${teacherId}`, '1');
+    } catch {}
+  }
+
+  const legDb = getLegacyFirestore();
+  if (!legDb) return result;
+
+  const withLegacyTimeout = <T>(promise: Promise<T>, ms = 3500): Promise<T | null> =>
+    Promise.race([
+      promise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
+    ]).catch(() => null);
+
+  try {
+    const candidateTeacherIds = new Set<string>();
+    if (teacherId) candidateTeacherIds.add(teacherId);
+    if (username) {
+      const cleanU = username.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+      candidateTeacherIds.add(`teacher_${cleanU}`);
+      candidateTeacherIds.add(username.trim().toLowerCase());
+    }
+    if (email) {
+      const prefix = email.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+      candidateTeacherIds.add(`teacher_${prefix}`);
+    }
+
+    // 1. Check teacher profile in legacy Firestore
+    for (const candId of Array.from(candidateTeacherIds)) {
+      const tSnap = await withLegacyTimeout(getDoc(doc(legDb, 'teachers', candId)));
+      if (tSnap && tSnap.exists()) {
+        const tData = tSnap.data();
+        result.migratedTeacher = { ...tData, id: teacherId || tSnap.id };
+        candidateTeacherIds.add(tSnap.id);
+        break;
+      }
+    }
+
+    if (!result.migratedTeacher && username) {
+      const qUser = query(collection(legDb, 'teachers'), where('username', '==', username.trim().toLowerCase()));
+      const qSnap = await withLegacyTimeout(getDocs(qUser));
+      if (qSnap && !qSnap.empty) {
+        const doc0 = qSnap.docs[0];
+        result.migratedTeacher = { ...doc0.data(), id: teacherId || doc0.id };
+        candidateTeacherIds.add(doc0.id);
+      }
+    }
+
+    if (!result.migratedTeacher && email) {
+      const qEmail = query(collection(legDb, 'teachers'), where('email', '==', email.trim().toLowerCase()));
+      const qSnap = await withLegacyTimeout(getDocs(qEmail));
+      if (qSnap && !qSnap.empty) {
+        const doc0 = qSnap.docs[0];
+        result.migratedTeacher = { ...doc0.data(), id: teacherId || doc0.id };
+        candidateTeacherIds.add(doc0.id);
+      }
+    }
+
+    // 2. Query classes for all candidate teacher IDs in legacy Firestore (both nested teachers/{id}/classes and top-level classes)
+    const deletedClassIds = getDeletedClassIds();
+    const deletedStudentIds = getDeletedStudentIds();
+    const foundClassesMap = new Map<string, { clsObj: any; sourceTeacherId: string }>();
+
+    for (const candId of Array.from(candidateTeacherIds)) {
+      // 2a. Nested collection: teachers/{candId}/classes
+      const nestedClsSnap = await withLegacyTimeout(getDocs(collection(legDb, 'teachers', candId, 'classes')));
+      if (nestedClsSnap && !nestedClsSnap.empty) {
+        nestedClsSnap.forEach((docSnap) => {
+          const data = docSnap.data();
+          const cId = data?.id || docSnap.id;
+          if (!data?.isDeleted && !deletedClassIds.has(cId) && !isDemoClassObject({ ...data, id: cId })) {
+            foundClassesMap.set(cId, {
+              clsObj: { ...data, id: cId, teacherId },
+              sourceTeacherId: candId
+            });
+          }
+        });
+      }
+
+      // 2b. Top-level collection: classes where teacherId == candId
+      const clsQuery = query(collection(legDb, 'classes'), where('teacherId', '==', candId));
+      const clsSnap = await withLegacyTimeout(getDocs(clsQuery));
+      if (clsSnap && !clsSnap.empty) {
+        clsSnap.forEach((docSnap) => {
+          const data = docSnap.data();
+          const cId = data?.id || docSnap.id;
+          if (!data?.isDeleted && !deletedClassIds.has(cId) && !isDemoClassObject({ ...data, id: cId })) {
+            if (!foundClassesMap.has(cId)) {
+              foundClassesMap.set(cId, {
+                clsObj: { ...data, id: cId, teacherId },
+                sourceTeacherId: candId
+              });
+            }
+          }
+        });
+      }
+    }
+
+    if (foundClassesMap.size === 0) {
+      return result;
+    }
+
+    // 3. For each legacy class found, pull its students from legacy Firestore and save to localStorage & primary db
+    for (const [classId, { clsObj, sourceTeacherId }] of foundClassesMap.entries()) {
+      const classStudentsMap = new Map<string, any>();
+
+      // 3a. Nested students: teachers/{sourceTeacherId}/classes/{classId}/students
+      const nestedStSnap = await withLegacyTimeout(getDocs(collection(legDb, 'teachers', sourceTeacherId, 'classes', classId, 'students')));
+      if (nestedStSnap && !nestedStSnap.empty) {
+        nestedStSnap.forEach((sDoc) => {
+          const sData = sDoc.data();
+          const sId = sData?.id || sDoc.id;
+          if (!deletedStudentIds.has(sId) && !isDemoStudentObject({ id: sId })) {
+            classStudentsMap.set(sId, { ...sData, id: sId, classId });
+          }
+        });
+      }
+
+      // 3b. Top-level students: students where classId == classId
+      if (classStudentsMap.size === 0) {
+        const stQuery = query(collection(legDb, 'students'), where('classId', '==', classId));
+        const stSnap = await withLegacyTimeout(getDocs(stQuery));
+        if (stSnap && !stSnap.empty) {
+          stSnap.forEach((sDoc) => {
+            const sData = sDoc.data();
+            const sId = sData?.id || sDoc.id;
+            if (!deletedStudentIds.has(sId) && !isDemoStudentObject({ id: sId })) {
+              classStudentsMap.set(sId, { ...sData, id: sId, classId });
+            }
+          });
+        }
+      }
+
+      const classStudents = Array.from(classStudentsMap.values());
+      if (classStudents.length > 0) {
+        classStudents.sort((a, b) => (a.number || 0) - (b.number || 0));
+        localStorage.setItem(`students_class_${classId}`, JSON.stringify(classStudents));
+        // Background sync to primary Firestore (nested path used by App.tsx)
+        classStudents.forEach((st) => {
+          safeSetDoc(doc(db, 'teachers', teacherId, 'classes', classId, 'students', st.id), st, { merge: true }).catch(() => {});
+        });
+      }
+
+      if (Array.isArray(clsObj.subjects) && clsObj.subjects.length > 0) {
+        localStorage.setItem(`subjects_class_${classId}`, JSON.stringify(clsObj.subjects));
+      }
+      if (Array.isArray(clsObj.chapters) && clsObj.chapters.length > 0) {
+        localStorage.setItem(`chapters_class_${classId}`, JSON.stringify(clsObj.chapters));
+      }
+      if (Array.isArray(clsObj.cards) && clsObj.cards.length > 0) {
+        localStorage.setItem(`quiz_cards_class_${classId}`, JSON.stringify(clsObj.cards));
+      } else if (Array.isArray(clsObj.quizCards) && clsObj.quizCards.length > 0) {
+        localStorage.setItem(`quiz_cards_class_${classId}`, JSON.stringify(clsObj.quizCards));
+      }
+
+      // Sync class to primary Firestore (nested path used by App.tsx)
+      safeSetDoc(doc(db, 'teachers', teacherId, 'classes', classId), clsObj, { merge: true }).catch(() => {});
+      result.migratedClasses.push({
+        id: clsObj.id,
+        name: clsObj.name,
+        order: typeof clsObj.order === 'number' ? clsObj.order : 0,
+        isPinned: clsObj.isPinned !== false
+      });
+    }
+
+    // 4. Also check legacy exams for this teacher
+    const deletedExamIds = getDeletedExamIds();
+    for (const candId of Array.from(candidateTeacherIds)) {
+      const exQuery = query(collection(legDb, 'exams'), where('teacherId', '==', candId));
+      const exSnap = await withLegacyTimeout(getDocs(exQuery));
+      if (exSnap && !exSnap.empty) {
+        const legacyExams: any[] = [];
+        exSnap.forEach((eDoc) => {
+          if (!deletedExamIds.has(eDoc.id)) {
+            const eData = { ...eDoc.data(), id: eDoc.id, teacherId };
+            legacyExams.push(eData);
+            safeSetDoc(doc(db, 'exams', eDoc.id), eData).catch(() => {});
+          }
+        });
+        if (legacyExams.length > 0) {
+          try {
+            const existingExamsRaw = localStorage.getItem('khmer_teacher_exams');
+            const existingExams = existingExamsRaw ? JSON.parse(existingExamsRaw) : [];
+            const examMap = new Map<string, any>();
+            if (Array.isArray(existingExams)) {
+              existingExams.forEach((e: any) => examMap.set(e.id, e));
+            }
+            legacyExams.forEach((e: any) => examMap.set(e.id, e));
+            localStorage.setItem('khmer_teacher_exams', JSON.stringify(Array.from(examMap.values())));
+          } catch {}
+        }
+      }
+    }
+
+    if (result.migratedClasses.length > 0) {
+      saveAccountLocalSnapshot(teacherId, username, email);
+    }
+  } catch (err) {
+    console.warn('[LegacyMigration] Error migrating legacy account data:', err);
+  } finally {
+    try {
+      await disableNetwork(legDb);
+    } catch {}
+  }
+
+  return result;
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -406,3 +855,4 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
 }
+

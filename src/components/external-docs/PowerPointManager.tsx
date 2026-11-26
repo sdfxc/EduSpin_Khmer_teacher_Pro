@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Presentation,
   Upload,
@@ -55,6 +55,12 @@ export default function PowerPointManager({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeClassName) {
+      setFormGrade(activeClassName);
+    }
+  }, [activeClassName]);
 
   // Process uploaded PPTX file
   const handlePptxFile = async (file: File) => {

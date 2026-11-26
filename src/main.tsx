@@ -9,10 +9,10 @@ import './index.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ConfirmProvider>
-      <LanguageProvider>
+    <LanguageProvider>
+      <ConfirmProvider>
         <App />
-      </LanguageProvider>
-    </ConfirmProvider>
+      </ConfirmProvider>
+    </LanguageProvider>
   </StrictMode>,
 );

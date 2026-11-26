@@ -26,6 +26,7 @@ import EquationEditorModal from './EquationEditorModal';
 import ExportModal from './ExportModal';
 import SearchModal from './SearchModal';
 import NotebooksListModal from './NotebooksListModal';
+import { useConfirm } from '../../context/ConfirmContext';
 
 interface SmartNotesAppProps {
   isDarkMode: boolean;
@@ -33,6 +34,7 @@ interface SmartNotesAppProps {
 }
 
 export default function SmartNotesApp({ isDarkMode }: SmartNotesAppProps) {
+  const { confirmAction } = useConfirm();
   // Master Notebooks state
   const [notebooks, setNotebooks] = useState<Notebook[]>(() => loadNotebooks());
   const [activeNotebookId, setActiveNotebookId] = useState<string>(() => {
@@ -287,18 +289,24 @@ export default function SmartNotesApp({ isDarkMode }: SmartNotesAppProps) {
 
   // Clear entire page content
   const handleClearPage = useCallback(() => {
-    if (window.confirm('តើលោកអ្នកចង់លុបសម្អាតទំព័រនេះទាំងមូលមែនទេ?')) {
-      pushHistory();
-      handleUpdatePage(prev => ({
-        ...prev,
-        strokes: [],
-        shapes: [],
-        texts: [],
-        images: [],
-        equations: []
-      }));
-    }
-  }, [pushHistory, handleUpdatePage]);
+    confirmAction({
+      title: 'សម្អាតទំព័រ',
+      message: 'តើលោកអ្នកចង់លុបសម្អាតទំព័រនេះទាំងមូលមែនទេ?',
+      confirmText: 'សម្អាត',
+      variant: 'danger',
+      onConfirm: () => {
+        pushHistory();
+        handleUpdatePage(prev => ({
+          ...prev,
+          strokes: [],
+          shapes: [],
+          texts: [],
+          images: [],
+          equations: []
+        }));
+      }
+    });
+  }, [confirmAction, pushHistory, handleUpdatePage]);
 
   // Change Paper Template
   const handleChangePaperTemplate = useCallback((template: PaperTemplate) => {
@@ -406,7 +414,7 @@ export default function SmartNotesApp({ isDarkMode }: SmartNotesAppProps) {
     <div 
       ref={containerRef}
       className={`w-full h-full flex flex-col overflow-hidden select-none font-sans ${
-        isDarkMode ? 'bg-[#0b0f19] text-white' : 'bg-slate-100 text-slate-900'
+        isDarkMode ? 'bg-[#272525] text-white' : 'bg-slate-100 text-slate-900'
       }`}
     >
       {/* 1. Header Notebook Tabs & Global Utilities */}

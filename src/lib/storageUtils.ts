@@ -35,9 +35,9 @@ function sanitizeStudentsForCache(students: any[]): any[] {
   if (!Array.isArray(students)) return students;
   return students.map((s) => {
     if (!s || typeof s !== 'object') return s;
-    // If avatarUrl is a massive base64 string (>1KB), strip it for local cache
-    // The live student object in memory and Firestore preserves the full image!
-    if (typeof s.avatarUrl === 'string' && s.avatarUrl.startsWith('data:image') && s.avatarUrl.length > 1024) {
+    // Only strip if an uncompressed raw image is extraordinarily bloated (>150KB)
+    // Compressed profile avatars (typically 3KB-15KB) MUST be preserved in cache!
+    if (typeof s.avatarUrl === 'string' && s.avatarUrl.startsWith('data:image') && s.avatarUrl.length > 150000) {
       return { ...s, avatarUrl: '', _avatarCachedLocally: false };
     }
     return s;

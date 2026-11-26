@@ -73,13 +73,14 @@ export function getDeletedClassIds(teacherId?: string): Set<string> {
 export function markClassAsDeleted(classId: string, teacherId?: string) {
   if (!classId) return;
   const strId = String(classId);
+  addToStorageList('khmer_teacher_deleted_classes', strId);
   addToStorageList('khmer_teacher_deleted_classes_local', strId);
   if (teacherId && teacherId !== 'local') {
     addToStorageList(`khmer_teacher_deleted_classes_${teacherId}`, strId);
   }
 }
 
-export function unmarkClassAsDeleted(classId: string) {
+export function unmarkClassAsDeleted(classId: string, _teacherId?: string) {
   if (!classId) return;
   removeFromStorageList('khmer_teacher_deleted_classes', String(classId));
 }

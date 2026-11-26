@@ -9,7 +9,6 @@ import {
   Upload, 
   FileText, 
   Trash2, 
-  Key, 
   Languages, 
   HelpCircle,
   GraduationCap,
@@ -20,9 +19,10 @@ import {
   Compass,
   Cpu,
   Calculator,
-  ChevronDown
+  ChevronDown,
+  Square
 } from 'lucide-react';
-import { generateQuestions, getSavedApiKey, saveApiKey, FileData } from '../lib/gemini';
+import { generateQuestions, stopGenerateQuestions, FileData } from '../lib/gemini';
 import { Question } from '../types';
 import { useConfirm } from '../context/ConfirmContext.tsx';
 import { GlassLiquidOverlay } from './GlassLiquidCapsule';
@@ -33,6 +33,8 @@ interface LessonModalProps {
   onClose: () => void;
   onQuestionsGenerated: (questions: Question[]) => void;
   isDarkMode?: boolean;
+  activeClassName?: string;
+  activeSubjectName?: string;
 }
 
 const MOEYS_SUBJECTS = [
@@ -101,7 +103,7 @@ const getMimeTypeFromExtension = (filename: string): string => {
   }
 };
 
-export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isDarkMode = false }: LessonModalProps) {
+export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isDarkMode = false, activeClassName, activeSubjectName }: LessonModalProps) {
   const { confirmAction } = useConfirm();
   const { language: uiLanguage, t } = useLanguage();
   
@@ -119,13 +121,34 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
   const [includeExplanation, setIncludeExplanation] = useState(true);
   const [customInstructions, setCustomInstructions] = useState('');
   const [count, setCount] = useState(25);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeSubjectName) {
+      const matchedSub = MOEYS_SUBJECTS.find(s => activeSubjectName.includes(s.name) || s.name.includes(activeSubjectName));
+      if (matchedSub) {
+        setSubject(matchedSub.name);
+      }
+    }
+    if (activeClassName) {
+      const khmerToArabic: Record<string, string> = { '០': '0', '១': '1', '២': '2', '៣': '3', '៤': '4', '៥': '5', '៦': '6', '៧': '7', '៨': '8', '៩': '9' };
+      const normalized = activeClassName.replace(/[០-៩]/g, d => khmerToArabic[d] || d);
+      const numMatch = normalized.match(/(12|11|10|[1-9])/);
+      if (numMatch) {
+        const arabicToKhmer: Record<string, string> = { '0': '០', '1': '១', '2': '២', '3': '៣', '4': '៤', '5': '៥', '6': '៦', '7': '៧', '8': '៨', '9': '៩' };
+        const khNum = numMatch[1].replace(/[0-9]/g, d => arabicToKhmer[d] || d);
+        const candidateGrade = `ថ្នាក់ទី ${khNum}`;
+        if (MOEYS_GRADES.includes(candidateGrade)) {
+          setGrade(candidateGrade);
+        }
+      }
+    }
+  }, [isOpen, activeClassName, activeSubjectName]);
   const [text, setText] = useState('');
 
   // UI state
   const [activeConfigTab, setActiveConfigTab] = useState<'prompt_builder' | 'attachments'>('prompt_builder');
   const [loading, setLoading] = useState(false);
-  const [apiKeyInput, setApiKeyInput] = useState(getSavedApiKey());
-  const [showKeyInput, setShowKeyInput] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   
   // Attachments
@@ -274,6 +297,12 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
     };
   }, [isOpen]);
 
+  const handleStopGenerate = () => {
+    stopGenerateQuestions();
+    setLoading(false);
+    setErrorMsg('');
+  };
+
   const handleGenerate = async () => {
     setLoading(true);
     setErrorMsg('');
@@ -310,24 +339,21 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
       setUploadedOfficeFiles([]);
       onClose();
     } catch (err: any) {
-      if (err.message === "NEED_API_KEY") {
-        setShowKeyInput(true);
-        setErrorMsg("សូមបញ្ចូល កូនសោ API Gemini (Gemini API Key) ដើម្បីបង្កើតសំណួរដោយផ្ទាល់ពីកម្មវិធីរុករក (Browser)។");
+      if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort')) {
+        return;
+      }
+      const rawErr = err?.message || '';
+      if (
+        rawErr.toLowerCase().includes("quota") ||
+        rawErr.toLowerCase().includes("limit") ||
+        rawErr.toLowerCase().includes("resource_exhausted") ||
+        rawErr.toLowerCase().includes("429") ||
+        rawErr.toLowerCase().includes("busy") ||
+        rawErr.toLowerCase().includes("overloaded")
+      ) {
+        setErrorMsg("⚠️ ប្រព័ន្ធ AI កំពុងមមាញឹក ឬដល់កម្រិតកូតាបណ្ដោះអាសន្ន។ សូមសាកល្បងម្ដងទៀតក្នុងពេលបន្តិច!");
       } else {
-        const rawErr = err.message || '';
-        if (
-          rawErr.toLowerCase().includes("quota") ||
-          rawErr.toLowerCase().includes("limit") ||
-          rawErr.toLowerCase().includes("resource_exhausted") ||
-          rawErr.toLowerCase().includes("exhausted") ||
-          rawErr.toLowerCase().includes("429") ||
-          rawErr.toLowerCase().includes("busy") ||
-          rawErr.toLowerCase().includes("overloaded")
-        ) {
-          setErrorMsg("⚠️ កូតានៃគណនីឥតគិតថ្លៃរួមគ្នាសម្រាប់កម្មវិធីត្រូវបានកំណត់ទំហំ។ សូមសាកល្បងម្ដងទៀតក្នុងរយៈពេល ១ នាទីខាងមុខ ឬកំណត់ API Key ផ្ទាល់ខ្លួនរបស់អ្នក (ចុច '🔐 កំណត់ API Key' ខាងលើ)!");
-        } else {
-          setErrorMsg(rawErr || 'មានបញ្ហាក្នុងការបង្កើតសំណួរ');
-        }
+        setErrorMsg(rawErr || 'មានបញ្ហាក្នុងការបង្កើតសំណួរ');
       }
     } finally {
       setLoading(false);
@@ -371,16 +397,8 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                   </div>
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
-                      {uiLanguage === 'kh' ? 'ប្រព័ន្ធបង្កើតសំណួរ–ចម្លើយ ស្របតាមកម្មវិធីសិក្សាក្រសួងអប់រំ យុវជន និងកីឡា' : 'System for generating questions according to MoEYS curriculum'}
+                      {uiLanguage === 'km' ? 'ប្រព័ន្ធបង្កើតសំណួរ–ចម្លើយ ស្របតាមកម្មវិធីសិក្សាក្រសួងអប់រំ យុវជន និងកីឡា' : 'System for generating questions according to MoEYS curriculum'}
                     </p>
-                    <span className="text-slate-400">•</span>
-                    <button 
-                      onClick={() => setShowKeyInput(!showKeyInput)}
-                      className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 font-extrabold underline flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <Key className="w-2.5 h-2.5" />
-                      <span>{showKeyInput ? 'លាក់ Key' : '🔐 API Key'}</span>
-                    </button>
                   </div>
                 </div>
               </div>
@@ -433,45 +451,6 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
 
             {/* Scrollable Form Body */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-              {/* Optional Gemini API Key Banner */}
-              {showKeyInput && (
-                <div className="p-3.5 bg-indigo-500/10 dark:bg-indigo-950/40 border border-indigo-500/30 rounded-2xl backdrop-blur-md">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
-                      <Key className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                      {t('gemini_key_title')}
-                    </label>
-                    <a 
-                      href="https://aistudio.google.com/" 
-                      target="_blank" 
-                      rel="noopener noreferrer"
-                      className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold"
-                    >
-                      {t('gemini_key_get')}
-                    </a>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={apiKeyInput}
-                      onChange={(e) => {
-                        setApiKeyInput(e.target.value);
-                        saveApiKey(e.target.value);
-                      }}
-                      placeholder={t('gemini_key_desc')}
-                      className="flex-1 px-4 py-2 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-white/10 rounded-full focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKeyInput(false)}
-                      className="px-4 py-2 bg-slate-900 dark:bg-slate-800 text-white rounded-full text-xs font-bold hover:bg-slate-800 cursor-pointer"
-                    >
-                      {t('save')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {/* Error Message */}
               {errorMsg && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900/60 text-red-800 dark:text-red-300 rounded-2xl text-xs font-semibold flex items-start gap-2 backdrop-blur-md">
@@ -533,7 +512,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                         type="text"
                         value={chapter}
                         onChange={(e) => setChapter(e.target.value)}
-                        placeholder={uiLanguage === 'kh' ? 'ឧ. ជំពូកទី ១៖ ចលនា' : 'e.g. Chapter 1: Motion'}
+                        placeholder={uiLanguage === 'km' ? 'ឧ. ជំពូកទី ១៖ ចលនា' : 'e.g. Chapter 1: Motion'}
                         className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       />
                     </div>
@@ -545,7 +524,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                         type="text"
                         value={lesson}
                         onChange={(e) => setLesson(e.target.value)}
-                        placeholder={uiLanguage === 'kh' ? 'ឧ. មេរៀនទី ២៖ ច្បាប់អូម' : 'e.g. Lesson 2: Ohm Law'}
+                        placeholder={uiLanguage === 'km' ? 'ឧ. មេរៀនទី ២៖ ច្បាប់អូម' : 'e.g. Lesson 2: Ohm Law'}
                         className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       />
                     </div>
@@ -557,7 +536,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                         type="text"
                         value={topic}
                         onChange={(e) => setTopic(e.target.value)}
-                        placeholder={uiLanguage === 'kh' ? 'ឧ. រូបមន្តគណនាតង់ស្យុង' : 'e.g. Voltage Formula'}
+                        placeholder={uiLanguage === 'km' ? 'ឧ. រូបមន្តគណនាតង់ស្យុង' : 'e.g. Voltage Formula'}
                         className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       />
                     </div>
@@ -727,7 +706,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                       type="text"
                       value={customInstructions}
                       onChange={(e) => setCustomInstructions(e.target.value)}
-                      placeholder={uiLanguage === 'kh' ? 'ឧ. សង្កត់ធ្ងន់លើលំហាត់អនុវត្តជាក់ស្តែងក្នុងជីវភាពរស់នៅ ឬទ្រឹស្តីបទសំខាន់...' : 'e.g. Focus on practical real-life exercises or key theories...'}
+                      placeholder={uiLanguage === 'km' ? 'ឧ. សង្កត់ធ្ងន់លើលំហាត់អនុវត្តជាក់ស្តែងក្នុងជីវភាពរស់នៅ ឬទ្រឹស្តីបទសំខាន់...' : 'e.g. Focus on practical real-life exercises or key theories...'}
                       className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -860,31 +839,87 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                 </div>
               </div>
 
-              {/* Submit Button */}
-              <motion.button
-                type="button"
-                onClick={handleGenerate}
-                disabled={loading}
-                whileHover={{ scale: 1.01 }}
-                whileTap={{ scale: 0.98 }}
-                className="relative w-full py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] disabled:opacity-50 cursor-pointer overflow-hidden isolate"
-              >
-                <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>{t('ai_generating_msg')} ({count} {t('questions')})...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-5 h-5 animate-pulse" />
-                      <span className="text-base font-black">
-                        {t('create_questions_ai_now')} ({count} {t('questions')} • {t('subj_' + MOEYS_SUBJECTS.find(s=>s.name===subject)?.id) || subject} • {t('grade_' + (MOEYS_GRADES.indexOf(grade) + 1)) || grade})
+              {/* Submit & Stop Generate Action Bar */}
+              {loading ? (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full">
+                  <div className="relative flex-1 py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] opacity-90 overflow-hidden isolate select-none">
+                    <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
+                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                      <span className="inline-flex items-center">
+                        <span>{t('ai_generating_msg').replace(/\.+$/, '')}</span>
+                        <span className="inline-flex items-center ml-0.5 tracking-widest">
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}
+                          >
+                            .
+                          </motion.span>
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}
+                          >
+                            .
+                          </motion.span>
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}
+                          >
+                            .
+                          </motion.span>
+                        </span>
+                        <span className="ml-1.5">({count} {t('questions')})</span>
+                        <span className="inline-flex items-center ml-0.5 tracking-widest">
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}
+                          >
+                            .
+                          </motion.span>
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}
+                          >
+                            .
+                          </motion.span>
+                          <motion.span
+                            animate={{ opacity: [0.15, 1, 0.15] }}
+                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}
+                          >
+                            .
+                          </motion.span>
+                        </span>
                       </span>
-                    </>
-                  )}
-                </span>
-              </motion.button>
+                    </span>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    onClick={handleStopGenerate}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.96 }}
+                    className="py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] cursor-pointer shrink-0 border border-rose-400/30 transition-all"
+                    title={uiLanguage === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
+                  >
+                    <Square className="w-4 h-4 fill-current shrink-0" />
+                    <span>{uiLanguage === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
+                  </motion.button>
+                </div>
+              ) : (
+                <motion.button
+                  type="button"
+                  onClick={handleGenerate}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.98 }}
+                  className="relative w-full py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] cursor-pointer overflow-hidden isolate"
+                >
+                  <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
+                    <Sparkles className="w-5 h-5 animate-pulse" />
+                    <span className="text-base font-black">
+                      {t('create_questions_ai_now')} ({count} {t('questions')} • {t('subj_' + MOEYS_SUBJECTS.find(s=>s.name===subject)?.id) || subject} • {t('grade_' + (MOEYS_GRADES.indexOf(grade) + 1)) || grade})
+                    </span>
+                  </span>
+                </motion.button>
+              )}
             </div>
 
             {/* Modal Bottom Footer */}

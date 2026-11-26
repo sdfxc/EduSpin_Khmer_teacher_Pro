@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight } from 'lucide-react';
+import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight, Type } from 'lucide-react';
 import { formatGoogleDriveImageUrl, DEFAULT_GOOGLE_DRIVE_LOGO_LINK } from '../lib/driveUtils';
 import { removeWhiteBackgroundFromDataUrl } from '../lib/imageUtils';
 import confetti from 'canvas-confetti';
@@ -56,29 +56,106 @@ interface QuizPanelProps {
 }
 
 export const AVAILABLE_FONTS = [
-  { id: 'Khmer OS', name: 'Khmer OS', cssValue: "'Khmer OS', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
-  { id: 'Khmer OS Content', name: 'Khmer OS Content', cssValue: "'Khmer OS Content', 'Content', sans-serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
-  { id: 'Khmer OS Siemreap', name: 'Khmer OS Siemreap', cssValue: "'Khmer OS Siemreap', 'Siemreap', sans-serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
-  { id: 'Khmer OS Battambang', name: 'Khmer OS Battambang', cssValue: "'Khmer OS Battambang', 'Battambang', sans-serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
-  { id: 'Khmer OS Muol Light', name: 'Khmer OS Muol Light', cssValue: "'Khmer OS Muol Light', 'Moul', sans-serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
-  { id: 'Khmer OS Muol', name: 'Khmer OS Muol', cssValue: "'Khmer OS Muol', 'Moul', sans-serif", wordFontName: 'Khmer OS Muol', googleFontId: 'Moul' },
-  { id: 'Battambang', name: 'បាត់ដំបង (Battambang)', cssValue: "'Battambang', 'Khmer OS Battambang', sans-serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
-  { id: 'Moul', name: 'អក្សរមូល (Moul)', cssValue: "'Moul', 'Khmer OS Muol Light', sans-serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
-  { id: 'Ang DaunTep', name: 'សន្លឹកសៀវភៅ (Ang DaunTep)', cssValue: "'Ang DaunTep', 'AngDaunTep', 'Khmer OS Ang DaunTep', sans-serif", wordFontName: 'Khmer OS Ang DaunTep', googleFontId: 'AngDaunTep' },
-  { id: 'Content', name: 'មាតិកា (Content)', cssValue: "'Content', 'Khmer OS Content', sans-serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
-  { id: 'Kantumruy Pro', name: 'កន្ទុយរុយ (Kantumruy Pro)', cssValue: "'Kantumruy Pro', sans-serif", wordFontName: 'Kantumruy Pro', googleFontId: 'Kantumruy Pro' },
-  { id: 'Siemreap', name: 'សៀមរាប (Siemreap)', cssValue: "'Siemreap', sans-serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
-  { id: 'Hanuman', name: 'ហនុមាន (Hanuman)', cssValue: "'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
-  { id: 'Nokora', name: 'នគរ (Nokora)', cssValue: "'Nokora', serif", wordFontName: 'Khmer OS Bokor', googleFontId: 'Nokora' },
-  { id: 'Odor Mean Chey', name: 'ឧត្តរមានជ័យ (Odor)', cssValue: "'Odor Mean Chey', sans-serif", wordFontName: 'Khmer OS Metal Chrieng', googleFontId: 'Odor Mean Chey' },
-  { id: 'Preahvihear', name: 'ព្រះវិហារ (Preahvihear)', cssValue: "'Preahvihear', sans-serif", wordFontName: 'Khmer OS Freehand', googleFontId: 'Preahvihear' },
-  { id: 'Koulen', name: 'កូលែន (Koulen)', cssValue: "'Koulen', sans-serif", wordFontName: 'Koulen', googleFontId: 'Koulen' },
-  { id: 'Angkor', name: 'អង្គរ (Angkor)', cssValue: "'Angkor', display", wordFontName: 'Angkor', googleFontId: 'Angkor' },
-  { id: 'Bokor', name: 'បូកគោ (Bokor)', cssValue: "'Bokor', display", wordFontName: 'Bokor', googleFontId: 'Bokor' },
-  { id: 'Fasthand', name: 'ដៃរហ័ស (Fasthand)', cssValue: "'Fasthand', cursive", wordFontName: 'Fasthand', googleFontId: 'Fasthand' }
+  { id: 'Khmer OS', name: 'Khmer OS', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
+  { id: 'Khmer OS Content', name: 'Khmer OS Content', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Content', 'Content', serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
+  { id: 'Khmer OS Siemreap', name: 'Khmer OS Siemreap', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Siemreap', 'Siemreap', serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
+  { id: 'Khmer OS Battambang', name: 'Khmer OS Battambang', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Battambang', 'Battambang', serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
+  { id: 'Khmer OS Muol Light', name: 'Khmer OS Muol Light', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Muol Light', 'Moul', serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
+  { id: 'Khmer OS Muol', name: 'Khmer OS Muol', cssValue: "'Times New Roman', 'Tinos', 'Khmer OS Muol', 'Moul', serif", wordFontName: 'Khmer OS Muol', googleFontId: 'Moul' },
+  { id: 'Battambang', name: 'បាត់ដំបង (Battambang)', cssValue: "'Times New Roman', 'Tinos', 'Battambang', 'Khmer OS Battambang', serif", wordFontName: 'Khmer OS Battambang', googleFontId: 'Battambang' },
+  { id: 'Moul', name: 'អក្សរមូល (Moul)', cssValue: "'Times New Roman', 'Tinos', 'Moul', 'Khmer OS Muol Light', serif", wordFontName: 'Khmer OS Muol Light', googleFontId: 'Moul' },
+  { id: 'Ang DaunTep', name: 'សន្លឹកសៀវភៅ (Ang DaunTep)', cssValue: "'Times New Roman', 'Tinos', 'Ang DaunTep', 'AngDaunTep', 'Khmer OS Ang DaunTep', serif", wordFontName: 'Khmer OS Ang DaunTep', googleFontId: 'AngDaunTep' },
+  { id: 'Content', name: 'មាតិកា (Content)', cssValue: "'Times New Roman', 'Tinos', 'Content', 'Khmer OS Content', serif", wordFontName: 'Khmer OS Content', googleFontId: 'Content' },
+  { id: 'Kantumruy Pro', name: 'កន្ទុយរុយ (Kantumruy Pro)', cssValue: "'Times New Roman', 'Tinos', 'Kantumruy Pro', serif", wordFontName: 'Kantumruy Pro', googleFontId: 'Kantumruy Pro' },
+  { id: 'Siemreap', name: 'សៀមរាប (Siemreap)', cssValue: "'Times New Roman', 'Tinos', 'Siemreap', serif", wordFontName: 'Khmer OS Siemreap', googleFontId: 'Siemreap' },
+  { id: 'Hanuman', name: 'ហនុមាន (Hanuman)', cssValue: "'Times New Roman', 'Tinos', 'Hanuman', serif", wordFontName: 'Khmer OS', googleFontId: 'Hanuman' },
+  { id: 'Nokora', name: 'នគរ (Nokora)', cssValue: "'Times New Roman', 'Tinos', 'Nokora', serif", wordFontName: 'Khmer OS Bokor', googleFontId: 'Nokora' },
+  { id: 'Odor Mean Chey', name: 'ឧត្តរមានជ័យ (Odor)', cssValue: "'Times New Roman', 'Tinos', 'Odor Mean Chey', serif", wordFontName: 'Khmer OS Metal Chrieng', googleFontId: 'Odor Mean Chey' },
+  { id: 'Preahvihear', name: 'ព្រះវិហារ (Preahvihear)', cssValue: "'Times New Roman', 'Tinos', 'Preahvihear', serif", wordFontName: 'Khmer OS Freehand', googleFontId: 'Preahvihear' },
+  { id: 'Koulen', name: 'កូលែន (Koulen)', cssValue: "'Times New Roman', 'Tinos', 'Koulen', serif", wordFontName: 'Koulen', googleFontId: 'Koulen' },
+  { id: 'Angkor', name: 'អង្គរ (Angkor)', cssValue: "'Times New Roman', 'Tinos', 'Angkor', display", wordFontName: 'Angkor', googleFontId: 'Angkor' },
+  { id: 'Bokor', name: 'បូកគោ (Bokor)', cssValue: "'Times New Roman', 'Tinos', 'Bokor', display", wordFontName: 'Bokor', googleFontId: 'Bokor' },
+  { id: 'Fasthand', name: 'ដៃរហ័ស (Fasthand)', cssValue: "'Times New Roman', 'Tinos', 'Fasthand', cursive", wordFontName: 'Fasthand', googleFontId: 'Fasthand' }
 ];
 
 export const FONT_SIZES = [5, 6, 7, 8, 9, 10, 10.5, 11, 11.5, 12, 13, 14, 15, 16, 18, 20, 24];
+
+export interface QuizDisplayFontOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  group?: string;
+  badge?: string;
+  fontFamily: string;
+  questionWeight: number;
+  optionWeight: number;
+}
+
+export const QUIZ_DISPLAY_FONTS: QuizDisplayFontOption[] = [
+  {
+    id: 'battambang',
+    label: 'Battambang',
+    shortLabel: 'Battambang',
+    badge: 'Default',
+    fontFamily: "'Times New Roman', 'Tinos', 'Battambang', 'Khmer OS Battambang', serif",
+    questionWeight: 700,
+    optionWeight: 400
+  },
+  {
+    id: 'kantumruy-regular',
+    label: 'Kantumruy Pro (Regular)',
+    shortLabel: 'Kantumruy Pro • Regular',
+    group: 'Kantumruy Pro',
+    badge: 'Regular',
+    fontFamily: "'Times New Roman', 'Tinos', 'Kantumruy Pro', sans-serif",
+    questionWeight: 400,
+    optionWeight: 400
+  },
+  {
+    id: 'kantumruy-medium',
+    label: 'Kantumruy Pro (Medium)',
+    shortLabel: 'Kantumruy Pro • Medium',
+    group: 'Kantumruy Pro',
+    badge: 'Medium',
+    fontFamily: "'Times New Roman', 'Tinos', 'Kantumruy Pro', sans-serif",
+    questionWeight: 500,
+    optionWeight: 500
+  },
+  {
+    id: 'kantumruy-bold',
+    label: 'Kantumruy Pro (Bold)',
+    shortLabel: 'Kantumruy Pro • Bold',
+    group: 'Kantumruy Pro',
+    badge: 'Bold',
+    fontFamily: "'Times New Roman', 'Tinos', 'Kantumruy Pro', sans-serif",
+    questionWeight: 700,
+    optionWeight: 700
+  },
+  {
+    id: 'khmer-os-siemreap',
+    label: 'Khmer OS Siemreap',
+    shortLabel: 'Khmer OS Siemreap',
+    fontFamily: "'Times New Roman', 'Tinos', 'Khmer OS Siemreap', 'Siemreap', sans-serif",
+    questionWeight: 400,
+    optionWeight: 400
+  },
+  {
+    id: 'khmer-os',
+    label: 'Khmer OS',
+    shortLabel: 'Khmer OS',
+    fontFamily: "'Times New Roman', 'Tinos', 'Khmer OS', 'Khmer OS System', 'Hanuman', serif",
+    questionWeight: 400,
+    optionWeight: 400
+  },
+  {
+    id: 'khmer-os-content',
+    label: 'Khmer OS Content',
+    shortLabel: 'Khmer OS Content',
+    fontFamily: "'Times New Roman', 'Tinos', 'Khmer OS Content', 'Content', serif",
+    questionWeight: 400,
+    optionWeight: 400
+  }
+];
 
 export function stripPrefix(text: string): string {
   if (!text) return '';
@@ -141,13 +218,70 @@ export default function QuizPanel({
   const [showResult, setShowResult] = useState<'correct' | 'wrong' | null>(null);
   const [showCorrectFullScreenPopup, setShowCorrectFullScreenPopup] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [quizDisplayFontId, setQuizDisplayFontId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('khmer_quiz_display_font');
+      if (saved && QUIZ_DISPLAY_FONTS.some(f => f.id === saved)) {
+        return saved;
+      }
+    } catch {}
+    return 'battambang';
+  });
+  const [isQuizFontDropdownOpen, setIsQuizFontDropdownOpen] = useState(false);
+  const quizFontDropdownRef = useRef<HTMLDivElement | null>(null);
+  const activeQuizFont = QUIZ_DISPLAY_FONTS.find(f => f.id === quizDisplayFontId) || QUIZ_DISPLAY_FONTS[0];
+
+  const handleSelectQuizDisplayFont = (fontId: string) => {
+    setQuizDisplayFontId(fontId);
+    setIsQuizFontDropdownOpen(false);
+    try {
+      localStorage.setItem('khmer_quiz_display_font', fontId);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isQuizFontDropdownOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (quizFontDropdownRef.current && !quizFontDropdownRef.current.contains(e.target as Node)) {
+        setIsQuizFontDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [isQuizFontDropdownOpen]);
+
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const getAudioContext = (): AudioContext | null => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, []);
 
   const playTickSynth = () => {
     if (!soundEnabled) return;
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getAudioContext();
+      if (!ctx) return;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -165,9 +299,8 @@ export default function QuizPanel({
   const playCorrectSynth = () => {
     if (!soundEnabled) return;
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getAudioContext();
+      if (!ctx) return;
       const now = ctx.currentTime;
       [523.25, 659.25, 783.99, 1046.50].forEach((freq, i) => {
         const osc = ctx.createOscillator();
@@ -187,9 +320,8 @@ export default function QuizPanel({
   const playWrongSynth = () => {
     if (!soundEnabled) return;
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getAudioContext();
+      if (!ctx) return;
       const now = ctx.currentTime;
       [320, 240].forEach((freq, i) => {
         const osc = ctx.createOscillator();
@@ -211,10 +343,27 @@ export default function QuizPanel({
   const [localEditCards, setLocalEditCards] = useState<QuizCard[]>([]);
   const [selectedEditIndex, setSelectedEditIndex] = useState<number>(0);
 
-  // Sync copy of cards when edit modal is opened
+  // Sync copy of cards when edit modal is opened (pre-populate 1 starter card if empty)
   useEffect(() => {
     if (isEditQuestionsModalOpen) {
-      setLocalEditCards(JSON.parse(JSON.stringify(cards)));
+      if (cards.length > 0) {
+        setLocalEditCards(JSON.parse(JSON.stringify(cards)));
+      } else {
+        setLocalEditCards([
+          {
+            id: `card-${Date.now()}-${Math.random()}`,
+            number: 1,
+            isRevealed: false,
+            status: 'idle',
+            question: {
+              id: `q-${Date.now()}-${Math.random()}`,
+              text: 'សំណួរទី ១...',
+              options: ['ជម្រើសទី ១', 'ជម្រើសទី ២', 'ជម្រើសទី ៣', 'ជម្រើសទី ៤'],
+              correctIndex: 0
+            }
+          }
+        ]);
+      }
       setSelectedEditIndex(0);
     }
   }, [isEditQuestionsModalOpen, cards]);
@@ -1918,7 +2067,8 @@ export default function QuizPanel({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `វិញ្ញាសា_${activeRoom ? activeRoom.name : 'ប្រឡង'}.docx`;
+      const safeRoomName = (activeRoom ? activeRoom.name : 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
+      link.download = `វិញ្ញាសា_${safeRoomName}.docx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -1941,7 +2091,8 @@ export default function QuizPanel({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `វិញ្ញាសា_${activeRoom ? activeRoom.name : 'ប្រឡង'}.doc`;
+    const safeRoomName = (activeRoom ? activeRoom.name : 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
+    link.download = `វិញ្ញាសា_${safeRoomName}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2327,49 +2478,61 @@ export default function QuizPanel({
               <button
                 type="button"
                 onClick={() => setIsSetTimerModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-sky-500 via-indigo-500 to-purple-600 hover:from-sky-600 hover:to-purple-700 text-white rounded-xl font-bold text-xs shadow-md shadow-indigo-500/20 cursor-pointer active:scale-95 transition-all shrink-0"
-                title="កំណត់រយ:ពេលឆ្លើយសំណួរនីមួយៗ (Set Question Time Limit)"
+                className="flex items-center justify-center p-2.5 bg-gradient-to-r from-sky-500 via-indigo-500 to-purple-600 hover:from-sky-600 hover:to-purple-700 text-white rounded-xl shadow-md shadow-indigo-500/20 cursor-pointer active:scale-95 transition-all shrink-0"
+                title={`កំណត់រយ:ពេលឆ្លើយសំណួរនីមួយៗ (${questionTimerLimit}វ)`}
               >
-                <Timer className="w-3.5 h-3.5 text-sky-200 animate-pulse" />
-                <span>កំណត់ពេលនៅសល់ ({questionTimerLimit}វ)</span>
+                <Timer className="w-4 h-4 text-sky-200 animate-pulse" />
+              </button>
+
+              {onOpenLessonModal && (
+                <button
+                  type="button"
+                  onClick={onOpenLessonModal}
+                  className="flex items-center gap-1.5 px-3 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-xl font-black text-xs shadow-md shadow-orange-500/15 cursor-pointer active:scale-95 transition-all shrink-0"
+                  title="បង្កើតសំណួរដោយ AI"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span className="hidden sm:inline">បង្កើតសំណួរ AI</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsEditQuestionsModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black text-xs shadow-md shadow-amber-500/10 cursor-pointer active:scale-95 transition-all shrink-0"
+                title="បង្កើត ឬកែសម្រួលសំណួរ & ចម្លើយ"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span className="hidden sm:inline">{cards.length > 0 ? 'កែសម្រួលសំណួរ' : 'បង្កើតសំណួរ'}</span>
               </button>
 
               {cards.filter(c => c.question).length > 0 && (
                 <>
                   <button
                     type="button"
-                    onClick={() => setIsEditQuestionsModalOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-xs shadow-md shadow-amber-500/10 cursor-pointer active:scale-95 transition-all"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>កែសម្រួលសំណួរ & ចម្លើយ</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setIsExportModalOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-md shadow-emerald-500/10 cursor-pointer active:scale-95 transition-all"
+                    className="flex items-center justify-center p-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md shadow-emerald-500/10 cursor-pointer active:scale-95 transition-all"
+                    title="នាំចេញ និងបោះពុម្ពវិញ្ញាសា (PDF/Word)"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>នាំចេញវិញ្ញាសា (PDF/Word)</span>
+                    <Printer className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={handleDeleteAllMainQuestions}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-md shadow-rose-600/10 cursor-pointer active:scale-95 transition-all"
+                    className="flex items-center justify-center p-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-md shadow-rose-600/10 cursor-pointer active:scale-95 transition-all"
                     title="លុបសំណួរទាំងអស់ក្នុងមេរៀននេះ"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>លុបសំណួរទាំងអស់</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </>
               )}
               <button
                 type="button"
                 onClick={enterManageMode}
-                className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-md shadow-indigo-600/10 cursor-pointer active:scale-95 transition-all"
+                className="flex items-center justify-center p-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md shadow-indigo-600/10 cursor-pointer active:scale-95 transition-all"
+                title="រៀបចំជំពូក និងមេរៀន"
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>រៀបចំជំពូក និងមេរៀន</span>
+                <Layers className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -2457,20 +2620,30 @@ export default function QuizPanel({
           
           {cards.length === 0 && (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-12">
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-8 rounded-3xl shadow-xl shadow-slate-100/50 dark:shadow-none max-w-sm">
+              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-8 rounded-3xl shadow-xl shadow-slate-100/50 dark:shadow-none max-w-md">
                 <Info className="w-16 h-16 text-indigo-300 dark:text-indigo-400 mx-auto mb-6" />
                 <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200 mb-2">មិនទាន់មានសំណួរនៅឡើយទេ</h3>
-                <p className="text-slate-500 dark:text-slate-400 text-xs mb-6 italic leading-relaxed">លោកគ្រូ អ្នកគ្រូ សូមប្រើប្រាស់ឧបករណ៍ AI ដើម្បីបង្កើតសំណួរចេញពីអត្ថបទមេរៀន!</p>
-                {onOpenLessonModal && (
+                <p className="text-slate-500 dark:text-slate-400 text-xs mb-6 italic leading-relaxed">លោកគ្រូ អ្នកគ្រូ សូមប្រើប្រាស់ឧបករណ៍ AI ដើម្បីបង្កើតសំណួរចេញពីអត្ថបទមេរៀន ឬបង្កើតសំណួរដោយដៃ!</p>
+                <div className="flex items-center justify-center gap-3 flex-wrap">
+                  {onOpenLessonModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenLessonModal}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black rounded-xl text-xs shadow-lg shadow-orange-500/20 transition-all cursor-pointer active:scale-95"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>បង្កើតសំណួរ AI ឥឡូវនេះ</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={onOpenLessonModal}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black rounded-xl text-xs shadow-lg shadow-orange-500/20 transition-all cursor-pointer active:scale-95"
+                    onClick={() => setIsEditQuestionsModalOpen(true)}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl text-xs shadow-lg shadow-indigo-600/20 transition-all cursor-pointer active:scale-95"
                   >
-                    <Sparkles className="w-4 h-4" />
-                    <span>បង្កើតសំណួរ AI ឥឡូវនេះ</span>
+                    <Plus className="w-4 h-4" />
+                    <span>បង្កើតសំណួរដោយដៃ</span>
                   </button>
-                )}
+                </div>
               </div>
             </div>
           )}
@@ -2489,8 +2662,8 @@ export default function QuizPanel({
               </button>
               <div className="h-5 w-[1px] bg-slate-300 dark:bg-slate-700 hidden sm:block" />
               <div className="flex items-center gap-2">
-                <Layers className="w-5 h-5 text-indigo-505" />
-                <h3 className="text-lg font-black tracking-wide text-slate-800 dark:text-slate-205">
+                <Layers className="w-5 h-5 text-indigo-500" />
+                <h3 className="text-lg font-black tracking-wide text-slate-800 dark:text-white">
                   ការរៀបចំជំពូក និងមេរៀន
                 </h3>
               </div>
@@ -2649,7 +2822,7 @@ export default function QuizPanel({
                           if (e.key === 'Escape') setEditingSubjectId(null);
                         }}
                         autoFocus
-                        className="px-2 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-900 dark:text-slate-105 font-bold w-32"
+                        className="px-2 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-900 dark:text-white font-bold w-32"
                       />
                       <button
                         type="button"
@@ -2687,11 +2860,11 @@ export default function QuizPanel({
                     }}
                     className={`group px-3.5 py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer border flex items-center gap-2.5 hover:shadow-xs relative select-none ${
                       isActive
-                        ? 'bg-indigo-500/10 border-indigo-505 text-indigo-900 dark:text-indigo-305 font-extrabold ring-1 ring-indigo-500/20 shadow-sm'
-                        : 'bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-850 dark:hover:bg-slate-800/80 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        ? 'bg-indigo-600/20 dark:bg-indigo-600/30 border-indigo-500 text-indigo-900 dark:text-white font-extrabold ring-1 ring-indigo-500/30 shadow-sm'
+                        : 'bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-white'
                     }`}
                   >
-                    <span>{subEmoji} {sub.name}</span>
+                    <span className="text-slate-900 dark:text-white">{subEmoji} {sub.name}</span>
                     
                     {/* Tiny action block inside pills */}
                     <span className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity ml-1 pl-1 border-l border-slate-300 dark:border-slate-700">
@@ -3216,7 +3389,7 @@ export default function QuizPanel({
                             onClick={() => handleUpdateLocalQuestionType('pisa')}
                             className={`px-4 py-3 rounded-2xl text-xs font-black transition-all cursor-pointer border flex flex-col items-center gap-1 text-center justify-center ${
                               localEditCards[selectedEditIndex].question?.questionType === 'pisa'
-                                ? 'bg-indigo-500/10 border-indigo-505 border-indigo-500 text-indigo-900 dark:text-indigo-300 font-black'
+                                ? 'bg-indigo-500/10 border-indigo-500 text-indigo-900 dark:text-white font-black'
                                 : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800/60 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                           >
@@ -4406,17 +4579,120 @@ export default function QuizPanel({
             <motion.div
               initial={{ y: 20, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
-              className="relative w-full rounded-3xl sm:rounded-[2.5rem] bg-gradient-to-b from-white/15 to-white/5 border-2 border-white/20 shadow-2xl p-6 sm:p-10 md:p-14 backdrop-blur-xl overflow-hidden flex flex-col items-center justify-center text-center mb-6 sm:mb-8"
+              className="relative w-full rounded-3xl sm:rounded-[2.5rem] bg-gradient-to-b from-white/15 to-white/5 border-2 border-white/20 shadow-2xl p-6 sm:p-10 md:p-14 backdrop-blur-xl flex flex-col items-center justify-center text-center mb-6 sm:mb-8"
             >
-              <HelpCircle className="absolute -top-10 -right-10 w-48 h-48 sm:w-64 sm:h-64 text-white/5 pointer-events-none rotate-12" />
-              
-              <div className="flex items-center gap-2 mb-3 sm:mb-4">
-                <span className="text-xs uppercase font-black tracking-widest text-indigo-300 bg-indigo-500/20 border border-indigo-400/30 px-3.5 py-1 rounded-full">
-                  សំណួរលេខ {activeCard.number}
-                </span>
+              <div className="absolute inset-0 rounded-3xl sm:rounded-[2.5rem] overflow-hidden pointer-events-none">
+                <HelpCircle className="absolute -top-10 -right-10 w-48 h-48 sm:w-64 sm:h-64 text-white/5 rotate-12" />
               </div>
 
-              <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-black text-white leading-relaxed md:leading-relaxed max-w-4xl drop-shadow-md break-words whitespace-normal word-break-break-word">
+              <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-4 sm:mb-5 relative z-30">
+                <div className="hidden sm:block sm:w-48" />
+
+                <span
+                  className="mx-auto text-xs uppercase tracking-widest text-indigo-300 bg-indigo-500/20 border border-indigo-400/30 px-3.5 py-1 rounded-full"
+                  style={{ fontFamily: activeQuizFont.fontFamily, fontWeight: activeQuizFont.questionWeight }}
+                >
+                  សំណួរលេខ {activeCard.number}
+                </span>
+
+                {/* Font Selector Dropdown */}
+                <div
+                  ref={quizFontDropdownRef}
+                  className="relative sm:w-48 flex justify-end mx-auto sm:mx-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIsQuizFontDropdownOpen(prev => !prev)}
+                    className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/70 hover:bg-slate-800/90 border border-white/15 hover:border-indigo-400/50 text-xs text-indigo-100 transition-all cursor-pointer shadow-md max-w-full"
+                    title="ប្ដូរពុម្ពអក្សរខ្មែរ (អង់គ្លេស/លេខ/រូបមន្ត៖ Times New Roman)"
+                  >
+                    <Type className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                    <span className="truncate font-medium" style={{ fontFamily: activeQuizFont.fontFamily }}>
+                      {activeQuizFont.shortLabel}
+                    </span>
+                    <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${isQuizFontDropdownOpen ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  <AnimatePresence>
+                    {isQuizFontDropdownOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                        transition={{ duration: 0.14 }}
+                        className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl bg-slate-900/95 backdrop-blur-2xl border border-white/15 shadow-2xl shadow-black/60 p-1.5 text-left z-50"
+                      >
+                        <div className="px-2.5 py-1.5 border-b border-white/10 mb-1">
+                          <div className="text-[11px] font-semibold text-indigo-300">ជ្រើសរើសពុម្ពអក្សរខ្មែរ (Font)</div>
+                          <div className="text-[10px] text-slate-400" style={{ fontFamily: "'Times New Roman', serif" }}>
+                            English, 0-9 & Formula: Times New Roman
+                          </div>
+                        </div>
+
+                        <div className="space-y-0.5 max-h-72 overflow-y-auto custom-scrollbar">
+                          {QUIZ_DISPLAY_FONTS.map((fontOpt) => {
+                            const isSelected = fontOpt.id === activeQuizFont.id;
+                            return (
+                              <button
+                                key={fontOpt.id}
+                                type="button"
+                                onClick={() => handleSelectQuizDisplayFont(fontOpt.id)}
+                                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-indigo-600/90 text-white shadow-md shadow-indigo-600/30'
+                                    : 'text-slate-200 hover:bg-white/10'
+                                }`}
+                              >
+                                <div className="flex flex-col min-w-0">
+                                  <span
+                                    className="text-sm truncate leading-snug"
+                                    style={{
+                                      fontFamily: fontOpt.fontFamily,
+                                      fontWeight: fontOpt.questionWeight
+                                    }}
+                                  >
+                                    {fontOpt.label}
+                                  </span>
+                                  <span
+                                    className={`text-[11px] truncate ${isSelected ? 'text-indigo-100/90' : 'text-slate-400'}`}
+                                    style={{
+                                      fontFamily: fontOpt.fontFamily,
+                                      fontWeight: fontOpt.optionWeight
+                                    }}
+                                  >
+                                    សំណួរខ្មែរ • ABC 123 (x² + y)
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {fontOpt.badge && (
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${
+                                      isSelected
+                                        ? 'bg-white/20 text-white'
+                                        : 'bg-white/10 text-indigo-200'
+                                    }`}>
+                                      {fontOpt.badge}
+                                    </span>
+                                  )}
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </div>
+
+              <h2
+                className="relative z-10 text-2xl sm:text-3xl md:text-4xl lg:text-5xl text-white leading-relaxed md:leading-relaxed max-w-4xl drop-shadow-md break-words whitespace-normal word-break-break-word"
+                style={{
+                  fontFamily: activeQuizFont.fontFamily,
+                  fontWeight: activeQuizFont.questionWeight
+                }}
+              >
                 <FormulaRenderer text={activeCard.question?.text || ''} />
               </h2>
             </motion.div>
@@ -4446,22 +4722,31 @@ export default function QuizPanel({
                     }`}
                   >
                     {/* Option Letter Badge */}
-                    <span className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl font-black text-xl sm:text-2xl flex items-center justify-center shrink-0 shadow-md transition-all ${
-                      isSelectedCorrect
-                        ? 'bg-emerald-500 text-white ring-4 ring-emerald-400/40'
-                        : showResult !== null
-                          ? 'bg-slate-800 text-slate-400'
-                          : 'bg-indigo-600 group-hover:bg-indigo-500 text-white group-hover:ring-4 group-hover:ring-indigo-400/30'
-                    }`}>
+                    <span
+                      className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center shrink-0 shadow-md transition-all ${
+                        isSelectedCorrect
+                          ? 'bg-emerald-500 text-white ring-4 ring-emerald-400/40'
+                          : showResult !== null
+                            ? 'bg-slate-800 text-slate-400'
+                            : 'bg-indigo-600 group-hover:bg-indigo-500 text-white group-hover:ring-4 group-hover:ring-indigo-400/30'
+                      }`}
+                      style={{ fontFamily: "'Times New Roman', 'Tinos', serif" }}
+                    >
                       {optionLetter}
                     </span>
 
                     {/* Option Text with Math Formula rendering */}
-                    <span className={`text-lg sm:text-xl md:text-2xl font-bold tracking-tight leading-snug flex-1 break-words whitespace-normal ${
-                      isSelectedCorrect
-                        ? 'text-emerald-300'
-                        : 'text-white'
-                    }`}>
+                    <span
+                      className={`text-lg sm:text-xl md:text-2xl tracking-tight leading-snug flex-1 break-words whitespace-normal ${
+                        isSelectedCorrect
+                          ? 'text-emerald-300'
+                          : 'text-white'
+                      }`}
+                      style={{
+                        fontFamily: activeQuizFont.fontFamily,
+                        fontWeight: activeQuizFont.optionWeight
+                      }}
+                    >
                       <FormulaRenderer text={option} />
                     </span>
                   </motion.button>
@@ -4480,6 +4765,7 @@ export default function QuizPanel({
                       ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100 shadow-emerald-500/20'
                       : 'bg-red-950/90 border-red-400 text-red-100 shadow-red-500/20'
                   }`}
+                  style={{ fontFamily: activeQuizFont.fontFamily }}
                 >
                   <div className="flex-1">
                     <div className="flex items-center gap-3 mb-2">
@@ -4488,7 +4774,7 @@ export default function QuizPanel({
                       ) : (
                         <XCircle className="w-9 h-9 text-red-400 shrink-0" />
                       )}
-                      <h4 className="text-xl sm:text-2xl font-black uppercase tracking-tight text-white">
+                      <h4 className="text-xl sm:text-2xl font-bold uppercase tracking-tight text-white">
                         {showResult === 'correct' ? '🎉 អស្ចារ្យណាស់! ចម្លើយត្រឹមត្រូវ (+៥ ពិន្ទុ)' : '❌ គួរឲ្យសោកស្ដាយ! មិនទាន់ត្រឹមត្រូវទេ'}
                       </h4>
                     </div>
@@ -4496,19 +4782,19 @@ export default function QuizPanel({
                     {showResult === 'wrong' && (
                       <div className="flex items-start gap-2 text-red-200 bg-red-900/40 p-3.5 rounded-2xl mt-3 max-w-2xl border border-red-500/30">
                         <Info className="w-5 h-5 shrink-0 mt-0.5 text-red-300" />
-                        <p className="text-sm sm:text-base font-semibold">
-                          ចម្លើយត្រឹមត្រូវគឺ៖ <span className="font-black underline text-white">{shuffledOptions[correctIndex]}</span>
+                        <p className="text-sm sm:text-base" style={{ fontWeight: activeQuizFont.optionWeight }}>
+                          ចម្លើយត្រឹមត្រូវគឺ៖ <span className="underline text-white" style={{ fontWeight: activeQuizFont.questionWeight }}><FormulaRenderer text={shuffledOptions[correctIndex] || ''} /></span>
                         </p>
                       </div>
                     )}
 
                     {activeCard?.question?.explanation && (
                       <div className="mt-3 p-4 bg-white/10 border border-white/15 rounded-2xl max-w-2xl text-slate-200">
-                        <div className="text-xs font-black uppercase text-indigo-300 mb-1 tracking-wide">
+                        <div className="text-xs font-bold uppercase text-indigo-300 mb-1 tracking-wide">
                           💡 ការពន្យល់ស្ដង់ដា (Explanation)៖
                         </div>
-                        <p className="text-sm sm:text-base leading-relaxed font-medium">
-                          {activeCard.question.explanation}
+                        <p className="text-sm sm:text-base leading-relaxed" style={{ fontWeight: activeQuizFont.optionWeight }}>
+                          <FormulaRenderer text={activeCard.question.explanation} />
                         </p>
                       </div>
                     )}
@@ -4624,17 +4910,23 @@ export default function QuizPanel({
                   )}
 
                   {/* Correct answer preview box */}
-                  <div className="mt-4 max-w-2xl mx-auto px-4 py-3 rounded-xl bg-slate-950/80 border border-emerald-500/40 text-left">
-                    <div className="text-xs font-black uppercase text-emerald-400 tracking-wider mb-1 flex items-center gap-1.5">
+                  <div
+                    className="mt-4 max-w-2xl mx-auto px-4 py-3 rounded-xl bg-slate-950/80 border border-emerald-500/40 text-left"
+                    style={{ fontFamily: activeQuizFont.fontFamily }}
+                  >
+                    <div className="text-xs font-bold uppercase text-emerald-400 tracking-wider mb-1 flex items-center gap-1.5">
                       <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
                       <span>ចម្លើយត្រឹមត្រូវ (ជម្រើស {String.fromCharCode(65 + correctIndex)})៖</span>
                     </div>
-                    <div className="text-sm sm:text-lg font-bold text-white leading-relaxed break-words">
+                    <div
+                      className="text-sm sm:text-lg text-white leading-relaxed break-words"
+                      style={{ fontWeight: activeQuizFont.optionWeight }}
+                    >
                       <FormulaRenderer text={shuffledOptions[correctIndex] || ''} />
                     </div>
                     {activeCard?.question?.explanation && (
-                      <div className="mt-2 pt-2 border-t border-white/10 text-xs sm:text-sm text-slate-300 font-medium">
-                        <span className="text-emerald-300 font-bold">💡 ការពន្យល់៖</span> {activeCard.question.explanation}
+                      <div className="mt-2 pt-2 border-t border-white/10 text-xs sm:text-sm text-slate-300" style={{ fontWeight: activeQuizFont.optionWeight }}>
+                        <span className="text-emerald-300 font-bold">💡 ការពន្យល់៖</span> <FormulaRenderer text={activeCard.question.explanation} />
                       </div>
                     )}
                   </div>

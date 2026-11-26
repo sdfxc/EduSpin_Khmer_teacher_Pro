@@ -106,7 +106,11 @@ export default function StudentPlayView() {
         console.log("Student play view class doc update:", data);
 
         let loadedChapters = data.chapters || [];
-        
+
+        if (loadedChapters.length === 0 && Array.isArray(data.subjects) && data.subjects.length > 0) {
+          loadedChapters = data.subjects.flatMap((s: any) => s.chapters || []);
+        }
+
         // Build fallback chapter structure if data has legacy rooms or legacy cards directly
         if (loadedChapters.length === 0) {
           if (data.rooms && data.rooms.length > 0) {
@@ -644,7 +648,7 @@ export default function StudentPlayView() {
                   <h3 className="text-lg sm:text-2xl font-black text-emerald-400">ចម្លើយរបស់អ្នកត្រឹមត្រូវ</h3>
                   <div className="inline-flex items-center gap-1.5 py-1 px-3.5 bg-emerald-500/15 text-emerald-300 border border-emerald-500/20 rounded-full text-xs font-bold shadow-xs">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                    <span>អបអរសាទរអ្នកទទួលបាន 5 ពិន្ទុ</span>
+                    <span>អបអរសាទរអ្នកទទួលបាន {pointsEarned} ពិន្ទុ</span>
                   </div>
                 </>
               ) : answeredState === 'wrong' ? (

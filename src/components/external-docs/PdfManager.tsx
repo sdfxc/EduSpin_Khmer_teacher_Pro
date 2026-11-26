@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   FileText,
   Upload,
@@ -53,6 +53,12 @@ export default function PdfManager({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeClassName) {
+      setFormGrade(activeClassName);
+    }
+  }, [activeClassName]);
 
   // Handle local PDF file selection
   const handleFileProcess = async (file: File) => {

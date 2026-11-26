@@ -202,7 +202,13 @@ export default function WordDocsManager({
     }
 
     if (docItem.fileUrl && docItem.fileUrl.startsWith('http')) {
-      window.open(docItem.fileUrl, '_blank');
+      const link = document.createElement('a');
+      link.href = docItem.fileUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
       return;
     }
 

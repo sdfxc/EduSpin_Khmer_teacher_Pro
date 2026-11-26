@@ -50,6 +50,8 @@ export default function StudentLobby({
   const [liveLeftTime, setLiveLeftTime] = useState<number>(25);
   const [selectedDomain, setSelectedDomain] = useState<'auto' | 'aistudio' | 'vercel'>('auto');
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [editingLobbyStudentId, setEditingLobbyStudentId] = useState<string | null>(null);
+  const [editingLobbyStudentName, setEditingLobbyStudentName] = useState('');
   const [autoApprove, setAutoApprove] = useState<boolean>(() => {
     const saved = localStorage.getItem(`auto_approve_students_${activeClassId}`);
     return saved ? JSON.parse(saved) : false;
@@ -188,10 +190,15 @@ export default function StudentLobby({
     }
   };
 
-  const handleEditStudentNameInLobby = async (studentId: string, currentName: string) => {
-    const newName = window.prompt("សូមបញ្ចូលឈ្មោះថ្មីរបស់សិស្ស៖", currentName);
-    if (newName && newName.trim() && newName.trim() !== currentName) {
-      const trimmedName = newName.trim();
+  const handleEditStudentNameInLobby = (studentId: string, currentName: string) => {
+    setEditingLobbyStudentId(studentId);
+    setEditingLobbyStudentName(currentName);
+  };
+
+  const handleSaveStudentNameInLobby = async (studentId: string, originalName: string) => {
+    const trimmedName = editingLobbyStudentName.trim();
+    setEditingLobbyStudentId(null);
+    if (trimmedName && trimmedName !== originalName) {
       const currentTeacherId = teacher?.id || 'local';
       try {
         const studentDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId);
@@ -223,9 +230,10 @@ export default function StudentLobby({
   // 1. Reveal answer triggers (both teacher state update and db write)
   const handleRevealAnswer = async () => {
     setActiveCardState('revealed');
-    if (!teacher || !activeClassId) return;
+    if (!activeClassId) return;
+    const currentTeacherId = teacher?.id || 'local';
     try {
-      const classDocRef = doc(db, 'teachers', teacher.id, 'classes', activeClassId);
+      const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
       await safeSetDoc(classDocRef, {
         activeCardState: 'revealed'
       }, { merge: true });
@@ -362,9 +370,6 @@ export default function StudentLobby({
 
   // Dynamic join link for students
   const getBaseOrigin = () => {
-    if (selectedDomain === 'aistudio') {
-      return 'https://ai.studio/apps/93d7f0ee-4f6b-44a7-b110-d2f72d2acec6';
-    }
     if (selectedDomain === 'vercel') {
       return 'https://khmer-teacher-pro-bql1.vercel.app';
     }
@@ -375,8 +380,25 @@ export default function StudentLobby({
   const separator = baseOrigin.includes('?') ? '&' : baseOrigin.endsWith('/') ? '' : '/';
   const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${activeClassId}&teacherId=${teacher?.id || 'local'}&roomId=${activeRoomId || 'default'}`;
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(studentJoinLink);
+  const handleCopyLink = async () => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(studentJoinLink);
+      } else {
+        throw new Error('fallback');
+      }
+    } catch {
+      const textArea = document.createElement('textarea');
+      textArea.value = studentJoinLink;
+      textArea.style.position = 'fixed';
+      textArea.style.left = '-999999px';
+      document.body.appendChild(textArea);
+      textArea.select();
+      try {
+        document.execCommand('copy');
+      } catch {}
+      document.body.removeChild(textArea);
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -774,7 +796,7 @@ export default function StudentLobby({
     const isRevealed = activeCardState === 'revealed';
     
     return (
-      <div className="flex-1 flex flex-col p-6 overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#0b0f19] relative transition-colors duration-300">
+      <div className="flex-1 flex flex-col p-6 overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#272525] relative transition-colors duration-300">
         {/* Host Control Deck Header */}
         <div className="flex flex-col md:flex-row items-center justify-between mb-6 gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
@@ -987,7 +1009,7 @@ export default function StudentLobby({
 
   return (
     <div className={`flex-1 flex flex-col p-4 md:p-6 overflow-y-auto custom-scrollbar relative transition-colors duration-300 ${
-      isDarkMode ? 'bg-[#0b0f19] text-white' : 'bg-slate-50 text-slate-800'
+      isDarkMode ? 'bg-[#272525] text-white' : 'bg-slate-50 text-slate-800'
     }`}>
       {/* Background visual effects for game feel */}
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(99,102,241,0.08)_0%,transparent_50%)] pointer-events-none" />
@@ -1490,9 +1512,38 @@ export default function StudentLobby({
                         </div>
 
                         <div className="min-w-0 w-full">
-                          <p className={`text-xs font-black truncate leading-tight ${
-                            isDarkMode ? 'text-white' : 'text-slate-800'
-                          }`}>{student.name}</p>
+                          {editingLobbyStudentId === student.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                handleSaveStudentNameInLobby(student.id, student.name);
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                autoFocus
+                                type="text"
+                                value={editingLobbyStudentName}
+                                onChange={(e) => setEditingLobbyStudentName(e.target.value)}
+                                onBlur={() => handleSaveStudentNameInLobby(student.id, student.name)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    setEditingLobbyStudentId(null);
+                                  }
+                                }}
+                                className={`w-full px-1.5 py-0.5 text-xs font-bold rounded border outline-none ${
+                                  isDarkMode
+                                    ? 'bg-slate-900 border-indigo-500 text-white'
+                                    : 'bg-white border-indigo-500 text-slate-900'
+                                }`}
+                              />
+                            </form>
+                          ) : (
+                            <p className={`text-xs font-black truncate leading-tight ${
+                              isDarkMode ? 'text-white' : 'text-slate-800'
+                            }`}>{student.name}</p>
+                          )}
                           <p className={`text-[9px] font-mono font-bold mt-1 flex items-center justify-center gap-1 leading-none ${
                             isDarkMode ? 'text-slate-450 text-slate-400' : 'text-slate-500'
                           }`}>

@@ -208,21 +208,49 @@ export const SpinWheelGroupModal: React.FC<SpinWheelGroupModalProps> = ({
     });
   };
 
-  // Reset state on open
+  const isCancelledRef = useRef(false);
+  const tickIntervalRef = useRef<number | null>(null);
+  const spinTimeoutRef = useRef<number | null>(null);
+  const finishTimeoutRef = useRef<number | null>(null);
+
+  const clearTimers = () => {
+    isCancelledRef.current = true;
+    if (tickIntervalRef.current !== null) {
+      clearInterval(tickIntervalRef.current);
+      tickIntervalRef.current = null;
+    }
+    if (spinTimeoutRef.current !== null) {
+      clearTimeout(spinTimeoutRef.current);
+      spinTimeoutRef.current = null;
+    }
+    if (finishTimeoutRef.current !== null) {
+      clearTimeout(finishTimeoutRef.current);
+      finishTimeoutRef.current = null;
+    }
+  };
+
+  // Reset state on open and clean up on close/unmount
   useEffect(() => {
     if (isOpen) {
+      isCancelledRef.current = false;
       setIsSpinning(false);
       setIsDealing(false);
       setHasSpun(false);
       setDealingStatusText('ចុចប៊ូតុងកណ្ដាល ឬ «បង្វិលកង់» ដើម្បីចាប់ផ្ដើមបែងចែកក្រុម');
       setDealtStudentName(null);
       setDealingGroupTarget(null);
+    } else {
+      clearTimers();
     }
+    return () => {
+      clearTimers();
+    };
   }, [isOpen]);
 
   // Handle Wheel Spin
   const handleSpinWheel = () => {
     if (isSpinning || isDealing || activeStudents.length === 0) return;
+    isCancelledRef.current = false;
 
     setIsSpinning(true);
     setDealingStatusText('កំពុងបង្វិលកង់សំណាង...');
@@ -240,18 +268,32 @@ export const SpinWheelGroupModal: React.FC<SpinWheelGroupModalProps> = ({
     // Tick sounds during rotation simulation
     let tickCount = 0;
     const maxTicks = 28;
-    const tickInterval = setInterval(() => {
+    if (tickIntervalRef.current !== null) clearInterval(tickIntervalRef.current);
+    tickIntervalRef.current = window.setInterval(() => {
+      if (isCancelledRef.current) {
+        if (tickIntervalRef.current !== null) {
+          clearInterval(tickIntervalRef.current);
+          tickIntervalRef.current = null;
+        }
+        return;
+      }
       if (tickCount < maxTicks) {
         playWebAudioSound('tick');
         tickCount++;
-      } else {
-        clearInterval(tickInterval);
+      } else if (tickIntervalRef.current !== null) {
+        clearInterval(tickIntervalRef.current);
+        tickIntervalRef.current = null;
       }
     }, 120);
 
     // After rotation animation ends (3500ms)
-    setTimeout(() => {
-      clearInterval(tickInterval);
+    if (spinTimeoutRef.current !== null) clearTimeout(spinTimeoutRef.current);
+    spinTimeoutRef.current = window.setTimeout(() => {
+      if (tickIntervalRef.current !== null) {
+        clearInterval(tickIntervalRef.current);
+        tickIntervalRef.current = null;
+      }
+      if (isCancelledRef.current) return;
       setIsSpinning(false);
       setHasSpun(true);
       playWebAudioSound('win');
@@ -278,11 +320,12 @@ export const SpinWheelGroupModal: React.FC<SpinWheelGroupModalProps> = ({
     }
 
     // Find the max number of members in any group
-    const maxMembers = Math.max(...finalGroups.map(g => g.members.length));
+    const maxMembers = Math.max(0, ...finalGroups.map(g => g.members.length));
 
     // Deal round-by-round (e.g. member 0 of all groups, then member 1 of all groups...)
     for (let round = 0; round < maxMembers; round++) {
       for (let gIndex = 0; gIndex < finalGroups.length; gIndex++) {
+        if (isCancelledRef.current) return;
         const targetMember = finalGroups[gIndex].members[round];
         if (targetMember) {
           // Add this member to the progressive groups state
@@ -302,6 +345,8 @@ export const SpinWheelGroupModal: React.FC<SpinWheelGroupModalProps> = ({
       }
     }
 
+    if (isCancelledRef.current) return;
+
     // Finished dealing all students!
     setDealingStatusText('✨ បានបែងចែកសិស្សគ្រប់ក្រុមដោយជោគជ័យ!');
     setDealtStudentName(null);
@@ -316,7 +361,8 @@ export const SpinWheelGroupModal: React.FC<SpinWheelGroupModalProps> = ({
     });
 
     // Save final groups & close modal after brief celebration
-    setTimeout(() => {
+    finishTimeoutRef.current = window.setTimeout(() => {
+      if (isCancelledRef.current) return;
       onCompleteDivision(finalGroups, stats);
       onClose();
     }, 1000);

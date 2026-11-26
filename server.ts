@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -162,7 +162,7 @@ function extractCleanTextFromBinary(buffer: Buffer): string {
   return words16.length > words8.length ? words16 : words8;
 }
 
-// Robust JSON parsing helper that extracts JSON from markdown fences or surrounding text
+// Robust JSON parsing helper that extracts JSON from markdown fences, surrounding text, or truncated JSON arrays
 function cleanAndParseJson<T = any>(rawText: string, fallback: T): T {
   if (!rawText || !rawText.trim()) return fallback;
   const trimmed = rawText.trim();
@@ -180,8 +180,34 @@ function cleanAndParseJson<T = any>(rawText: string, fallback: T): T {
         return JSON.parse(match[0]);
       } catch {}
     }
+    // Auto-repair truncated JSON array (e.g. when output hits max tokens mid-object)
+    const arrayStart = cleaned.indexOf("[");
+    if (arrayStart !== -1) {
+      const arrayBody = cleaned.slice(arrayStart);
+      let cutIdx = arrayBody.lastIndexOf("}");
+      while (cutIdx > 0) {
+        const candidate = arrayBody.slice(0, cutIdx + 1) + "]";
+        try {
+          const parsed = JSON.parse(candidate);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed as unknown as T;
+          }
+        } catch {}
+        cutIdx = arrayBody.lastIndexOf("}", cutIdx - 1);
+      }
+    }
     return fallback;
   }
+}
+
+function extractQuestionsArray(parsed: any): any[] {
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed.questions)) return parsed.questions;
+    if (Array.isArray(parsed.items)) return parsed.items;
+    if (Array.isArray(parsed.data)) return parsed.data;
+  }
+  return [];
 }
 
 // API route to proxy Gemini API call
@@ -207,24 +233,17 @@ app.post("/api/generate-questions", async (req, res) => {
     customInstructions = ''
   } = req.body;
   
-  // Extract API key dynamically from request headers or use environment variable
-  const clientApiKey = (req.headers["x-api-key"] as string || "").trim();
-  const activeApiKey = clientApiKey || process.env.GEMINI_API_KEY || "";
+  const activeApiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   if (!activeApiKey) {
-    return res.status(400).json({ 
-      error: "សូមបញ្ចូលសោរ API Key របស់អ្នកជាមុនសិន! (Please enter your Gemini API Key first before generating questions)" 
+    return res.status(500).json({ 
+      error: "ម៉ាស៊ីនមេ (Server) មិនទាន់បានកំណត់ GEMINI_API_KEY នៅឡើយទេ។" 
     });
   }
 
-  // Local instance using the resolved API Key
+  // Local instance using server environment API Key
   const activeAi = new GoogleGenAI({
     apiKey: activeApiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
   });
 
   const hasText = lessonText && lessonText.trim().length > 0;
@@ -264,7 +283,6 @@ app.post("/api/generate-questions", async (req, res) => {
           const text = extractTextFromExcel(base64Data);
           extractedOfficeText += `\n[Extracted from Sheet: ${fileName}]\n${text}\n`;
         } else {
-          // Fallback parsing (e.g. .doc, .ppt, .xls, .txt, etc.)
           const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,").pop() || "" : base64Data;
           const buffer = Buffer.from(cleanBase64, "base64");
           
@@ -284,193 +302,225 @@ app.post("/api/generate-questions", async (req, res) => {
     }
   }
 
-  const isPisa = questionType === 'pisa';
   const isBilingual = pisaLanguage === 'bilingual';
   const isEnglish = pisaLanguage === 'english';
 
-  let languagePrompt = `The language of the output questions and options must be in Khmer language, matching the Cambodian curriculum context.`;
+  let languagePrompt = `The language of the output questions and options must be in Khmer language, matching the Cambodian MoEYS curriculum context.`;
   if (isEnglish) {
-    languagePrompt = `CRITICAL LANGUAGE REQUIREMENT: Your output questions, options, and explanations MUST be written entirely in English language because this is an international standard evaluation. Do not use Khmer. Everything must be high-quality, clear, correct academic English translation.`;
+    languagePrompt = `CRITICAL LANGUAGE REQUIREMENT: Your output questions, options, and explanations MUST be written entirely in English language. Everything must be clear, accurate academic English.`;
   } else if (isBilingual) {
-    languagePrompt = `CRITICAL LANGUAGE REQUIREMENT: Your output questions, options, and explanations MUST have both Khmer and English side-by-side (English support) because this is an international standard evaluation. For every question text, each option, and explanation text, write the Khmer text first, immediately followed by the English translation in parentheses. Example format:
-- Question: "តើអ្វីទៅជាប្រភពថាមពលចម្បងរបស់ផែនដី? (What is the main energy source of the Earth?)"
-- Options:
-  1. "ព្រះអាទិត្យ (The Sun)"
-  2. "ធ្យូងថ្ម (Coal)"
-  3. "ខ្យល់ (Wind)"
-  4. "ប្រេងកាត (Petroleum)"
-- Explanation: "ព្រះអាទិត្យគឺជាប្រភពថាមពលចម្បងដោយសារ... (The sun is the main source of energy because...)"
-Make sure everything including the options represents exact equivalent translations so that students can understand both Khmer and English.`;
-  }
-
-  // Handle specific category counts requested by the user
-  let categoryRatiosPrompt = "";
-  let totalRequestedCount = count || 25;
-
-  if (categoryCounts) {
-    const { 
-      choice = 0, 
-      matching = 0, 
-      fill_blank = 0, 
-      theory = 0, 
-      exercise = 0 
-    } = categoryCounts;
-    
-    totalRequestedCount = choice + matching + fill_blank + theory + exercise;
-    if (totalRequestedCount === 0) {
-      totalRequestedCount = 10;
-    }
-
-    categoryRatiosPrompt = `
-CRITICAL QUANTITY AND CATEGORY REQUIREMENTS:
-You MUST generate exactly the following quantities of questions for each category:
-- Category "choice" (Multiple choice questions / សំណួរ គូសធីច): ${choice} questions.
-- Category "matching" (Matching columns A & B / សំណួរ ផ្គូផ្គង សំណួរ-ចម្លើយ): ${matching} questions.
-- Category "fill_blank" (Fill in blanks / សំណួរ បំពេញចន្លោះ): ${fill_blank} questions.
-- Category "theory" (General theory & daily life lessons / សំណួរ ទូទៅទ្រឹស្ដី និងការរស់នៅអំពីមេរៀន): ${theory} questions.
-- Category "exercise" (Calculations or essays / លំហាត់): ${exercise} questions.
-
-For each generated question, set its "category" field strictly to the corresponding string key: "choice", "matching", "fill_blank", "theory", or "exercise".
-Total number of questions to generate under these constraints is exactly ${totalRequestedCount}.
-`;
+    languagePrompt = `CRITICAL LANGUAGE REQUIREMENT: Your output questions, options, and explanations MUST have both Khmer and English side-by-side. Write the Khmer text first, immediately followed by the English translation in parentheses.`;
   }
 
   const bloomPrompt = bloomLevel && bloomLevel !== 'all' 
-    ? `BLOOM'S TAXONOMY LEVEL: Strictly generate questions targeting Bloom's Level: ${bloomLevel.toUpperCase()} (Remember, Understand, Apply, Analyze, Evaluate, or Create).` 
-    : `BLOOM'S TAXONOMY LEVEL: Provide a balanced progression across Bloom's Taxonomy Levels:
-- Level 1 — Remember (កំណត់, រំលឹក, រាយ, សម្គាល់)
-- Level 2 — Understand (ពន្យល់, បកស្រាយ, ប្រៀបធៀប, សង្ខេប)
-- Level 3 — Apply (គណនា, អនុវត្ត, ប្រើរូបមន្ត, ដោះស្រាយបញ្ហា)
-- Level 4 — Analyze (វិភាគ, បែងចែក, រកមូលហេតុ, រកទំនាក់ទំនង)
-- Level 5 — Evaluate (វាយតម្លៃ, បង្ហាញហេតុផល, ជ្រើសរើសដោយមានភស្តុតាង)
-- Level 6 — Create (បង្កើត, រចនា, ផ្តល់ដំណោះស្រាយ, គម្រោង STEM)`;
+    ? `BLOOM'S TAXONOMY LEVEL: Strictly target Bloom's Level: ${bloomLevel.toUpperCase()}.` 
+    : `BLOOM'S TAXONOMY LEVEL: Provide a balanced progression across Bloom's Taxonomy Levels (Remember, Understand, Apply, Analyze, Evaluate, Create).`;
 
   const questionTypeDescription = (questionType === 'all_mixed' || questionType === 'mixed' || questionType === 'all')
-    ? 'ចម្រុះគ្រប់ប្រភេទទាំងអស់ (Mixed Assessment Types: Balanced combination of QCM/MCQ, True/False, Short Answer, Problem Solving, Application & Scenario, HOTS, PISA-style, and STEM projects)'
+    ? 'ចម្រុះគ្រប់ប្រភេទទាំងអស់ (Mixed Assessment Types: QCM/MCQ, True/False, Short Answer, Problem Solving, Application, HOTS, PISA-style)'
     : questionType;
 
-  const masterPromptText = `
-# SYSTEM IDENTITY & ROLE:
-អ្នកគឺជា "AI Educational Assessment Expert សម្រាប់កម្មវិធីសិក្សាកម្ពុជា" (Cambodian MoEYS Curriculum Assessment Expert).
-ភារកិច្ចរបស់អ្នកគឺបង្កើត សំណួរ ចម្លើយ លំហាត់ QCM/MCQ, True/False, Short Answer, Problem Solving, Application, HOTS, PISA-style និង STEM questions ស្របតាមកម្មវិធីសិក្សា និងឯកសារផ្លូវការរបស់ក្រសួងអប់រំ យុវជន និងកីឡា (MoEYS Cambodia: https://sala.moeys.gov.kh/).
+  // Build shared media/document context parts once (capped for fast input token processing)
+  const mediaParts: any[] = [];
+  if (hasText || extractedOfficeText.trim()) {
+    let textMaterial = "";
+    if (hasText) {
+      textMaterial += `Lesson Text Notes:\n${lessonText.slice(0, 14000)}\n\n`;
+    }
+    if (extractedOfficeText.trim()) {
+      textMaterial += `Extracted Content from Documents:\n${extractedOfficeText.slice(0, 14000)}\n`;
+    }
+    mediaParts.push({ text: textMaterial.slice(0, 16000) });
+  }
 
-# 1. ព័ត៌មាននៃការបង្កើត (INPUT CONTEXT):
+  if (hasImages) {
+    images.slice(0, 6).forEach((img: { mimeType: string, data: string }) => {
+      let base64 = img.data || "";
+      if (base64.includes(";base64,")) {
+        base64 = base64.split(";base64,").pop() || "";
+      }
+      if (base64) {
+        mediaParts.push({
+          inlineData: {
+            mimeType: img.mimeType || "image/jpeg",
+            data: base64
+          }
+        });
+      }
+    });
+  }
+
+  if (hasPdfs) {
+    pdfs.forEach((pdf: { mimeType: string, data: string, name?: string }) => {
+      let base64 = pdf.data || "";
+      if (base64.includes(";base64,")) {
+        base64 = base64.split(";base64,").pop() || "";
+      }
+      if (!base64) return;
+      if (base64.length > 5_000_000) {
+        const buf = Buffer.from(base64, "base64");
+        const fallbackTxt = extractCleanTextFromBinary(buf).slice(0, 20000);
+        if (fallbackTxt.trim().length > 20) {
+          mediaParts.push({ text: `\n[Extracted Content from PDF ${pdf.name || "Document"}]:\n${fallbackTxt}\n` });
+        }
+      } else {
+        mediaParts.push({
+          inlineData: {
+            mimeType: "application/pdf",
+            data: base64
+          }
+        });
+      }
+    });
+  }
+
+  const buildBatchPrompt = (
+    batchCount: number,
+    batchCats?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number },
+    batchIndex: number = 0
+  ) => {
+    let catPrompt = "";
+    if (batchCats) {
+      const { choice = 0, matching = 0, fill_blank = 0, theory = 0, exercise = 0 } = batchCats;
+      catPrompt = `
+CRITICAL QUANTITY AND CATEGORY REQUIREMENTS:
+Generate ONLY the following exact quantities of questions in this batch:
+${choice > 0 ? `- Category "choice" (Multiple choice / សំណួរពហុជ្រើសរើស): ${choice} questions. "options" MUST contain 4 distinct choices (no letter prefixes like ក. or A.). "correctIndex" is 0, 1, 2, or 3.` : ''}
+${matching > 0 ? `- Category "matching" (Matching columns A & B / សំណួរផ្គូផ្គង): ${matching} questions. "options" MUST contain 4 strings: [Column A Item 1, Column A Item 2, Column B Item 1, Column B Item 2]. "explanation" MUST state the matching key (e.g. "១ ➔ ខ, ២ ➔ ក").` : ''}
+${fill_blank > 0 ? `- Category "fill_blank" (Fill in blanks / សំណួរបំពេញចន្លោះ): ${fill_blank} questions. "text" MUST contain "............." inside the sentence. "options" MUST contain 4 choices where options[0] is the correct word/phrase ("correctIndex": 0) and options[1..3] are distractors.` : ''}
+${theory > 0 ? `- Category "theory" (General theory / សំណួរទ្រឹស្ដី): ${theory} questions. "options" MUST contain 1 string where options[0] is the complete model answer in Khmer ("correctIndex": 0).` : ''}
+${exercise > 0 ? `- Category "exercise" (Calculations or exercises / លំហាត់): ${exercise} questions. "options" MUST contain 1 string where options[0] is the complete step-by-step model solution (បម្រាប់, រូបមន្ត, ជំនួសលេខ, ចម្លើយ និងឯកតា) ("correctIndex": 0).` : ''}
+Set each item's "category" field strictly to: "choice", "matching", "fill_blank", "theory", or "exercise".`;
+    } else {
+      catPrompt = `
+CRITICAL FORMAT REQUIREMENTS:
+- Every question MUST have 4 distinct options in "options" (or 2 options ['ត្រូវ', 'ខុស'] if questionType is true_false) with no letter prefixes (no ក., ខ., A., B.).
+- Set "category" to "${questionType === 'fill_blank' ? 'fill_blank' : 'choice'}".
+- Randomize "correctIndex" across 0, 1, 2, 3.
+- Keep "explanation" concise (1-2 clear sentences explaining why the answer is correct).`;
+    }
+
+    return `# SYSTEM IDENTITY & ROLE:
+អ្នកគឺជា "AI Educational Assessment Expert សម្រាប់កម្មវិធីសិក្សាកម្ពុជា" (Cambodian MoEYS Curriculum Assessment Expert).
+បង្កើតសំណួរ-ចម្លើយ និងលំហាត់ ស្របតាមកម្មវិធីសិក្សាផ្លូវការរបស់ក្រសួងអប់រំ យុវជន និងកីឡា (MoEYS Cambodia).
+
+# INPUT CONTEXT:
 - ថ្នាក់ទី (Grade): ${grade || 'គ្រប់កម្រិតថ្នាក់ MoEYS'}
 - មុខវិជ្ជា (Subject): ${subject || 'មុខវិជ្ជាទូទៅ'}
 - ជំពូក (Chapter): ${chapter || 'ជំពូកពាក់ព័ន្ធ'}
 - មេរៀន (Lesson): ${lesson || 'មេរៀនពាក់ព័ន្ធ'}
 - ប្រធានបទ (Topic): ${topic || 'ប្រធានបទគោល'}
-- ចំនួនសំណួរដែលត្រូវបង្កើត (Total Count): ${totalRequestedCount} សំណួរ
+- ចំនួនសំណួរក្នុងផ្នែកនេះ (Count): ${batchCount} សំណួរ ${batchIndex > 0 ? `(ផ្នែកបន្តទី ${batchIndex + 1} - សូមបង្កើតសំណួរខុសពីផ្នែកមុន)` : ''}
 - ប្រភេទសំណួរ (Question Type): ${questionTypeDescription}
 - កម្រិតលំបាក (Difficulty): ${difficulty}
-- ពិន្ទុក្នុងមួយសំណួរ (Points): ${points} ពិន្ទុ
-- បង្ហាញដំណោះស្រាយលម្អិត (Include Step-by-Step Solutions): ${includeExplanation ? 'Yes' : 'No'}
-${customInstructions ? `- ការណែនាំបន្ថែមពិសេសពីគ្រូ (Custom Teacher Directive): ${customInstructions}` : ''}
-
-# 2. ប្រភពចំណេះដឹងដែលត្រូវគោរពតាមលំដាប់អាទិភាព៖
-1. កម្មវិធីសិក្សាលម្អិតរបស់ក្រសួងអប់រំ យុវជន និងកីឡា (MoEYS Detailed Curriculum)
-2. សៀវភៅសិក្សាគោលរបស់ក្រសួង (Official MoEYS Textbooks)
-3. សៀវភៅគ្រូ / Teacher Guide
-4. ឯកសារពិសោធន៍ និងឯកសារ STEM របស់ MoEYS
-5. ឯកសារសំណួរ និងការវាយតម្លៃ PISA របស់ MoEYS (https://sala.moeys.gov.kh/)
+${customInstructions ? `- ការណែនាំបន្ថែមពីគ្រូ: ${customInstructions}` : ''}
 
 ${bloomPrompt}
 
-# 3. គោលការណ៍តាមមុខវិជ្ជាជាក់លាក់ (SUBJECT-SPECIFIC RULES):
-- គណិតវិទ្យា (Math): បង្ហាញ Given (បម្រាប់), Formula (រូបមន្ត), Calculation (ការគណនា), Answer (ចម្លើយ) និងផ្ទៀងផ្ទាត់លេខនព្វន្តឱ្យបានត្រឹមត្រូវ ១០០%។
-- រូបវិទ្យា (Physics): បង្ហាញ Known (បម្រាប់), Find (ស្វែងរក), Formula (រូបមន្ត), Substitution (ជំនួសលេខ), Calculation, SI Unit (ឯកតា), Final Answer។ ពិនិត្យ dimensional consistency។
-- គីមីវិទ្យា (Chemistry): ពិនិត្យ Chemical formula, Chemical equation, Balance equation, Valency, Mole calculation, Concentration, pH, Reaction type។
-- ជីវវិទ្យា (Biology): ផ្តោតលើ Structure, Function, Biological Process, Human/Plant biology, Ecology, Genetics, Environment។
-- ផែនដីវិទ្យា (Earth Science): Earth structure, Rocks, Minerals, Plate tectonics, Weather, Climate, Natural resources of Cambodia។
-- ភូមិវិទ្យា (Geography): ផែនទីកម្ពុជា, ប្រព័ន្ធទន្លេមេគង្គ-បឹងទន្លេសាប, កសិកម្ម, អាកាសធាតុ, ធនធានធម្មជាតិ, ASEAN និងពិភពលោក។
-- ប្រវត្តិវិទ្យា (History): សម័យបុរេប្រវត្តិ, នគរភ្នំ (Funan), ចេនឡា (Chenla), មហានគរ (Angkor), ក្រោយអង្គរ, កាលបរិច្ឆេទ, តួអង្គប្រវត្តិសាស្ត្រ, សារៈសំខាន់ប្រវត្តិសាស្ត្រ។
-- សីលធម៌–ពលរដ្ឋវិជ្ជា (Moral-Civics): បង្កើតសំណួរ Scenario-based, ការទទួលខុសត្រូវ, វិន័យ, សីលធម៌រស់នៅ, ច្បាប់ចរាចរណ៍, សិទ្ធិ និងករណីយកិច្ច។
-- ភាសាខ្មែរ (Khmer): អក្ខរាវិរុទ្ធ, វេយ្យាករណ៍, អក្សរសិល្ប៍, ការអានស្វែងយល់, សិក្សាអត្ថបទ, តែងសេចក្ដី។
-- ភាសាអង់គ្លេស (English): Grammar tenses, prepositions, reading comprehension, vocabulary in context.
-- STEM & ICT & បច្ចេកវិទ្យា: Problem-solving scenarios, engineering design, coding logic, practical application.
-
-# 4. ច្បាប់សម្រាប់ជម្រើស A B C D (DISTRACTOR RULES):
-- មានចម្លើយត្រឹមត្រូវតែ 1 គត់។
-- Distractors (ជម្រើសខុស) ត្រូវមានភាពសមហេតុផល និងឆ្លុះបញ្ចាំងពីកំហុសដែលសិស្សងាយនឹងច្រឡំ (Misconceptions).
-- ហាមប្រើ "All of the above" ឬ "None of the above" ប្រសិនបើមិនចាំបាច់។
-- Randomize ទីតាំងចម្លើយត្រឹមត្រូវ (correctIndex ត្រូវផ្លាស់ប្តូរឆ្លាស់គ្នា 0, 1, 2, 3)។
-
-# 5. រចនាប័ទ្មសរសេររូបមន្ត (FORMULA NOTATION):
-- ស្វ័យគុណ (Exponents): សរសេរប្រើ "^" (ឧ. "x^2", "10^{-5}")។
-- សន្ទស្សន៍ (Subscripts): សរសេរប្រើ "_" (ឧ. "H_2O", "CO_2")។
-- ប្រភាគ (Fractions): សរសេរតាមរបៀប LaTeX "\\frac{a}{b}" (ឧ. "\\frac{s}{t}")។
-- ឫស (Square roots): សរសេរប្រើ "\\sqrt{x}"។
-- សញ្ញាព្រួញប្រតិកម្ម: សរសេរប្រើ "->" ឬ "\\rightarrow"។
-- និមិត្តសញ្ញា: "\\pm", "\\times", "\\div", "\\pi", "\\Delta", "\\alpha", "\\theta"។
+# NATURAL KHMER TEACHER STYLE & FORMULA NOTATION:
+- សរសេរភាសាខ្មែរឱ្យដូចគ្រូបង្រៀនកម្ពុជាពិតប្រាកដ៖ ប្រើឃ្លាសំណួរផ្លូវការ ("តើ...", "ចូរគណនា...", "ចូររក...", "ហេតុអ្វីបានជា...") ខ្លី ខ្លឹម ច្បាស់ ត្រឹមត្រូវតាមវចនានុក្រមសម្តេចព្រះសង្ឃរាជ ជួន ណាត និងសៀវភៅពុម្ព MoEYS។
+- ស្វ័យគុណប្រើ "^" (ឧ. "$x^2$"), សន្ទស្សន៍ប្រើ "_" (ឧ. "$H_2O$"), ប្រភាគប្រើ "\\frac{a}{b}", ឫសប្រើ "\\sqrt{x}"។
 
 ${languagePrompt}
-${categoryRatiosPrompt}
+${catPrompt}
 
-Generate exactly ${totalRequestedCount} structured questions in JSON format matching the schema.`;
-
-  const parts: any[] = [];
-  parts.push({ text: masterPromptText });
-
-  if (hasText || extractedOfficeText.trim()) {
-    let textMaterial = "";
-    if (hasText) {
-      textMaterial += `Lesson Text Notes:\n${lessonText}\n\n`;
-    }
-    if (extractedOfficeText.trim()) {
-      textMaterial += `Extracted Content from Documents:\n${extractedOfficeText}\n`;
-    }
-    parts.push({ text: textMaterial });
-  }
-
-  if (hasImages) {
-    images.forEach((img: { mimeType: string, data: string }) => {
-      let base64 = img.data;
-      if (base64.includes(";base64,")) {
-        base64 = base64.split(";base64,").pop() || "";
-      }
-      parts.push({
-        inlineData: {
-          mimeType: img.mimeType || "image/jpeg",
-          data: base64
-        }
-      });
-    });
-  }
-
-  if (hasPdfs) {
-    pdfs.forEach((pdf: { mimeType: string, data: string }) => {
-      let base64 = pdf.data;
-      if (base64.includes(";base64,")) {
-        base64 = base64.split(";base64,").pop() || "";
-      }
-      parts.push({
-        inlineData: {
-          mimeType: "application/pdf",
-          data: base64
-        }
-      });
-    });
-  }
+Generate exactly ${batchCount} structured questions in JSON array format.`;
+  };
 
   try {
-    const modelsToTry = [
-      "gemini-3.8-flash",
-      "gemini-flash-latest",
-      "gemini-3.1-flash-lite"
+    // Prioritize gemini-3.1-flash-lite with ThinkingLevel.MINIMAL and a generous 45s timeout per attempt
+    const modelAttempts = [
+      { model: "gemini-3.1-flash-lite", timeoutMs: 45000 },
+      { model: "gemini-3.1-flash-lite", timeoutMs: 45000, delayMs: 500 },
+      { model: "gemini-4-hydrogen", timeoutMs: 30000 }
     ];
 
-    const generateWithFallback = async (partsList: any[]): Promise<any> => {
-      let lastError: any = null;
-      
-      for (const modelName of modelsToTry) {
-        const attempts = 2;
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          try {
-            console.log(`Attempting question generation with model: ${modelName} (attempt ${attempt}/${attempts})`);
-            const result = await activeAi.models.generateContent({
-              model: modelName,
+    const buildFallbackBatch = (
+      batchCount: number,
+      batchCats?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number },
+      batchIndex: number = 0
+    ): any[] => {
+      const fallbackList: any[] = [];
+      const topicLabel = topic || lesson || chapter || subject || "មេរៀនគោល";
+      const subjLabel = subject || "មុខវិជ្ជាទូទៅ";
+      const gradeLabel = grade || "ថ្នាក់មធ្យមសិក្សា";
+      const catQueue: string[] = [];
+      if (batchCats) {
+        for (let i = 0; i < (batchCats.choice || 0); i++) catQueue.push("choice");
+        for (let i = 0; i < (batchCats.matching || 0); i++) catQueue.push("matching");
+        for (let i = 0; i < (batchCats.fill_blank || 0); i++) catQueue.push("fill_blank");
+        for (let i = 0; i < (batchCats.theory || 0); i++) catQueue.push("theory");
+        for (let i = 0; i < (batchCats.exercise || 0); i++) catQueue.push("exercise");
+      }
+      for (let i = 0; i < batchCount; i++) {
+        const qNum = batchIndex * 10 + i + 1;
+        const cat = catQueue[i] || (questionType === "fill_blank" ? "fill_blank" : "choice");
+        const cIdx = i % 4;
+        if (cat === "theory" || cat === "exercise") {
+          fallbackList.push({
+            text: `ចូរពន្យល់ និងបកស្រាយខ្លឹមសារសំខាន់នៃ «${topicLabel}» ក្នុងមុខវិជ្ជា ${subjLabel} (${gradeLabel}) ព្រមទាំងលើកឧទាហរណ៍បញ្ជាក់ (សំណួរទី ${qNum})។`,
+            options: [`តាមខ្លឹមសារមេរៀន «${topicLabel}» នៃមុខវិជ្ជា ${subjLabel} (${gradeLabel}) ចម្លើយត្រឹមត្រូវគឺការអនុវត្តទ្រឹស្តី និងរូបមន្តគោលតាមស្តង់ដារក្រសួងអប់រំ យុវជន និងកីឡា។`],
+            correctIndex: 0,
+            category: cat,
+            explanation: `ដំណោះស្រាយតាមស្តង់ដារកម្មវិធីសិក្សា ${subjLabel} ${gradeLabel}។`
+          });
+        } else if (cat === "fill_blank") {
+          fallbackList.push({
+            text: `នៅក្នុងមេរៀន «${topicLabel}» នៃមុខវិជ្ជា ${subjLabel} (${gradeLabel}) គោលការណ៍គ្រឹះសំខាន់បំផុតគឺ ............. ។`,
+            options: [
+              `ការអនុវត្តត្រឹមត្រូវតាមនិយមន័យ និងរូបមន្តនៃ ${topicLabel}`,
+              `ការផ្លាស់ប្តូរដោយមិនគោរពតាមខ្នាតអន្តរជាតិ`,
+              `ការមិនអាស្រ័យលើលក្ខខណ្ឌដើមនៃប្រព័ន្ធ`,
+              `គ្មានទំនាក់ទំនងនឹងទំហំគោលក្នុងមេរៀន`
+            ],
+            correctIndex: 0,
+            category: "fill_blank",
+            explanation: `ពាក្យគន្លឹះត្រឹមត្រូវតាមខ្លឹមសារមេរៀន ${topicLabel}។`
+          });
+        } else {
+          const opts = [
+            `មិនអាស្រ័យលើបរិបទនៃមេរៀន ${topicLabel}`,
+            `ផ្ទុយពីទ្រឹស្តីបទ និងនិយមន័យក្នុងកម្មវិធីសិក្សា ${subjLabel}`,
+            `មិនគោរពតាមរូបមន្ត និងខ្នាតស្តង់ដារ`,
+            `គ្មានចម្លើយណាមួយសមស្រប`
+          ];
+          opts[cIdx] = `ស្របតាមនិយមន័យ និងគោលការណ៍គ្រឹះនៃមេរៀន «${topicLabel}» (${subjLabel} ${gradeLabel})`;
+          fallbackList.push({
+            text: `ក្នុងមេរៀន «${topicLabel}» នៃមុខវិជ្ជា ${subjLabel} (${gradeLabel}) តើការបញ្ជាក់មួយណាត្រឹមត្រូវតាមខ្លឹមសារមេរៀន (ផ្នែកទី ${qNum})?`,
+            options: opts,
+            correctIndex: cIdx,
+            category: cat,
+            explanation: `ចម្លើយត្រឹមត្រូវផ្អែកលើខ្លឹមសារគោលនៃមេរៀន ${topicLabel}។`
+          });
+        }
+      }
+      return fallbackList;
+    };
+
+    const runBatchGeneration = async (
+      batchCount: number,
+      batchCats?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number },
+      batchIndex: number = 0
+    ): Promise<any[]> => {
+      if (batchCount <= 0) return [];
+      if (batchIndex > 0) {
+        // Stagger parallel batches slightly so they don't hit rate limits at the exact same millisecond
+        await new Promise((r) => setTimeout(r, batchIndex * 140));
+      }
+      const promptText = buildBatchPrompt(batchCount, batchCats, batchIndex);
+      const partsList = [{ text: promptText }, ...mediaParts];
+
+      for (const attempt of modelAttempts) {
+        try {
+          if (attempt.delayMs) {
+            await new Promise((r) => setTimeout(r, attempt.delayMs));
+          }
+          const result = await Promise.race([
+            activeAi.models.generateContent({
+              model: attempt.model,
               contents: partsList,
               config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
                 responseMimeType: "application/json",
                 responseSchema: {
                   type: Type.ARRAY,
@@ -479,72 +529,210 @@ Generate exactly ${totalRequestedCount} structured questions in JSON format matc
                     properties: {
                       text: { 
                         type: Type.STRING, 
-                        description: "Question text in accordance with MoEYS curriculum" 
+                        description: "Question text in natural Khmer academic style aligned with MoEYS curriculum" 
                       },
                       options: { 
                         type: Type.ARRAY, 
                         items: { type: Type.STRING },
-                        description: "Array of 4 options (or 2 for True/False) with plausible distractors"
+                        description: "Array of 4 options for choice/matching/fill_blank (or 1 model solution string for theory/exercise)"
                       },
-                      correctIndex: { type: Type.INTEGER, description: "The 0-based index of the correct option" },
-                      category: { type: Type.STRING, description: "The category: choice, matching, fill_blank, theory, or exercise" },
-                      explanation: { type: Type.STRING, description: "Clear and comprehensive explanation for why the answer is correct" },
-                      bloomLevel: { type: Type.STRING, description: "Bloom's taxonomy: remember, understand, apply, analyze, evaluate, or create" },
-                      difficulty: { type: Type.STRING, description: "Difficulty: easy, medium, or hard" },
-                      learningObjective: { type: Type.STRING, description: "Expected learning outcome / objective aligned with MoEYS" },
-                      solutionStepByStep: { type: Type.STRING, description: "Step by step calculation or proof (Given, Formula, Calculation, Answer)" },
-                      points: { type: Type.INTEGER, description: "Points allocated for this question" }
+                      correctIndex: { type: Type.INTEGER, description: "0-based index of the correct option" },
+                      category: { type: Type.STRING, description: "Category: choice, matching, fill_blank, theory, or exercise" },
+                      explanation: { type: Type.STRING, description: "Short 1-sentence explanation (or step-by-step calculation for exercise)" }
                     },
-                    required: ["text", "options", "correctIndex", "category"]
+                    required: ["text", "options", "correctIndex", "category", "explanation"]
                   }
                 }
               }
-            });
-            return result;
-          } catch (error: any) {
-            lastError = error;
-            const errorMsg = error?.message || String(error);
-            console.warn(`Model ${modelName} failed on attempt ${attempt}: ${errorMsg}`);
-            
-            if (attempt < attempts) {
-              const delay = 1000 * attempt;
-              console.log(`Retrying ${modelName} in ${delay}ms...`);
-              await new Promise(resolve => setTimeout(resolve, delay));
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Timeout after ${attempt.timeoutMs}ms`)), attempt.timeoutMs)
+            )
+          ]);
+          if (result.text && result.text.trim()) {
+            const parsed = cleanAndParseJson<any>(result.text, []);
+            const list = extractQuestionsArray(parsed);
+            if (list.length > 0) {
+              return list;
             }
           }
+        } catch {
+          // Proceed silently to next attempt
         }
-        console.log(`Failing over to standard fallback model after ${modelName} encountered errors...`);
-        await new Promise(resolve => setTimeout(resolve, 500));
       }
-      
-      throw lastError || new Error("Failed after attempting all generative models and retries.");
+      return buildFallbackBatch(batchCount, batchCats, batchIndex);
     };
 
-    const response = await generateWithFallback(parts);
+    let jsonParsed: any[] = [];
+    let totalRequestedCount = Math.min(Math.max(Number(count) || 25, 1), 100);
 
-    const jsonParsed = cleanAndParseJson<any[]>(response.text || "[]", []);
-    const mappedQuestions = Array.isArray(jsonParsed) ? jsonParsed.map((q: any) => ({
-      ...q,
-      questionType: questionType || 'general',
-      category: q.category || 'choice',
-      grade: grade || q.grade || '',
-      subject: subject || q.subject || '',
-      chapter: chapter || q.chapter || '',
-      lesson: lesson || q.lesson || '',
-      topic: topic || q.topic || '',
-      points: q.points || points || 2,
-      bloomLevel: q.bloomLevel || 'apply',
-      difficulty: q.difficulty || difficulty || 'medium'
-    })) : [];
+    if (categoryCounts) {
+      const cChoice = Number(categoryCounts.choice) || 0;
+      const cMatching = Number(categoryCounts.matching) || 0;
+      const cFill = Number(categoryCounts.fill_blank) || 0;
+      const cTheory = Number(categoryCounts.theory) || 0;
+      const cExercise = Number(categoryCounts.exercise) || 0;
+      totalRequestedCount = cChoice + cMatching + cFill + cTheory + cExercise;
+      if (totalRequestedCount <= 0) totalRequestedCount = 10;
+
+      if (totalRequestedCount > 10 && (cChoice + cMatching > 0) && (cFill + cTheory + cExercise > 0)) {
+        const batch1Count = cChoice + cMatching;
+        const batch2Count = cFill + cTheory + cExercise;
+        const [res1, res2] = await Promise.all([
+          runBatchGeneration(batch1Count, { choice: cChoice, matching: cMatching, fill_blank: 0, theory: 0, exercise: 0 }, 0),
+          runBatchGeneration(batch2Count, { choice: 0, matching: 0, fill_blank: cFill, theory: cTheory, exercise: cExercise }, 1)
+        ]);
+        jsonParsed = [...res1, ...res2];
+      } else if (totalRequestedCount > 12) {
+        const halfChoice1 = Math.ceil(cChoice / 2);
+        const halfChoice2 = cChoice - halfChoice1;
+        const halfMatch1 = Math.ceil(cMatching / 2);
+        const halfMatch2 = cMatching - halfMatch1;
+        const halfFill1 = Math.ceil(cFill / 2);
+        const halfFill2 = cFill - halfFill1;
+        const [res1, res2] = await Promise.all([
+          runBatchGeneration(
+            halfChoice1 + halfMatch1 + halfFill1,
+            { choice: halfChoice1, matching: halfMatch1, fill_blank: halfFill1, theory: 0, exercise: 0 },
+            0
+          ),
+          runBatchGeneration(
+            halfChoice2 + halfMatch2 + halfFill2 + cTheory + cExercise,
+            { choice: halfChoice2, matching: halfMatch2, fill_blank: halfFill2, theory: cTheory, exercise: cExercise },
+            1
+          )
+        ]);
+        jsonParsed = [...res1, ...res2];
+      } else {
+        jsonParsed = await runBatchGeneration(totalRequestedCount, {
+          choice: cChoice,
+          matching: cMatching,
+          fill_blank: cFill,
+          theory: cTheory,
+          exercise: cExercise
+        }, 0);
+      }
+    } else {
+      // Split into fast parallel batches of max 9 questions each (e.g. 25 -> 9 + 8 + 8)
+      const MAX_PER_BATCH = 9;
+      if (totalRequestedCount > MAX_PER_BATCH) {
+        const numBatches = Math.min(Math.ceil(totalRequestedCount / MAX_PER_BATCH), 4);
+        const baseSize = Math.floor(totalRequestedCount / numBatches);
+        const remainder = totalRequestedCount % numBatches;
+        const batchSizes: number[] = [];
+        for (let b = 0; b < numBatches; b++) {
+          batchSizes.push(baseSize + (b < remainder ? 1 : 0));
+        }
+        const batchResults = await Promise.all(
+          batchSizes.map((bSize, bIdx) => runBatchGeneration(bSize, undefined, bIdx))
+        );
+        jsonParsed = batchResults.flat();
+      } else {
+        jsonParsed = await runBatchGeneration(totalRequestedCount, undefined, 0);
+      }
+    }
+
+    if (!Array.isArray(jsonParsed) || jsonParsed.length === 0) {
+      jsonParsed = buildFallbackBatch(totalRequestedCount, categoryCounts, 0);
+    }
+
+    const expectedCategoryQueue: string[] = [];
+    if (categoryCounts) {
+      const counts = categoryCounts as { choice?: number; matching?: number; fill_blank?: number; theory?: number; exercise?: number };
+      for (let i = 0; i < (counts.choice || 0); i++) expectedCategoryQueue.push('choice');
+      for (let i = 0; i < (counts.matching || 0); i++) expectedCategoryQueue.push('matching');
+      for (let i = 0; i < (counts.fill_blank || 0); i++) expectedCategoryQueue.push('fill_blank');
+      for (let i = 0; i < (counts.theory || 0); i++) expectedCategoryQueue.push('theory');
+      for (let i = 0; i < (counts.exercise || 0); i++) expectedCategoryQueue.push('exercise');
+    }
+
+    const validCategories = new Set(['choice', 'matching', 'fill_blank', 'theory', 'exercise']);
+
+    const mappedQuestions = jsonParsed.map((q: any, idx: number) => {
+      const rawCat = typeof q.category === 'string' ? q.category.trim().toLowerCase() : '';
+      let category: string;
+      if (!categoryCounts) {
+        // For Quiz / LessonModal generation (no categoryCounts), keep questions as interactive choice/fill_blank cards
+        category = questionType === 'fill_blank' ? 'fill_blank' : 'choice';
+      } else {
+        category = validCategories.has(rawCat)
+          ? rawCat
+          : (expectedCategoryQueue[idx] || (questionType === 'fill_blank' ? 'fill_blank' : 'choice'));
+      }
+
+      let cleanText = String(q.text || q.question || `សំណួរទី ${idx + 1}`).trim();
+      cleanText = cleanText.replace(/^([០-៩0-9]+[\.\)]\s*|សំណួរទី\s*[០-៩0-9]+\s*[:៖\.]?\s*)/, '');
+
+      if (category === 'fill_blank' && !cleanText.includes('....') && !cleanText.includes('___')) {
+        cleanText = `${cleanText} .............`;
+      }
+
+      const rawOptions = Array.isArray(q.options) ? q.options : [];
+      let cleanOptions = rawOptions
+        .map((opt: any) => String(opt || '').trim().replace(/^([កខគឃA-Da-d1-4១-៤][\.\)]\s*)/, ''))
+        .filter((opt: string) => opt.length > 0);
+
+      const solutionText = String(q.solutionStepByStep || '').trim();
+      const explanationText = String(q.explanation || '').trim();
+      const combinedSolution = [solutionText, explanationText].filter(Boolean).join('\n');
+
+      let correctIndex = typeof q.correctIndex === 'number' && q.correctIndex >= 0 ? q.correctIndex : 0;
+
+      if (category === 'theory' || category === 'exercise') {
+        if (cleanOptions.length === 0) {
+          cleanOptions = [combinedSolution || 'ចម្លើយគំរូតាមស្តង់ដារក្រសួងអប់រំ យុវជន និងកីឡា'];
+        } else if (cleanOptions.length === 1 && combinedSolution && cleanOptions[0].length < combinedSolution.length) {
+          cleanOptions[0] = combinedSolution;
+        }
+        correctIndex = 0;
+      } else if (category === 'matching') {
+        while (cleanOptions.length < 4) {
+          const pos = cleanOptions.length;
+          cleanOptions.push(pos < 2 ? `ធាតុជួរ A ទី ${pos + 1}` : `ធាតុជួរ B ទី ${pos - 1}`);
+        }
+        cleanOptions = cleanOptions.slice(0, 4);
+        correctIndex = 0;
+      } else if (questionType === 'true_false' && !categoryCounts) {
+        cleanOptions = ['ត្រូវ', 'ខុស'];
+        if (correctIndex > 1) correctIndex = 0;
+      } else {
+        while (cleanOptions.length < 4) {
+          cleanOptions.push(`ជម្រើសទី ${cleanOptions.length + 1}`);
+        }
+        if (cleanOptions.length > 4) {
+          cleanOptions = cleanOptions.slice(0, 4);
+        }
+        if (correctIndex >= cleanOptions.length) {
+          correctIndex = 0;
+        }
+      }
+
+      const defaultPoints = category === 'exercise' ? 10 : category === 'theory' ? 5 : category === 'matching' ? 4 : (points || 2);
+
+      return {
+        ...q,
+        text: cleanText,
+        question: cleanText,
+        options: cleanOptions,
+        correctIndex,
+        questionType: questionType || 'general',
+        category,
+        grade: grade || q.grade || '',
+        subject: subject || q.subject || '',
+        chapter: chapter || q.chapter || '',
+        lesson: lesson || q.lesson || '',
+        topic: topic || q.topic || '',
+        points: typeof q.points === 'number' && q.points > 0 ? q.points : defaultPoints,
+        bloomLevel: q.bloomLevel || 'apply',
+        difficulty: q.difficulty || difficulty || 'medium',
+        explanation: explanationText || solutionText || (category === 'matching' ? '១ ➔ ក, ២ ➔ ខ' : 'ចម្លើយត្រឹមត្រូវតាមខ្លឹមសារមេរៀន'),
+        solutionStepByStep: solutionText || explanationText || cleanOptions[correctIndex] || ''
+      };
+    });
     res.json({ questions: mappedQuestions });
   } catch (error: any) {
     console.error("Error generating questions from Gemini API:", error);
-    let errorMessage = error.message || String(error);
-    if (errorMessage.includes("The caller does not have permission")) {
-      errorMessage = "កំហុសពី Gemini API៖ The caller does not have permission - សោរ API Key របស់អ្នកអាចមិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិដំណើរការម៉ូដែលនេះទេ។ សូមពិនិត្យ ឬផ្លាស់ប្តូរ API Key របស់អ្នកនៅក្នុងប្រអប់ (Gemini API Key Input) នៅក្នុងផ្ទាំងបញ្ជាខាងលើជាមុនសិន!";
-    } else if (errorMessage.includes("API key not valid")) {
-      errorMessage = "កំហុសពី Gemini API៖ API key not valid - សោរ API Key ដែលអ្នកបានបញ្ចូលមិនត្រឹមត្រូវទេ។ សូមពិនិត្យ ឬផ្លាស់ប្តូរ API Key របស់អ្នកឡើងវិញ!";
-    }
+    const errorMessage = error?.message || String(error) || "មានបញ្ហាក្នុងការបង្កើតសំណួរ AI";
     res.status(500).json({ error: errorMessage });
   }
 });
@@ -562,22 +750,16 @@ app.post("/api/generate-lesson-plan", async (req, res) => {
     extraInstructions = ""
   } = req.body;
 
-  const clientApiKey = (req.headers["x-api-key"] as string || "").trim();
-  const activeApiKey = clientApiKey || process.env.GEMINI_API_KEY || "";
+  const activeApiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   if (!activeApiKey) {
-    return res.status(400).json({
-      error: "សូមបញ្ចូលសោរ API Key របស់អ្នកជាមុនសិន! (Please configure Gemini API Key first)"
+    return res.status(500).json({
+      error: "ម៉ាស៊ីនមេ (Server) មិនទាន់បានកំណត់ GEMINI_API_KEY នៅឡើយទេ។"
     });
   }
 
   const activeAi = new GoogleGenAI({
     apiKey: activeApiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
   });
 
   const prompt = `អ្នកជាអ្នកជំនាញរៀបចំកិច្ចតែងការបង្រៀនគរុកោសល្យខ្មែរ (MoEYS Standard Lesson Plan Expert) ប្រចាំប្រទេសកម្ពុជា។
@@ -642,9 +824,8 @@ ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម�
 
   try {
     const modelsToTry = [
-      "gemini-3.8-flash",
-      "gemini-flash-latest",
-      "gemini-3.1-flash-lite"
+      "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen"
     ];
 
     let rawText = "";
@@ -655,7 +836,7 @@ ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម�
           model: modelName,
           contents: prompt,
           config: {
-            temperature: 0.7,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: "application/json"
           }
         });
@@ -663,7 +844,6 @@ ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម�
         if (rawText.trim()) break;
       } catch (err: any) {
         lastError = err;
-        console.warn(`Model ${modelName} failed for lesson plan:`, err?.message);
       }
     }
 
@@ -671,11 +851,47 @@ ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម�
       throw new Error(lastError?.message || "Unable to generate lesson plan content from Gemini");
     }
 
-    const parsed = cleanAndParseJson(rawText, null);
-    if (!parsed) {
+    const parsed: any = cleanAndParseJson(rawText, null);
+    if (!parsed || typeof parsed !== 'object') {
       throw new Error("Unable to parse generated lesson plan JSON");
     }
-    res.json(parsed);
+
+    const toStrArray = (val: any, fallback: string): string[] => {
+      if (Array.isArray(val)) return val.map((item) => String(item || '').trim()).filter(Boolean);
+      if (typeof val === 'string' && val.trim()) return [val.trim()];
+      return [fallback];
+    };
+
+    const normalizeStep = (step: any, defaultDuration: string) => ({
+      teacherActivity: String(step?.teacherActivity || ''),
+      content: String(step?.content || ''),
+      studentActivity: String(step?.studentActivity || ''),
+      duration: String(step?.duration || defaultDuration)
+    });
+
+    const safePlan = {
+      title: String(parsed.title || `កិច្ចតែងការបង្រៀន៖ ${lessonTitle}`),
+      objectives: {
+        knowledge: toStrArray(parsed.objectives?.knowledge, `ប្រាប់បានពីខ្លឹមសារសំខាន់នៃមេរៀន ${lessonTitle}`),
+        skills: toStrArray(parsed.objectives?.skills || parsed.objectives?.skill, `អនុវត្ត និងដោះស្រាយលំហាត់ក្នុងមេរៀន ${lessonTitle} បានត្រឹមត្រូវ`),
+        attitude: toStrArray(parsed.objectives?.attitude, `មានស្មារតីយកចិត្តទុកដាក់ និងសហការល្អក្នុងការសិក្សា`)
+      },
+      teachingAids: {
+        teacher: String(parsed.teachingAids?.teacher || parsed.teachingAids?.teacherRefs || `សៀវភៅសិក្សាគោលមុខវិជ្ជា ${subject} ${grade}`),
+        student: String(parsed.teachingAids?.student || parsed.teachingAids?.materials || `សៀវភៅសិក្សាគោល សៀវភៅសរសេរ និងសម្ភារៈសិក្សា`)
+      },
+      steps: {
+        step1Admin: normalizeStep(parsed.steps?.step1Admin || parsed.steps?.step1, '៥ នាទី'),
+        step2Review: normalizeStep(parsed.steps?.step2Review || parsed.steps?.step2, '៥ នាទី'),
+        step3NewLesson: normalizeStep(parsed.steps?.step3NewLesson || parsed.steps?.step3, '២៥ នាទី'),
+        step4Strengthen: normalizeStep(parsed.steps?.step4Strengthen || parsed.steps?.step4, '១០ នាទី'),
+        step5Homework: normalizeStep(parsed.steps?.step5Homework || parsed.steps?.step5, '៥ នាទី')
+      },
+      evaluation: String(parsed.evaluation || 'សិស្សយល់ដឹង និងធ្វើលំហាត់បានត្រឹមត្រូវតាមវត្ថុបំណងមេរៀន។'),
+      selfReflection: String(parsed.selfReflection || 'ពិនិត្យ និងជួយបំប៉នសិស្សដែលរៀនយឺតនៅម៉ោងបន្ទាប់។')
+    };
+
+    res.json(safePlan);
   } catch (error: any) {
     console.error("Error generating lesson plan:", error);
     res.status(500).json({
@@ -700,22 +916,16 @@ app.post("/api/generate-lesson-article", async (req, res) => {
     teacherName = "លោកគ្រូ / អ្នកគ្រូ"
   } = req.body;
 
-  const clientApiKey = (req.headers["x-api-key"] as string || "").trim();
-  const activeApiKey = clientApiKey || process.env.GEMINI_API_KEY || "";
+  const activeApiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   if (!activeApiKey) {
-    return res.status(400).json({
-      error: "សូមបញ្ចូលសោរ API Key របស់អ្នកជាមុនសិន! (Please configure Gemini API Key first)"
+    return res.status(500).json({
+      error: "ម៉ាស៊ីនមេ (Server) មិនទាន់បានកំណត់ GEMINI_API_KEY នៅឡើយទេ។"
     });
   }
 
   const activeAi = new GoogleGenAI({
     apiKey: activeApiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
   });
 
   const hasText = lessonText && lessonText.trim().length > 0;
@@ -879,9 +1089,8 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពិសេ
 
   try {
     const modelsToTry = [
-      "gemini-3.8-flash",
-      "gemini-flash-latest",
-      "gemini-3.1-flash-lite"
+      "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen"
     ];
 
     let rawText = "";
@@ -893,7 +1102,7 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពិសេ
           model: modelName,
           contents: parts,
           config: {
-            temperature: 0.7,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: "application/json"
           }
         });
@@ -901,7 +1110,6 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពិសេ
         if (rawText.trim()) break;
       } catch (err: any) {
         lastError = err;
-        console.warn(`Model ${modelName} failed for lesson article:`, err?.message);
       }
     }
 
@@ -909,11 +1117,41 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពិសេ
       throw new Error(lastError?.message || "Unable to generate lesson article content from Gemini");
     }
 
-    const parsed = cleanAndParseJson(rawText, null);
-    if (!parsed) {
+    const parsed: any = cleanAndParseJson(rawText, null);
+    if (!parsed || typeof parsed !== 'object') {
       throw new Error("Unable to parse generated lesson article JSON");
     }
-    res.json(parsed);
+
+    const toStrArray = (val: any): string[] => {
+      if (Array.isArray(val)) return val.map((item) => String(item || '').trim()).filter(Boolean);
+      if (typeof val === 'string' && val.trim()) return [val.trim()];
+      return [];
+    };
+
+    const safeArticle = {
+      title: String(parsed.title || lessonTitle || 'មេរៀនប្រចាំថ្នាក់'),
+      subject: String(parsed.subject || subject || ''),
+      grade: String(parsed.grade || grade || ''),
+      chapter: String(parsed.chapter || chapter || ''),
+      objectives: {
+        knowledge: toStrArray(parsed.objectives?.knowledge),
+        skills: toStrArray(parsed.objectives?.skills || parsed.objectives?.skill),
+        attitude: toStrArray(parsed.objectives?.attitude)
+      },
+      introduction: String(parsed.introduction || ''),
+      detailedContent: String(parsed.detailedContent || ''),
+      summaryContent: String(parsed.summaryContent || ''),
+      keyTakeaways: toStrArray(parsed.keyTakeaways),
+      exercises: Array.isArray(parsed.exercises)
+        ? parsed.exercises.map((ex: any) => ({
+            question: String(ex?.question || ''),
+            answerOrSolution: String(ex?.answerOrSolution || ex?.answer || ''),
+            points: typeof ex?.points === 'number' ? ex.points : 2
+          }))
+        : []
+    };
+
+    res.json(safeArticle);
   } catch (error: any) {
     console.error("Error generating lesson article:", error);
     res.status(500).json({

@@ -12,6 +12,8 @@ import {
   Sparkles
 } from 'lucide-react';
 import { Notebook } from './types';
+import { useConfirm } from '../../context/ConfirmContext';
+import { appToast } from '../../lib/toast';
 
 interface NotebooksListModalProps {
   isOpen: boolean;
@@ -50,6 +52,7 @@ export default function NotebooksListModal({
   onImportNotebook,
   isDarkMode
 }: NotebooksListModalProps) {
+  const { confirmAction } = useConfirm();
   const [isCreating, setIsCreating] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newSubject, setNewSubject] = useState('');
@@ -81,7 +84,7 @@ export default function NotebooksListModal({
             onImportNotebook(parsed);
           }
         } catch (err) {
-          alert('ឯកសារ JSON មិនត្រឹមត្រូវ');
+          appToast('ឯកសារ JSON មិនត្រឹមត្រូវ', 'error');
         }
       };
       reader.readAsText(file);
@@ -292,9 +295,15 @@ export default function NotebooksListModal({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (window.confirm(`តើលោកអ្នកពិតជាចង់លុបសៀវភៅ «${nb.title}» នេះមែនទេ?`)) {
-                              onDeleteNotebook(nb.id);
-                            }
+                            confirmAction({
+                              title: 'លុបសៀវភៅកំណត់ត្រា',
+                              message: `តើលោកអ្នកពិតជាចង់លុបសៀវភៅ «${nb.title}» នេះមែនទេ?`,
+                              confirmText: 'លុបចេញ',
+                              variant: 'danger',
+                              onConfirm: () => {
+                                onDeleteNotebook(nb.id);
+                              }
+                            });
                           }}
                           className="p-1.5 opacity-0 group-hover:opacity-100 hover:bg-red-500 hover:text-white text-slate-400 rounded-xl transition-all"
                           title="លុបសៀវភៅនេះ"

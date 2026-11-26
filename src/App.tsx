@@ -5,7 +5,7 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, LayoutGrid, RotateCcw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings } from 'lucide-react';
+import { Sparkles, LayoutGrid, RotateCcw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, ChevronDown, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings, Dices, Flag } from 'lucide-react';
 import StudentPanel from './components/StudentPanel';
 import QuizPanel from './components/QuizPanel';
 import LessonModal from './components/LessonModal';
@@ -23,35 +23,36 @@ import StopwatchPanel from './components/StopwatchPanel';
 import StudentManager from './components/StudentManager';
 import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass, DEFAULT_CLOUD_TEACHER } from './types';
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded } from './lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded, isDemoClassObject, isDemoStudentObject, saveAccountLocalSnapshot, restoreAccountLocalSnapshot, migrateLegacyTeacherDataIfNeeded } from './lib/firebase';
+import { getDeletedClassIds, markClassAsDeleted, unmarkClassAsDeleted, getDeletedStudentIds } from './lib/deletionRegistry';
 import StudentPlayView from './components/StudentPlayView';
 import StudentLobby from './components/StudentLobby';
+import DuckRaceGame from './components/DuckRaceGame';
+import RandomNamePickers from './components/RandomNamePickers';
+import RaceTimersGame from './components/RaceTimersGame';
 import ExamsPanel from './components/ExamsPanel';
 import SovannaphumiLogo from './components/SovannaphumiLogo';
 import { useConfirm } from './context/ConfirmContext.tsx';
+import { appToast } from './lib/toast';
 import { ClassModal } from './components/ClassModal';
 import SmartNotesApp from './components/smart-notes/SmartNotesApp';
-import { BookOpen } from 'lucide-react';
+import LessonsPanel from './components/lessons/LessonsPanel';
+import GoogleSheetsSyncModal from './components/GoogleSheetsSyncModal';
+import { BookOpen, FileSpreadsheet } from 'lucide-react';
 import { addActivityPointsToStudent, setActivityScoreForStudent, addGroupWorkPointsToStudent, getCurrentDateScoreSlot } from './lib/scoreUtils';
-import { 
-  GRADE_8K1_CLASS_ID, 
-  GRADE_8K1_CLASS_NAME, 
-  GRADE_8K1_STUDENTS, 
-  GRADE_8K1_SUBJECTS, 
-  seedGrade8DataToLocalStorage, 
-  getGrade8AttendanceSeed 
-} from './lib/grade8SeedData';
+import { GRADE_8K1_CLASS_ID } from './lib/grade8SeedData';
 
 // Globally patch localStorage.setItem to gracefully handle QuotaExceededError and auto-sanitize
 function cleanupLocalStorageQuota() {
   try {
     const keysToRemove: string[] = [];
+    const deletedClassSet = getDeletedClassIds();
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key) continue;
 
-      // Purge old flawed blacklists that previously caused accidental deletion of classes
-      if (key.startsWith('khmer_teacher_deleted_classes')) {
+      if (key.endsWith(`_${GRADE_8K1_CLASS_ID}`)) {
         keysToRemove.push(key);
         continue;
       }
@@ -62,17 +63,33 @@ function cleanupLocalStorageQuota() {
           try {
             const parsed = JSON.parse(value);
             if (Array.isArray(parsed)) {
-              const sanitized = parsed.map((c: any) => ({
-                id: String(c?.id || ''),
-                name: String(c?.name || '').trim(),
-                order: typeof c?.order === 'number' ? c.order : 0,
-                isPinned: !!c?.isPinned
-              })).filter(c => c.id && c.name);
+              const sanitized = parsed
+                .filter((c: any) => !isDemoClassObject(c) && !deletedClassSet.has(String(c?.id || '')))
+                .map((c: any) => ({
+                  id: String(c?.id || ''),
+                  name: String(c?.name || '').trim(),
+                  order: typeof c?.order === 'number' ? c.order : 0,
+                  isPinned: !!c?.isPinned
+                }))
+                .filter(c => c.id && c.name);
               localStorage.setItem(key, JSON.stringify(sanitized));
             }
           } catch (err) {
             console.error(`Failed to sanitize key ${key}:`, err);
           }
+        }
+      } else if (key.startsWith('students_class_')) {
+        const value = localStorage.getItem(key);
+        if (value) {
+          try {
+            const parsed = JSON.parse(value);
+            if (Array.isArray(parsed)) {
+              const filtered = parsed.filter((s: any) => !isDemoStudentObject(s));
+              if (filtered.length !== parsed.length) {
+                localStorage.setItem(key, JSON.stringify(filtered));
+              }
+            }
+          } catch {}
         }
       }
     }
@@ -120,7 +137,7 @@ const DEFAULT_CLASSES: ClassInfo[] = [];
 
 const sortClasses = (classList: ClassInfo[]): ClassInfo[] => {
   const clean = (classList || [])
-    .filter(c => c && c.id && c.name && String(c.name).trim() !== '' && !(c as any).isDeleted)
+    .filter(c => c && c.id && c.name && String(c.name).trim() !== '' && !(c as any).isDeleted && !isDemoClassObject(c))
     .map(c => ({
       id: String(c.id),
       name: String(c.name).trim(),
@@ -162,6 +179,25 @@ function getInitialActiveTeacherAndClass() {
       teacherId = teacherObj?.id || '';
     } catch {}
   }
+
+  // If not logged in, but user connected Google Account (e.g. for Sheets), auto-restore teacher
+  if (!teacherObj) {
+    const connectedEmail = localStorage.getItem('google_sheets_connected_email');
+    if (connectedEmail && connectedEmail.includes('@')) {
+      const cleanId = `email_${connectedEmail.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+      teacherObj = {
+        id: cleanId,
+        name: `លោកគ្រូ (${connectedEmail.split('@')[0]})`,
+        schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+        username: connectedEmail.split('@')[0],
+        email: connectedEmail,
+        authProvider: 'google'
+      };
+      teacherId = cleanId;
+      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherObj));
+    }
+  }
+
   const savedActiveId = (teacherId ? localStorage.getItem(`khmer_teacher_active_class_id_${teacherId}`) : null)
     || localStorage.getItem('khmer_teacher_active_class_id')
     || '';
@@ -173,7 +209,7 @@ function getInitialActiveTeacherAndClass() {
     try {
       const raw = JSON.parse(savedClassesRaw) as ClassInfo[];
       parsedClasses = (raw || [])
-        .filter(c => c && c.id && c.name && String(c.name).trim() !== '' && !(c as any).isDeleted)
+        .filter(c => c && c.id && c.name && String(c.name).trim() !== '' && !(c as any).isDeleted && !isDemoClassObject(c))
         .map(c => ({
           id: String(c.id),
           name: String(c.name).trim(),
@@ -183,36 +219,24 @@ function getInitialActiveTeacherAndClass() {
     } catch {}
   }
 
-  // Ensure ថ្នាក់ទី៨ក១ is present in classes list ONLY in guest mode (not logged in)
-  const hasGrade8k1 = parsedClasses.some(c => 
-    c.name.includes('៨ក១') || c.name.includes('8ក១') || c.name.includes('8K1') || c.name.includes('៨')
-  );
-  if (!hasGrade8k1 && !teacherId) {
-    const grade8ClassId = GRADE_8K1_CLASS_ID;
-    parsedClasses.push({
-      id: grade8ClassId,
-      name: GRADE_8K1_CLASS_NAME,
-      order: 1,
-      isPinned: true
-    });
-  }
+  // Respect explicitly deleted classes list so deleted classes stay deleted!
+  const deletedSet = getDeletedClassIds(teacherId);
+  parsedClasses = parsedClasses.filter(c => !deletedSet.has(c.id) && !isDemoClassObject(c));
 
-  // Ensure Grade 8 student data exists in localStorage for guest mode only
-  if (!teacherId) {
-    const existingGrade8Students = localStorage.getItem(`students_class_${GRADE_8K1_CLASS_ID}`);
-    if (!existingGrade8Students || existingGrade8Students === '[]') {
-      seedGrade8DataToLocalStorage();
+  // Deduplicate classes by ID
+  const uniqueClassMap = new Map<string, ClassInfo>();
+  parsedClasses.forEach(c => {
+    if (!deletedSet.has(c.id) && !isDemoClassObject(c) && !uniqueClassMap.has(c.id)) {
+      uniqueClassMap.set(c.id, { ...c, isPinned: c.isPinned ?? true });
     }
-  }
-
+  });
+  parsedClasses = Array.from(uniqueClassMap.values());
   parsedClasses = sortClasses(parsedClasses);
 
   if (savedActiveId && parsedClasses.some(c => c.id === savedActiveId)) {
     effectiveClassId = savedActiveId;
   } else if (parsedClasses.length > 0) {
-    // If Grade 8k1 was requested, prioritize it if effectiveClassId is empty
-    const g8 = parsedClasses.find(c => c.name.includes('៨ក១') || c.name.includes('8ក១'));
-    effectiveClassId = g8?.id || parsedClasses[0].id;
+    effectiveClassId = parsedClasses[0].id;
   } else {
     effectiveClassId = '';
   }
@@ -312,6 +336,89 @@ async function healOversizedLocalStorageAvatars() {
   }
 }
 
+// Smart merger that preserves student profile photos (avatarUrl) and latest updated scores
+export function mergeStudentsPreservingAvatarsAndScores(existingStudents: Student[], incomingStudents: Student[]): Student[] {
+  if (!Array.isArray(existingStudents) || existingStudents.length === 0) {
+    return incomingStudents || [];
+  }
+  if (!Array.isArray(incomingStudents) || incomingStudents.length === 0) {
+    return existingStudents;
+  }
+
+  const existingMap = new Map<string, Student>();
+  const existingByName = new Map<string, Student>();
+  const existingByStudentId = new Map<string, Student>();
+
+  for (const s of existingStudents) {
+    if (!s) continue;
+    if (s.id) existingMap.set(s.id, s);
+    if (s.name && typeof s.name === 'string') existingByName.set(s.name.trim(), s);
+    if (s.studentId && typeof s.studentId === 'string') existingByStudentId.set(s.studentId.trim(), s);
+  }
+
+  const mergedList: Student[] = incomingStudents.map(incoming => {
+    if (!incoming) return incoming;
+    const match = (incoming.id && existingMap.get(incoming.id))
+      || (incoming.studentId && existingByStudentId.get(incoming.studentId.trim()))
+      || (incoming.name && existingByName.get(incoming.name.trim()));
+
+    if (!match) return incoming;
+
+    // 1. Preserve Avatar: keep whichever has valid non-empty avatarUrl
+    const effectiveAvatar = (incoming.avatarUrl && incoming.avatarUrl.trim() !== '')
+      ? incoming.avatarUrl
+      : (match.avatarUrl && match.avatarUrl.trim() !== '' ? match.avatarUrl : undefined);
+
+    // 2. Score merge: keep updated scores from incoming or match
+    const incomingHasMonthly = incoming.monthlyScores && Object.keys(incoming.monthlyScores).length > 0;
+    const matchHasMonthly = match.monthlyScores && Object.keys(match.monthlyScores).length > 0;
+    let mergedMonthly = incoming.monthlyScores || match.monthlyScores;
+    if (incomingHasMonthly && matchHasMonthly) {
+      mergedMonthly = { ...match.monthlyScores, ...incoming.monthlyScores };
+    }
+
+    const incomingHasSubjectScores = incoming.subjectScores && Object.keys(incoming.subjectScores).length > 0;
+    const matchHasSubjectScores = match.subjectScores && Object.keys(match.subjectScores).length > 0;
+    let mergedSubjectScores = incoming.subjectScores || match.subjectScores;
+    if (incomingHasSubjectScores && matchHasSubjectScores) {
+      mergedSubjectScores = { ...match.subjectScores, ...incoming.subjectScores };
+    }
+
+    const effectiveScore = (typeof incoming.score === 'number' && incoming.score > 0)
+      ? incoming.score
+      : ((typeof match.score === 'number' && match.score > 0) ? match.score : (incoming.score || 0));
+
+    return {
+      ...match,
+      ...incoming,
+      avatarUrl: effectiveAvatar,
+      score: effectiveScore,
+      monthlyScores: mergedMonthly,
+      subjectScores: mergedSubjectScores,
+      status: incoming.status || match.status,
+      notes: incoming.notes || match.notes,
+      phoneNumber: incoming.phoneNumber || match.phoneNumber,
+      dateOfBirth: incoming.dateOfBirth || match.dateOfBirth,
+      gender: incoming.gender || match.gender,
+    };
+  });
+
+  // Also retain any existing student not found in incoming
+  for (const existing of existingStudents) {
+    if (!existing) continue;
+    const alreadyIncluded = mergedList.some(m => 
+      m.id === existing.id || 
+      (m.name && existing.name && m.name.trim() === existing.name.trim()) ||
+      (m.studentId && existing.studentId && m.studentId.trim() === existing.studentId.trim())
+    );
+    if (!alreadyIncluded) {
+      mergedList.push(existing);
+    }
+  }
+
+  return mergedList;
+}
+
 export default function App() {
   const [studentMode] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -330,7 +437,19 @@ export default function App() {
 
   const { confirmAction } = useConfirm();
 
-  const [activeTab, setActiveTab] = useState<'wheel' | 'quiz' | 'groups' | 'stopwatch' | 'students' | 'student-lobby' | 'exams-room' | 'smart-notes'>('wheel');
+  const [activeTab, setActiveTab] = useState<'wheel' | 'quiz' | 'groups' | 'stopwatch' | 'students' | 'student-lobby' | 'exams-room' | 'lessons' | 'smart-notes'>('wheel');
+  const [wheelSubTab, setWheelSubTab] = useState<'wheel' | 'games' | 'pickers' | 'races'>('wheel');
+  const [wheelDisplayMode, setWheelDisplayMode] = useState<'profile' | 'emoji'>('profile');
+  const [funGameView, setFunGameView] = useState<'duck-race' | 'study-game'>('duck-race');
+
+  // Automatically route any student-lobby navigation into wheel tab's 2nd sub-tab
+  useEffect(() => {
+    if (activeTab === 'student-lobby') {
+      setActiveTab('wheel');
+      setWheelSubTab('games');
+      setFunGameView('study-game');
+    }
+  }, [activeTab]);
   const [showWheelBulk, setShowWheelBulk] = useState(false);
   const [quizLeftView, setQuizLeftView] = useState<'wheel' | 'list'>('wheel');
   const [loadingCloudData, setLoadingCloudData] = useState(false);
@@ -389,7 +508,7 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          return parsed.filter((s: any) => s && s.id && !s.id.startsWith('sim-') && isStudentInClass(s, currentActiveId));
+          return parsed.filter((s: any) => s && s.id && !isDemoStudentObject(s) && isStudentInClass(s, currentActiveId));
         }
       }
     } catch (e) {}
@@ -503,6 +622,15 @@ export default function App() {
     return [];
   });
 
+  const studentsRef = useRef(students);
+  studentsRef.current = students;
+  const pickedIdsRef = useRef(pickedIds);
+  pickedIdsRef.current = pickedIds;
+  const subjectsRef = useRef(subjects);
+  subjectsRef.current = subjects;
+  const chaptersRef = useRef(chapters);
+  chaptersRef.current = chapters;
+
   const [activeRoomId, setActiveRoomId] = useState<string | null>(() => {
     const { activeClassId: activeId } = getInitialActiveTeacherAndClass();
     if (!activeId) return null;
@@ -542,9 +670,97 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [isGoogleSheetsModalOpen, setIsGoogleSheetsModalOpen] = useState(false);
   const [isSettingsDrawerOpen, setIsSettingsDrawerOpen] = useState(false);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isMobileAuthDropdownOpen, setIsMobileAuthDropdownOpen] = useState(false);
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+
+  // Desktop / Tablet horizontal tab scrolling & mouse-drag support ("សូមអាចអូសបានផង ព្រោះពេលខ្លះផ្ទាំងអេក្រង់តូច... លើ ipad, laptop, pc")
+  const desktopNavRef = useRef<HTMLElement>(null);
+  const [canScrollNavLeft, setCanScrollNavLeft] = useState(false);
+  const [canScrollNavRight, setCanScrollNavRight] = useState(false);
+  const isDraggingNav = useRef(false);
+  const navDragStartX = useRef(0);
+  const navDragScrollLeft = useRef(0);
+  const hasDraggedNavDistance = useRef(false);
+
+  const checkNavScrollOverflow = useCallback(() => {
+    const el = desktopNavRef.current;
+    if (!el) return;
+    const { scrollLeft, scrollWidth, clientWidth } = el;
+    setCanScrollNavLeft(scrollLeft > 4);
+    setCanScrollNavRight(scrollLeft < scrollWidth - clientWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = desktopNavRef.current;
+    if (!el) return;
+    checkNavScrollOverflow();
+
+    const handleScroll = () => checkNavScrollOverflow();
+    el.addEventListener('scroll', handleScroll, { passive: true });
+
+    // Window resize observer
+    const resizeObserver = new ResizeObserver(() => checkNavScrollOverflow());
+    resizeObserver.observe(el);
+
+    // Mousewheel vertical to horizontal
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY * 0.9;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      el.removeEventListener('scroll', handleScroll);
+      el.removeEventListener('wheel', handleWheel);
+      resizeObserver.disconnect();
+    };
+  }, [checkNavScrollOverflow]);
+
+  // Auto-scroll active tab into view when activeTab changes
+  useEffect(() => {
+    const el = desktopNavRef.current;
+    if (!el) return;
+    const activeEl = el.querySelector('[data-active="true"]') as HTMLElement | null;
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+    checkNavScrollOverflow();
+  }, [activeTab, checkNavScrollOverflow]);
+
+  const [googleSheetsCustomPayload, setGoogleSheetsCustomPayload] = useState<{
+    classId?: string;
+    className?: string;
+    subjectId?: string;
+    subjectName?: string;
+    selectedMonth?: string;
+    attendanceDate?: string;
+    attendanceMap?: Record<string, 'present' | 'absent' | 'permission' | 'late'>;
+    attendanceReasons?: Record<string, string>;
+    students?: Student[];
+    syncScores?: boolean;
+    syncAttendance?: boolean;
+    syncStatus?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const handleOpenGoogleSheets = (e: Event) => {
+      const customEvt = e as CustomEvent;
+      if (customEvt.detail) {
+        setGoogleSheetsCustomPayload(customEvt.detail);
+      } else {
+        setGoogleSheetsCustomPayload(null);
+      }
+      setIsGoogleSheetsModalOpen(true);
+    };
+    window.addEventListener('open-google-sheets-sync', handleOpenGoogleSheets);
+    return () => window.removeEventListener('open-google-sheets-sync', handleOpenGoogleSheets);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -552,6 +768,17 @@ export default function App() {
       setToastMessage(prev => (prev === msg ? null : prev));
     }, 2800);
   }, []);
+
+  useEffect(() => {
+    const handleAppToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        showToast(detail.message);
+      }
+    };
+    window.addEventListener('app-toast', handleAppToast);
+    return () => window.removeEventListener('app-toast', handleAppToast);
+  }, [showToast]);
 
   const [teacher, setTeacher] = useState<TeacherAccount | null>(() => {
     const saved = localStorage.getItem('logged_in_teacher');
@@ -565,6 +792,30 @@ export default function App() {
     }
     return null;
   });
+
+  // Keep teacher session in sync with Firebase Auth
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (user && user.email) {
+        const cleanId = `email_${user.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+        setTeacher(prev => {
+          if (prev && prev.id === cleanId) return prev;
+          const teacherData: TeacherAccount = {
+            id: cleanId,
+            name: user.displayName || `លោកគ្រូ (${user.email!.split('@')[0]})`,
+            schoolName: prev?.schoolName || 'សាលារៀនសុវណ្ណភូមិ',
+            username: user.email!.split('@')[0],
+            email: user.email!,
+            avatarUrl: user.photoURL || undefined,
+            authProvider: 'google'
+          };
+          localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
+          return teacherData;
+        });
+      }
+    });
+    return () => unsub();
+  }, []);
 
   const lastSubjectsStrRef = useRef<string>('');
   const lastChaptersStrRef = useRef<string>('');
@@ -596,6 +847,7 @@ export default function App() {
   });
 
   const lastWriteTimeRef = useRef<number>(0);
+  const isRestoringBackupRef = useRef<boolean>(false);
 
   useEffect(() => {
     activeSubjectIdRef.current = activeSubjectId;
@@ -753,24 +1005,28 @@ export default function App() {
   // Real-Time Cross-Device Synchronization for Teacher Profile and Classes
   useEffect(() => {
     if (!teacher) {
-      setClasses([]);
-      setActiveClassId('');
-      setStudents([]);
-      setSubjects([]);
-      setChapters([]);
-      setCards([]);
-      setPickedIds([]);
-      setLoadingCloudData(false);
-      try {
-        const keysToRemove: string[] = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && (key.startsWith('quiz_cards_class_') || key.startsWith('picked_students_class_'))) {
-            keysToRemove.push(key);
+      // Guest or local mode: Preserve and display local classes without auto-seeding demo classes
+      const localClassesRaw = localStorage.getItem('khmer_teacher_classes');
+      const deletedSet = getDeletedClassIds();
+      let localParsed: ClassInfo[] = [];
+      if (localClassesRaw) {
+        try {
+          const parsed = JSON.parse(localClassesRaw);
+          if (Array.isArray(parsed)) {
+            localParsed = parsed.filter((c: any) => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id)));
           }
-        }
-        keysToRemove.forEach(k => localStorage.removeItem(k));
-      } catch {}
+        } catch {}
+      }
+      const sortedLocal = sortClasses(localParsed);
+      localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedLocal));
+      setClasses(sortedLocal);
+      setActiveClassId(curr => {
+        if (curr && sortedLocal.some(c => c.id === curr)) return curr;
+        const lastActive = localStorage.getItem('khmer_teacher_active_class_id');
+        if (lastActive && sortedLocal.some(c => c.id === lastActive)) return lastActive;
+        return sortedLocal[0]?.id || '';
+      });
+      setLoadingCloudData(false);
       return;
     }
 
@@ -806,20 +1062,45 @@ export default function App() {
         console.warn("Notice: Cloud teacher profile sync deferred while offline:", err);
       });
 
+      // Restore per-account snapshot & migrate legacy Firestore data if available
+      restoreAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+      migrateLegacyTeacherDataIfNeeded(teacher.id, teacher.username, teacher.email).then((legacyRes) => {
+        if (legacyRes.migratedClasses.length > 0 && !isRestoringBackupRef.current) {
+          const deletedSet = getDeletedClassIds(teacher.id);
+          setClasses(prev => {
+            const mergedMap = new Map<string, ClassInfo>();
+            prev.filter(c => !isDemoClassObject(c) && !deletedSet.has(c.id)).forEach(c => mergedMap.set(c.id, c));
+            legacyRes.migratedClasses.filter(c => !isDemoClassObject(c) && !deletedSet.has(c.id)).forEach(c => {
+              if (!mergedMap.has(c.id)) {
+                mergedMap.set(c.id, c);
+              }
+            });
+            const mergedList = sortClasses(Array.from(mergedMap.values()));
+            localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(mergedList));
+            localStorage.setItem('khmer_teacher_classes', JSON.stringify(mergedList));
+            return mergedList;
+          });
+        }
+      }).catch(() => {});
+
       // 2. Real-time Classes List sync across devices
       const classesCollRef = collection(db, 'teachers', teacher.id, 'classes');
       unsubClasses = safeOnSnapshot(classesCollRef, (classesSnap: any) => {
-        if (!classesSnap) return;
+        if (!classesSnap || isRestoringBackupRef.current) return;
 
         let fetchedClasses: ClassInfo[] = [];
         const seenIds = new Set<string>();
+        const deletedSet = getDeletedClassIds(teacher.id);
 
         classesSnap.forEach((docSnap: any) => {
           const clsData = docSnap.data();
           if (!clsData) return;
-          const id = clsData.id || docSnap.id;
+          const id = String(clsData.id || docSnap.id);
 
-          if (clsData.isDeleted === true) {
+          if (clsData.isDeleted === true || deletedSet.has(id) || isDemoClassObject({ ...clsData, id })) {
+            markClassAsDeleted(id, teacher.id);
+            deletedSet.add(id);
+            safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', id)).catch(() => {});
             return;
           }
 
@@ -830,13 +1111,47 @@ export default function App() {
                 id: id,
                 name: String(clsData.name).trim(),
                 order: typeof clsData.order === 'number' ? clsData.order : 999,
-                isPinned: !!clsData.isPinned
+                isPinned: clsData.isPinned !== false
               });
             }
           }
         });
 
-        // Do not force any default classes for logged-in accounts. Keep them completely clean and matching their database state.
+        // Read strictly from this teacher's local cache (never from global guest key)
+        const savedLocalRaw = localStorage.getItem(`khmer_teacher_classes_${teacher.id}`) 
+          || (teacher.username ? localStorage.getItem(`khmer_teacher_classes_${teacher.username}`) : null);
+        let localClassesList: ClassInfo[] = [];
+        if (savedLocalRaw) {
+          try {
+            const parsedArr = JSON.parse(savedLocalRaw);
+            if (Array.isArray(parsedArr)) {
+              localClassesList = parsedArr.filter((c: any) => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id)));
+            }
+          } catch {}
+        }
+
+        // Merge any valid teacher-local classes into fetchedClasses if not deleted
+        if (fetchedClasses.length === 0) {
+          fetchedClasses = localClassesList.filter(c => !deletedSet.has(c.id) && !isDemoClassObject(c));
+        } else {
+          for (const localCls of localClassesList) {
+            if (localCls && localCls.id && !deletedSet.has(localCls.id) && !isDemoClassObject(localCls) && !fetchedClasses.some(fc => fc.id === localCls.id)) {
+              fetchedClasses.push(localCls);
+            }
+          }
+        }
+
+        // Sync valid classes to Firestore
+        for (const cls of fetchedClasses) {
+          if (!deletedSet.has(cls.id) && !isDemoClassObject(cls)) {
+            safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', cls.id), {
+              id: cls.id,
+              name: cls.name,
+              order: cls.order ?? 0,
+              isPinned: cls.isPinned !== false
+            }, { merge: true }).catch(() => {});
+          }
+        }
 
         const sortedCloudClasses = sortClasses(fetchedClasses);
         setClasses(prev => {
@@ -847,22 +1162,18 @@ export default function App() {
         });
 
         localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(sortedCloudClasses));
+        localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedCloudClasses));
+        saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
 
         if (sortedCloudClasses.length > 0) {
           setActiveClassId(curr => {
             if (curr && sortedCloudClasses.some(c => c.id === curr)) return curr;
-            const lastActiveId = localStorage.getItem(`khmer_teacher_active_class_id_${teacher.id}`) || sortedCloudClasses[0].id;
+            const lastActiveId = localStorage.getItem(`khmer_teacher_active_class_id_${teacher.id}`) || localStorage.getItem('khmer_teacher_active_class_id') || sortedCloudClasses[0].id;
             const exists = sortedCloudClasses.some(c => c.id === lastActiveId);
             return exists && lastActiveId ? lastActiveId : sortedCloudClasses[0].id;
           });
         } else {
           setActiveClassId('');
-          setStudents([]);
-          setCards([]);
-          setSubjects([]);
-          setChapters([]);
-          setPickedIds([]);
-          setManualCalledIds([]);
         }
         setLoadingCloudData(false);
       }, (err: any) => {
@@ -870,8 +1181,9 @@ export default function App() {
         const localClassesStr = localStorage.getItem(`khmer_teacher_classes_${teacher.id}`);
         if (localClassesStr) {
           try {
+            const deletedSet = getDeletedClassIds(teacher.id);
             const parsedLocals = (JSON.parse(localClassesStr) as ClassInfo[])
-              .filter(c => c && c.name && String(c.name).trim() !== '');
+              .filter(c => c && c.name && String(c.name).trim() !== '' && !isDemoClassObject(c) && !deletedSet.has(c.id));
             setClasses(sortClasses(parsedLocals));
           } catch {}
         }
@@ -891,7 +1203,8 @@ export default function App() {
 
   // Load students, cards, and picked status when activeClassId shifts
   useEffect(() => {
-    if (!activeClassId) return;
+    if (!activeClassId || isRestoringBackupRef.current) return;
+    if (getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) return;
     
     if (teacher) {
       localStorage.setItem(`khmer_teacher_active_class_id_${teacher.id}`, activeClassId);
@@ -925,14 +1238,37 @@ export default function App() {
         const rmId = localRoomId || loadedChaps[0]?.rooms[0]?.id || null;
         setActiveRoomId(rmId);
 
-        // Without a teacher account, do not load or show demo quiz questions
-        setCards([]);
-        try {
-          localStorage.removeItem(`quiz_cards_class_${activeClassId}`);
-        } catch {}
+        let loadedCards: QuizCard[] = [];
+        if (localCardsStr) {
+          try {
+            const parsed = JSON.parse(localCardsStr);
+            if (Array.isArray(parsed)) loadedCards = parsed;
+          } catch {}
+        }
+        if (loadedCards.length === 0 && rmId) {
+          for (const ch of loadedChaps) {
+            const rm = ch.rooms?.find((r: any) => r.id === rmId);
+            if (rm && Array.isArray(rm.cards) && rm.cards.length > 0) {
+              loadedCards = rm.cards;
+              break;
+            }
+          }
+        }
+        setCards(loadedCards);
 
         if (localStudentsStr) {
-          try { setStudents(JSON.parse(localStudentsStr)); } catch {}
+          try { 
+            const parsed = JSON.parse(localStudentsStr);
+            if (Array.isArray(parsed)) {
+              setStudents(parsed.filter((s: any) => s && !isDemoStudentObject(s)));
+            } else {
+              setStudents([]);
+            }
+          } catch {
+            setStudents([]);
+          }
+        } else {
+          setStudents([]);
         }
         if (localPickedStr) {
           try { setPickedIds(JSON.parse(localPickedStr)); } catch {}
@@ -944,6 +1280,9 @@ export default function App() {
 
     const loadClassDetails = async () => {
       try {
+        if (isRestoringBackupRef.current || getDeletedClassIds(teacher.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) {
+          return;
+        }
         setLoadingCloudData(true);
         
         // 1. Fetch class doc
@@ -957,11 +1296,14 @@ export default function App() {
 
         if (classSnap.exists()) {
           const classData = classSnap.data();
+          if (classData.isDeleted === true || getDeletedClassIds(teacher.id).has(activeClassId)) {
+            setLoadingCloudData(false);
+            return;
+          }
           if (classData.subjects && classData.subjects.length > 0) {
             loadedSubjects = classData.subjects;
             loadedActiveSubjectId = classData.activeSubjectId || (loadedSubjects[0]?.id || null);
           } else {
-            // First migrate chapters/rooms/legacy content
             let tempChapters: QuizChapter[] = [];
             if (classData.chapters && classData.chapters.length > 0) {
               tempChapters = classData.chapters;
@@ -994,7 +1336,6 @@ export default function App() {
             loadedSubjects = migration.subjects;
             loadedActiveSubjectId = migration.activeSubjectId;
             
-            // Sync the migrated subjects back to cloud!
             await safeSetDoc(classDocRef, {
               subjects: loadedSubjects,
               activeSubjectId: loadedActiveSubjectId
@@ -1002,14 +1343,12 @@ export default function App() {
           }
           loadedActiveRoomId = classData.activeRoomId || null;
         } else {
-          // Empty or new class in cloud – check if this activeClassId is actually a valid non-deleted class in state
           const isClassInList = classes.some(c => c.id === activeClassId);
-          if (!isClassInList) {
+          if (!isClassInList || getDeletedClassIds(teacher.id).has(activeClassId)) {
             setLoadingCloudData(false);
             return;
           }
 
-          // Check local storage fallback first to prevent overwriting local guest data
           const localSubjectsStr = localStorage.getItem(`subjects_class_${activeClassId}`);
           if (localSubjectsStr) {
             try {
@@ -1044,7 +1383,6 @@ export default function App() {
         const activeSub = loadedSubjects.find(s => s.id === loadedActiveSubjectId) || loadedSubjects[0];
         loadedChapters = activeSub?.chapters || [];
 
-        // Determine active roomId
         let activeRoom: QuizRoom | undefined;
         for (const ch of loadedChapters) {
           activeRoom = ch.rooms.find(r => r.id === loadedActiveRoomId);
@@ -1060,7 +1398,6 @@ export default function App() {
         setChapters(loadedChapters);
         setActiveRoomId(loadedActiveRoomId);
 
-        // Resolve cards with class-specific local cache protection:
         let resolvedCards: QuizCard[] = activeRoom?.cards || [];
         if ((!resolvedCards || resolvedCards.length === 0) && classSnap.exists()) {
           const classData = classSnap.data();
@@ -1078,7 +1415,6 @@ export default function App() {
               if (activeRoom) {
                 activeRoom.cards = resolvedCards;
               }
-              // Removed redundant safeSetDoc here to avoid write spam during loading.
             }
           } catch {}
         }
@@ -1087,7 +1423,6 @@ export default function App() {
         setPickedIds(activeRoom?.pickedIds || []);
         lastLoadedClassId.current = activeClassId;
 
-        // Immediately cache to localStorage so refresh and tab switches retain the exact cloud data
         localStorage.setItem(`subjects_class_${activeClassId}`, JSON.stringify(loadedSubjects));
         localStorage.setItem(`chapters_class_${activeClassId}`, JSON.stringify(loadedChapters));
         if (loadedActiveSubjectId) {
@@ -1112,34 +1447,42 @@ export default function App() {
         
         const activeCls = classes.find(c => c.id === activeClassId);
         const activeClassName = activeCls?.name;
+        const deletedStudentsSet = getDeletedStudentIds();
 
         let loadedStudents: Student[] = [];
-        const foreignStudentsToDelete: string[] = [];
 
         studentsSnap.forEach(docSnap => {
           const data = docSnap.data() as Student;
-          if (data && data.id && !data.id.startsWith('sim-')) {
-            if (isStudentInClass(data, activeClassId, activeClassName)) {
-              loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
-            } else {
-              // Only delete if we are CERTAIN it belongs elsewhere, but let's avoid auto-delete during load too for now
-              // safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'students', data.id)).catch(() => {});
-            }
+          if (!data || !data.id) return;
+          if (isDemoStudentObject(data) || deletedStudentsSet.has(data.id)) {
+            safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'students', data.id)).catch(() => {});
+            return;
+          }
+          if (isStudentInClass(data, activeClassId, activeClassName)) {
+            loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
           }
         });
 
-        // Merge locally saved students in case any were added before sync or offline
-        // WE ONLY READ from local storage here to populate UI. 
-        // WE DO NOT auto-write missing students back to cloud here to avoid write spam.
         const localStudentsStr = localStorage.getItem(`students_class_${activeClassId}`);
         if (localStudentsStr) {
           try {
             const parsedLocals = JSON.parse(localStudentsStr) as Student[];
             if (Array.isArray(parsedLocals)) {
               for (const std of parsedLocals) {
-                if (std && std.id && !std.id.startsWith('sim-')) {
+                if (std && std.id && !isDemoStudentObject(std) && !deletedStudentsSet.has(std.id)) {
                   if (isStudentInClass(std, activeClassId, activeClassName)) {
-                    if (!loadedStudents.some(s => s.id === std.id)) {
+                    const match = loadedStudents.find(s => s.id === std.id || (s.name && s.name.trim() === std.name.trim()));
+                    if (match) {
+                      if (!match.avatarUrl && std.avatarUrl) {
+                        match.avatarUrl = std.avatarUrl;
+                      }
+                      if ((!match.monthlyScores || Object.keys(match.monthlyScores).length === 0) && std.monthlyScores) {
+                        match.monthlyScores = std.monthlyScores;
+                      }
+                      if ((!match.score || match.score === 0) && std.score) {
+                        match.score = std.score;
+                      }
+                    } else {
                       loadedStudents.push(std.classId ? std : { ...std, classId: activeClassId });
                     }
                   }
@@ -1147,33 +1490,6 @@ export default function App() {
               }
             }
           } catch (e) {}
-        }
-
-        // Special Grade 8k1 complete data assurance
-        if (activeClassId === GRADE_8K1_CLASS_ID || activeClassName?.includes('៨ក១') || activeClassName?.includes('8ក១') || activeClassName?.includes('8K1')) {
-          if (loadedStudents.length === 0) {
-            loadedStudents = GRADE_8K1_STUDENTS;
-            if (teacher?.id) {
-              for (const s of GRADE_8K1_STUDENTS) {
-                safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'students', s.id), s, { merge: true }).catch(() => {});
-              }
-            }
-          }
-          if (loadedSubjects.length === 0 || (loadedSubjects.length === 1 && loadedSubjects[0].chapters[0]?.rooms[0]?.cards?.length === 0)) {
-            loadedSubjects = GRADE_8K1_SUBJECTS;
-            loadedActiveSubjectId = loadedSubjects[0]?.id || null;
-            loadedChapters = loadedSubjects[0]?.chapters || [];
-            loadedActiveRoomId = loadedChapters[0]?.rooms[0]?.id || null;
-            resolvedCards = loadedChapters[0]?.rooms[0]?.cards || [];
-            setCards(resolvedCards);
-            if (teacher?.id) {
-              safeSetDoc(classDocRef, {
-                subjects: loadedSubjects,
-                activeSubjectId: loadedActiveSubjectId,
-                activeRoomId: loadedActiveRoomId
-              }, { merge: true }).catch(() => {});
-            }
-          }
         }
         
         setStudents(loadedStudents);
@@ -1202,28 +1518,46 @@ export default function App() {
   // Real-time Student Synchronization across all devices (PC, Mac, iPhone, Android, iPad)
   useEffect(() => {
     const effectiveTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
-    if (!activeClassId || !effectiveTeacherId) return;
+    if (!activeClassId || !effectiveTeacherId || isRestoringBackupRef.current) return;
+    if (getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) return;
 
     const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
     const unsubscribe = safeOnSnapshot(studentsCollRef, (snapshot: any) => {
-      const activeCls = classes.find(c => c.id === activeClassId);
-      const activeClassName = activeCls?.name;
+      if (isRestoringBackupRef.current || getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) {
+        return;
+      }
+      const deletedStudentsSet = getDeletedStudentIds();
 
       if (snapshot.empty) {
-        // If empty in cloud, preserve existing state if it's Grade 8 to prevent flickering
-        if (activeClassId === GRADE_8K1_CLASS_ID || activeClassName?.includes('៨ក១') || activeClassName?.includes('8ក១')) {
-          return;
+        const localRaw = localStorage.getItem(`students_class_${activeClassId}`);
+        if (localRaw) {
+          try {
+            const parsed = JSON.parse(localRaw);
+            if (Array.isArray(parsed)) {
+              const filtered = parsed.filter((s: any) => s && s.id && !isDemoStudentObject(s) && !deletedStudentsSet.has(s.id));
+              if (filtered.length > 0) {
+                setStudents(filtered);
+                for (const s of filtered) {
+                  safeSetDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', s.id), s, { merge: true }).catch(() => {});
+                }
+                return;
+              }
+            }
+          } catch {}
         }
         setStudents([]);
         return;
       }
 
       let loadedStudents: Student[] = [];
-      snapshot.forEach(docSnap => {
+      snapshot.forEach((docSnap: any) => {
         const data = docSnap.data() as Student;
-        if (data && data.id && !data.id.startsWith('sim-')) {
-          loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
+        if (!data || !data.id) return;
+        if (isDemoStudentObject(data) || deletedStudentsSet.has(data.id)) {
+          safeDeleteDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', data.id)).catch(() => {});
+          return;
         }
+        loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
       });
       setStudents(loadedStudents);
       localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(loadedStudents));
@@ -1565,6 +1899,8 @@ export default function App() {
     if (currentRoomId !== activeRoomId) setActiveRoomId(currentRoomId);
 
     lastSubjectsStrRef.current = JSON.stringify(updatedSubjects);
+    lastChaptersStrRef.current = JSON.stringify(updatedChapters);
+    lastCardsStrRef.current = JSON.stringify(updatedCards);
     lastPickedStrRef.current = JSON.stringify(updatedPickedIds);
     activeRoomIdRef.current = currentRoomId;
     activeSubjectIdRef.current = currentSubId;
@@ -1600,68 +1936,61 @@ export default function App() {
     }
   }, [teacher, activeClassId]);
 
-  // Helper to save pickedIds updates to Firestore immediately when wheel or panel changes it
+  // Helper to save pickedIds updates cleanly without nested setState side effects
   const handleSetPickedIds = useCallback((updater: string[] | ((prev: string[]) => string[])) => {
-    setPickedIds(prev => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      
-      // Dirty check to avoid redundant Firestore writes
-      if (JSON.stringify(next) === JSON.stringify(prev)) return prev;
-      
-      const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
-      if (activeClassId && activeRoomId && activeSubjectId) {
-        const updatedChapters = chapters.map(ch => {
-          const updatedRooms = ch.rooms.map(r => {
-            if (r.id === activeRoomId) {
-              return {
-                ...r,
-                pickedIds: next
-              };
-            }
-            return r;
-          });
-          return { ...ch, rooms: updatedRooms };
-        });
+    const currentPicked = pickedIdsRef.current;
+    const next = typeof updater === 'function' ? updater(currentPicked) : updater;
 
-        const updatedSubjects = subjects.map(sub => {
-          if (sub.id === activeSubjectId) {
-            return {
-              ...sub,
-              chapters: updatedChapters
-            };
-          }
-          return sub;
-        });
+    if (JSON.stringify(next) === JSON.stringify(currentPicked)) return;
 
-        setSubjects(updatedSubjects);
-      }
-      return next;
-    });
-  }, [teacher, activeClassId, activeRoomId, activeSubjectId, chapters, subjects]);
+    pickedIdsRef.current = next;
+    setPickedIds(next);
+
+    if (activeClassId) {
+      try {
+        localStorage.setItem(`picked_students_class_${activeClassId}`, JSON.stringify(next));
+      } catch {}
+    }
+
+    if (activeClassId && activeRoomId && activeSubjectId) {
+      const updatedChapters = chaptersRef.current.map(ch => ({
+        ...ch,
+        rooms: ch.rooms.map(r => (r.id === activeRoomId ? { ...r, pickedIds: next } : r))
+      }));
+      chaptersRef.current = updatedChapters;
+      setChapters(updatedChapters);
+
+      const updatedSubjects = subjectsRef.current.map(sub =>
+        sub.id === activeSubjectId ? { ...sub, chapters: updatedChapters } : sub
+      );
+      subjectsRef.current = updatedSubjects;
+      setSubjects(updatedSubjects);
+
+      try {
+        localStorage.setItem(`subjects_class_${activeClassId}`, JSON.stringify(updatedSubjects));
+      } catch {}
+    }
+  }, [activeClassId, activeRoomId, activeSubjectId]);
 
   // Helper to award date-based activity points (5 points) into monthlyScores and total score
   const awardStudentActivityPoints = useCallback((studentId: string, points: number = 5) => {
-    let targetStudent: Student | null = null;
     const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentStudents = studentsRef.current;
+    const student = currentStudents.find(s => s.id === studentId);
+    if (!student) return;
 
-    setStudents(prev => {
-      const student = prev.find(s => s.id === studentId);
-      if (!student) return prev;
+    const { updatedStudent } = addActivityPointsToStudent(student, points);
+    const updatedList = currentStudents.map(s => (s.id === studentId ? updatedStudent : s));
+    studentsRef.current = updatedList;
+    setStudents(updatedList);
 
-      const { updatedStudent } = addActivityPointsToStudent(student, points);
-      targetStudent = updatedStudent;
-
-      const updatedList = prev.map(s => s.id === studentId ? updatedStudent : s);
-      if (activeClassId) {
+    if (activeClassId) {
+      try {
         localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
-      }
-      return updatedList;
-    });
-
-    if (targetStudent && activeClassId) {
+      } catch {}
       safeSetDoc(
         doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
-        targetStudent,
+        updatedStudent,
         { merge: true }
       ).catch(err => console.error("Cloud score sync error:", err));
     }
@@ -1669,27 +1998,23 @@ export default function App() {
 
   // Helper to set exact activity score directly for a student
   const handleSetExactActivityScore = useCallback((studentId: string, exactScore: number) => {
-    let targetStudent: Student | null = null;
     const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentStudents = studentsRef.current;
+    const student = currentStudents.find(s => s.id === studentId);
+    if (!student) return;
 
-    setStudents(prev => {
-      const student = prev.find(s => s.id === studentId);
-      if (!student) return prev;
+    const { updatedStudent } = setActivityScoreForStudent(student, exactScore);
+    const updatedList = currentStudents.map(s => (s.id === studentId ? updatedStudent : s));
+    studentsRef.current = updatedList;
+    setStudents(updatedList);
 
-      const { updatedStudent } = setActivityScoreForStudent(student, exactScore);
-      targetStudent = updatedStudent;
-
-      const updatedList = prev.map(s => s.id === studentId ? updatedStudent : s);
-      if (activeClassId) {
+    if (activeClassId) {
+      try {
         localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
-      }
-      return updatedList;
-    });
-
-    if (targetStudent && activeClassId) {
+      } catch {}
       safeSetDoc(
         doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
-        targetStudent,
+        updatedStudent,
         { merge: true }
       ).catch(err => console.error("Cloud score sync error:", err));
     }
@@ -1698,26 +2023,27 @@ export default function App() {
   // Helper to award group work points directly to students (adds to monthlyScores.groupWork)
   const awardStudentGroupWorkPoints = useCallback((studentIds: string[], points: number) => {
     const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
-    const updatedStudentsList: Student[] = [];
+    const currentStudents = studentsRef.current;
+    const changedStudents: Student[] = [];
 
-    setStudents(prev => {
-      const updatedList = prev.map(s => {
-        if (studentIds.includes(s.id)) {
-          const { updatedStudent } = addGroupWorkPointsToStudent(s, points);
-          updatedStudentsList.push(updatedStudent);
-          return updatedStudent;
-        }
-        return s;
-      });
-
-      if (activeClassId) {
-        localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
+    const updatedList = currentStudents.map(s => {
+      if (studentIds.includes(s.id)) {
+        const { updatedStudent } = addGroupWorkPointsToStudent(s, points);
+        changedStudents.push(updatedStudent);
+        return updatedStudent;
       }
-      return updatedList;
+      return s;
     });
 
-    if (activeClassId && updatedStudentsList.length > 0) {
-      updatedStudentsList.forEach(st => {
+    if (changedStudents.length === 0) return;
+    studentsRef.current = updatedList;
+    setStudents(updatedList);
+
+    if (activeClassId) {
+      try {
+        localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
+      } catch {}
+      changedStudents.forEach(st => {
         safeSetDoc(
           doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', st.id),
           st,
@@ -1833,84 +2159,356 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeTab, toggleFullscreen, toggleSound, showToast, activeClassId, handleSetPickedIds]);
 
-  // Full 100% Comprehensive Data Restore handler
+  // Full 100% Data Replacement Restore handler: Backup file completely replaces all old data
   const handleRestoreFullData = useCallback(async (backup: any) => {
     if (!backup || typeof backup !== 'object') return;
-    
-    // 1. Restore storageDump into localStorage first if present
-    if (backup.storageDump && typeof backup.storageDump === 'object') {
-      try {
-        for (const [k, v] of Object.entries(backup.storageDump)) {
-          if (typeof v === 'string') {
+
+    isRestoringBackupRef.current = true;
+    try {
+      const currentTeacherId = teacher?.id || backup.teacher?.id || '';
+
+      // 1. Collect all old class IDs currently in state or localStorage so we can purge them from local & cloud
+      const oldClassIds = new Set<string>();
+      classes.forEach(c => { if (c?.id) oldClassIds.add(c.id); });
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k === 'khmer_teacher_classes' || k.startsWith('khmer_teacher_classes_')) {
+          try {
+            const arr = JSON.parse(localStorage.getItem(k) || '[]');
+            if (Array.isArray(arr)) {
+              arr.forEach((c: any) => { if (c?.id) oldClassIds.add(String(c.id)); });
+            }
+          } catch {}
+        } else if (k.startsWith('students_class_')) {
+          oldClassIds.add(k.replace('students_class_', ''));
+        } else if (k.startsWith('subjects_class_')) {
+          oldClassIds.add(k.replace('subjects_class_', ''));
+        }
+      }
+
+      // 2. Determine incoming classes from backup
+      let rawIncomingClasses: any[] = [];
+      if (Array.isArray(backup.classes) && backup.classes.length > 0) {
+        rawIncomingClasses = backup.classes;
+      } else if (backup.storageDump && typeof backup.storageDump === 'object') {
+        const dumpClasses = (currentTeacherId && backup.storageDump[`khmer_teacher_classes_${currentTeacherId}`])
+          || backup.storageDump['khmer_teacher_classes'];
+        if (typeof dumpClasses === 'string') {
+          try { rawIncomingClasses = JSON.parse(dumpClasses); } catch {}
+        } else if (Array.isArray(dumpClasses)) {
+          rawIncomingClasses = dumpClasses;
+        }
+      }
+
+      const classIdRemap = new Map<string, string>();
+      const cleanedIncoming: ClassInfo[] = [];
+      for (let idx = 0; idx < rawIncomingClasses.length; idx++) {
+        const c = rawIncomingClasses[idx];
+        if (!c || !c.id || !c.name || String(c.name).trim() === '') continue;
+        const origId = String(c.id);
+        // Filter out demo classes unless it's the only class in the user's backup
+        if (isDemoClassObject(c) && rawIncomingClasses.length > 1) {
+          continue;
+        }
+        let targetId = origId;
+        if (origId === GRADE_8K1_CLASS_ID) {
+          targetId = `class-restored-${Date.now()}-${idx}`;
+          classIdRemap.set(origId, targetId);
+        }
+        cleanedIncoming.push({
+          id: targetId,
+          name: String(c.name).trim(),
+          order: typeof c.order === 'number' ? c.order : idx,
+          isPinned: c.isPinned !== undefined ? Boolean(c.isPinned) : true
+        });
+      }
+
+      const restoredClasses = sortClasses(cleanedIncoming);
+      const restoredClassIdSet = new Set(restoredClasses.map(c => c.id));
+
+      // 3. Clear ALL existing app data keys in localStorage so old data is 100% replaced
+      const keysToClear: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (
+          k.startsWith('students_class_') ||
+          k.startsWith('quiz_cards_class_') ||
+          k.startsWith('subjects_class_') ||
+          k.startsWith('chapters_class_') ||
+          k.startsWith('picked_students_class_') ||
+          k.startsWith('manual_called_students_class_') ||
+          k.startsWith('active_subject_id_') ||
+          k.startsWith('active_room_id_') ||
+          k === 'khmer_teacher_classes' ||
+          k.startsWith('khmer_teacher_classes_') ||
+          k.startsWith('khmer_teacher_account_snapshot_') ||
+          k.startsWith('smart_notes_') ||
+          k.startsWith('groupsData_') ||
+          k.startsWith('edu_spin_attendance_') ||
+          k.startsWith('khmer_exams_') ||
+          k === 'khmer_teacher_exams' ||
+          k.startsWith('edu_spin_') ||
+          k.startsWith('khmer_deleted_students') ||
+          k.startsWith('khmer_deleted_subjects') ||
+          k.startsWith('khmer_deleted_chapters') ||
+          k.startsWith('khmer_deleted_rooms') ||
+          k.startsWith('khmer_deleted_exams')
+        ) {
+          keysToClear.push(k);
+        }
+      }
+      keysToClear.forEach(k => localStorage.removeItem(k));
+
+      // Mark any old classes not in the backup as deleted, and unmark restored classes
+      oldClassIds.forEach(oldId => {
+        if (!restoredClassIdSet.has(oldId)) {
+          markClassAsDeleted(oldId, currentTeacherId);
+        }
+      });
+      restoredClasses.forEach(cls => {
+        unmarkClassAsDeleted(cls.id, currentTeacherId);
+      });
+
+      // 4. Write backup.storageDump directly (NO merging with old data!)
+      if (backup.storageDump && typeof backup.storageDump === 'object') {
+        for (const [rawKey, v] of Object.entries(backup.storageDump)) {
+          let k = rawKey;
+          for (const [oldId, newId] of classIdRemap.entries()) {
+            if (k.endsWith(`_${oldId}`)) {
+              k = k.slice(0, k.length - oldId.length) + newId;
+            }
+          }
+
+          if (k === 'khmer_teacher_classes' || k.startsWith('khmer_teacher_classes_')) {
+            continue; // Will write clean restoredClasses below
+          }
+
+          if (k.startsWith('students_class_')) {
+            const clsId = k.replace('students_class_', '');
+            if (restoredClasses.length > 0 && !restoredClassIdSet.has(clsId)) {
+              continue; // Skip students belonging to classes not in the backup
+            }
+            let incomingStudents: Student[] = [];
+            if (typeof v === 'string') {
+              try { incomingStudents = JSON.parse(v); } catch {}
+            } else if (Array.isArray(v)) {
+              incomingStudents = v as Student[];
+            }
+            const cleanStudents = (incomingStudents || [])
+              .filter((s: any) => s && s.id && !isDemoStudentObject(s))
+              .map((s: any) => ({
+                ...s,
+                classId: classIdRemap.get(s.classId) || clsId
+              }));
+            localStorage.setItem(k, JSON.stringify(cleanStudents));
+          } else if (typeof v === 'string') {
             localStorage.setItem(k, v);
-          } else {
+          } else if (v !== undefined && v !== null) {
             localStorage.setItem(k, JSON.stringify(v));
           }
         }
-      } catch (e) {
-        console.error('Storage dump restore error:', e);
       }
-    }
 
-    const currentTeacherId = teacher?.id || backup.teacher?.id;
+      // 5. Ensure per-class storage keys are populated from top-level backup arrays if not in storageDump
+      const rawTargetActiveId = backup.activeClassId || restoredClasses[0]?.id || '';
+      const targetClassId = classIdRemap.get(rawTargetActiveId)
+        || (restoredClassIdSet.has(rawTargetActiveId) ? rawTargetActiveId : (restoredClasses[0]?.id || ''));
 
-    // 2. Restore Classes
-    if (Array.isArray(backup.classes) && backup.classes.length > 0) {
-      const restoredClasses = sortClasses(backup.classes);
-      setClasses(restoredClasses);
+      const topLevelAllStudents: Student[] = Array.isArray(backup.allStudents)
+        ? backup.allStudents
+        : (Array.isArray(backup.students) ? backup.students : []);
+
+      for (const cls of restoredClasses) {
+        const studentKey = `students_class_${cls.id}`;
+        if (!localStorage.getItem(studentKey)) {
+          const classStudents = topLevelAllStudents
+            .filter((s: any) => s && s.id && !isDemoStudentObject(s) && (
+              (classIdRemap.get(s.classId) || s.classId) === cls.id ||
+              isStudentInClass(s, cls.id, cls.name) ||
+              (restoredClasses.length === 1 && cls.id === targetClassId)
+            ))
+            .map((s: any) => ({ ...s, classId: cls.id }));
+          localStorage.setItem(studentKey, JSON.stringify(classStudents));
+        }
+
+        const subjKey = `subjects_class_${cls.id}`;
+        if (!localStorage.getItem(subjKey) && cls.id === targetClassId && Array.isArray(backup.subjects) && backup.subjects.length > 0) {
+          localStorage.setItem(subjKey, JSON.stringify(backup.subjects));
+        }
+        const chapKey = `chapters_class_${cls.id}`;
+        if (!localStorage.getItem(chapKey) && cls.id === targetClassId && Array.isArray(backup.chapters) && backup.chapters.length > 0) {
+          localStorage.setItem(chapKey, JSON.stringify(backup.chapters));
+        }
+        const cardsKey = `quiz_cards_class_${cls.id}`;
+        if (!localStorage.getItem(cardsKey) && cls.id === targetClassId && Array.isArray(backup.cards) && backup.cards.length > 0) {
+          localStorage.setItem(cardsKey, JSON.stringify(backup.cards));
+        }
+      }
+
+      // 6. Save restored classes list & active class ID to localStorage
       if (currentTeacherId) {
         localStorage.setItem(`khmer_teacher_classes_${currentTeacherId}`, JSON.stringify(restoredClasses));
+        if (targetClassId) {
+          localStorage.setItem(`khmer_teacher_active_class_id_${currentTeacherId}`, targetClassId);
+        } else {
+          localStorage.removeItem(`khmer_teacher_active_class_id_${currentTeacherId}`);
+        }
+      }
+      if (teacher?.username) {
+        localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(restoredClasses));
       }
       localStorage.setItem('khmer_teacher_classes', JSON.stringify(restoredClasses));
-      
+      if (targetClassId) {
+        localStorage.setItem('khmer_teacher_active_class_id', targetClassId);
+      } else {
+        localStorage.removeItem('khmer_teacher_active_class_id');
+      }
+
+      // 7. Update React state immediately for active class
+      setClasses(restoredClasses);
+      lastLoadedClassId.current = targetClassId;
+      setActiveClassId(targetClassId);
+      setPickedIds([]);
+      setManualCalledIds([]);
+
+      if (targetClassId) {
+        let activeStudents: Student[] = [];
+        try {
+          activeStudents = JSON.parse(localStorage.getItem(`students_class_${targetClassId}`) || '[]');
+        } catch {}
+        setStudents(activeStudents.filter((s: any) => s && !isDemoStudentObject(s)));
+
+        let activeSubjects: QuizSubject[] = [];
+        try {
+          activeSubjects = JSON.parse(localStorage.getItem(`subjects_class_${targetClassId}`) || '[]');
+        } catch {}
+        if (activeSubjects.length === 0 && Array.isArray(backup.subjects) && backup.subjects.length > 0) {
+          activeSubjects = backup.subjects;
+        }
+        if (activeSubjects.length === 0) {
+          activeSubjects = getMigratedSubjects([]).subjects;
+        }
+        setSubjects(activeSubjects);
+
+        const nextSubId = localStorage.getItem(`active_subject_id_${targetClassId}`) || activeSubjects[0]?.id || null;
+        setActiveSubjectId(nextSubId);
+        const currentSub = activeSubjects.find(s => s.id === nextSubId) || activeSubjects[0];
+        const nextChapters = currentSub?.chapters || [];
+        setChapters(nextChapters);
+
+        const nextRoomId = localStorage.getItem(`active_room_id_${targetClassId}`) || nextChapters[0]?.rooms?.[0]?.id || null;
+        setActiveRoomId(nextRoomId);
+
+        let nextCards: QuizCard[] = [];
+        try {
+          nextCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${targetClassId}`) || '[]');
+        } catch {}
+        if (nextCards.length === 0 && nextRoomId) {
+          for (const ch of nextChapters) {
+            const rm = ch.rooms?.find(r => r.id === nextRoomId);
+            if (rm && Array.isArray(rm.cards)) {
+              nextCards = rm.cards;
+              break;
+            }
+          }
+        }
+        setCards(nextCards);
+      } else {
+        setStudents([]);
+        setSubjects([]);
+        setChapters([]);
+        setCards([]);
+        setActiveSubjectId(null);
+        setActiveRoomId(null);
+      }
+
+      if (teacher) {
+        saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+      }
+
+      // 8. Replace cloud Firestore data for logged-in teacher
       if (currentTeacherId) {
-        // Sync to cloud
+        try {
+          const cloudClassesSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes'));
+          cloudClassesSnap.forEach((docSnap: any) => {
+            if (docSnap?.id) oldClassIds.add(docSnap.id);
+          });
+        } catch {}
+
+        // Delete any old class in Firestore that is not in the restored backup
+        for (const oldId of Array.from(oldClassIds)) {
+          if (!restoredClassIdSet.has(oldId)) {
+            try {
+              const oldStudentsSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', oldId, 'students'));
+              for (const sDoc of oldStudentsSnap.docs) {
+                await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId, 'students', sDoc.id)).catch(() => {});
+              }
+            } catch {}
+            await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId)).catch(() => {});
+          }
+        }
+
+        // Write restored classes and replace their students subcollection in Firestore
         for (const cls of restoredClasses) {
-          safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id), {
+          let classStudents: Student[] = [];
+          try {
+            classStudents = JSON.parse(localStorage.getItem(`students_class_${cls.id}`) || '[]');
+          } catch {}
+          let classSubjects: QuizSubject[] = [];
+          try {
+            classSubjects = JSON.parse(localStorage.getItem(`subjects_class_${cls.id}`) || '[]');
+          } catch {}
+          let classChapters: QuizChapter[] = [];
+          try {
+            classChapters = JSON.parse(localStorage.getItem(`chapters_class_${cls.id}`) || '[]');
+          } catch {}
+          let classCards: QuizCard[] = [];
+          try {
+            classCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${cls.id}`) || '[]');
+          } catch {}
+
+          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id), {
             id: cls.id,
             name: cls.name,
             order: cls.order,
-            isPinned: !!cls.isPinned,
+            isPinned: cls.isPinned,
+            isDeleted: false,
+            subjects: classSubjects,
+            chapters: classChapters,
+            cards: classCards,
+            activeSubjectId: localStorage.getItem(`active_subject_id_${cls.id}`) || classSubjects[0]?.id || null,
+            activeRoomId: localStorage.getItem(`active_room_id_${cls.id}`) || classSubjects[0]?.chapters?.[0]?.rooms?.[0]?.id || null,
             updatedAt: Date.now()
-          }, { merge: true }).catch(() => {});
+          }).catch(() => {});
+
+          const incomingStudentIds = new Set(classStudents.map(s => s.id));
+          try {
+            const existingCloudStudents = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students'));
+            for (const sDoc of existingCloudStudents.docs) {
+              if (!incomingStudentIds.has(sDoc.id)) {
+                await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', sDoc.id)).catch(() => {});
+              }
+            }
+          } catch {}
+
+          for (const std of classStudents) {
+            if (std && std.id && !isDemoStudentObject(std)) {
+              await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', std.id), {
+                ...std,
+                classId: cls.id
+              }).catch(() => {});
+            }
+          }
         }
       }
-    }
 
-    // 3. Restore Students
-    if (Array.isArray(backup.students) && backup.students.length > 0) {
-      setStudents(backup.students);
-      if (currentTeacherId) {
-        for (const std of backup.students) {
-          const targetClassId = std.classId || backup.activeClassId || (backup.classes?.[0]?.id) || 'default';
-          safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', targetClassId, 'students', std.id), std, { merge: true }).catch(() => {});
-        }
-      }
+      showToast('🎉 បានជំនួសទិន្នន័យចាស់ទាំងអស់ដោយឯកសារ Backup ថ្មី ១០០% ជោគជ័យ!');
+    } finally {
+      isRestoringBackupRef.current = false;
     }
-
-    // 4. Restore Subjects & Chapters & Cards
-    if (Array.isArray(backup.subjects)) {
-      setSubjects(backup.subjects);
-    }
-    if (Array.isArray(backup.chapters)) {
-      setChapters(backup.chapters);
-    }
-    if (Array.isArray(backup.cards)) {
-      setCards(backup.cards);
-    }
-
-    // 5. Restore Active Class Target
-    const targetClassId = backup.activeClassId || (backup.classes && backup.classes[0]?.id) || activeClassId;
-    if (targetClassId) {
-      setActiveClassId(targetClassId);
-      if (currentTeacherId) {
-        localStorage.setItem(`khmer_teacher_active_class_id_${currentTeacherId}`, targetClassId);
-      }
-      localStorage.setItem('khmer_teacher_active_class_id', targetClassId);
-    }
-
-    showToast('🎉 បានស្ដារទិន្នន័យទាំងអស់ត្រឡប់មកវិញ ១០០%!');
-  }, [teacher, activeClassId, showToast]);
+  }, [teacher, classes, showToast]);
 
   const handleSelectRoom = useCallback((roomId: string) => {
     setActiveRoomId(roomId);
@@ -2523,7 +3121,7 @@ export default function App() {
       try {
         const parsed = JSON.parse(cachedStudentsStr);
         if (Array.isArray(parsed)) {
-          const filtered = parsed.filter((s: any) => s && s.id && !s.id.startsWith('sim-') && isStudentInClass(s, classId, targetCls?.name));
+          const filtered = parsed.filter((s: any) => s && s.id && !isDemoStudentObject(s) && isStudentInClass(s, classId, targetCls?.name));
           setStudents(filtered);
         } else {
           setStudents([]);
@@ -2622,11 +3220,6 @@ export default function App() {
   };
 
   const handleOpenAddClass = () => {
-    if (!teacher) {
-      setAuthModalMode('login');
-      setIsAuthModalOpen(true);
-      return;
-    }
     setClassModalState({
       isOpen: true,
       mode: 'add',
@@ -2723,7 +3316,9 @@ export default function App() {
   };
 
   const handleRemoveClass = async (e: React.MouseEvent, classId: string, className: string) => {
-    e.stopPropagation(); // prevent switching to it
+    if (e && e.stopPropagation) {
+      e.stopPropagation(); // prevent switching to it
+    }
 
     confirmAction({
       title: 'លុបថ្នាក់រៀន',
@@ -2731,33 +3326,31 @@ export default function App() {
       confirmText: 'បាទ/ចាស លុបថ្នាក់',
       variant: 'danger',
       onConfirm: async () => {
-        // 1. Delete ONLY this specific class from Firestore if teacher is logged in
-        if (teacher?.id) {
-          try {
-            await safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', classId));
-          } catch (err) {
-            console.error('Failed to delete class from Firestore:', err);
-          }
-        }
+        const currentTeacherId = teacher?.id || 'local';
 
-        const updatedClasses = classes.filter(c => c.id !== classId);
+        // 1. SYNCHRONOUSLY record in deletion registry & localStorage FIRST so onSnapshot never resurrects the deleted class!
+        markClassAsDeleted(classId, currentTeacherId);
+
+        // 2. SYNCHRONOUSLY remove from React state and ALL localStorage class list keys
+        const updatedClasses = classes.filter(c => c.id !== classId && !isDemoClassObject(c));
         const sortedClasses = sortClasses(updatedClasses);
         setClasses(sortedClasses);
 
-        // 2. Update localStorage strictly for this teacher
-        if (teacher) {
+        if (teacher?.id) {
           localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(sortedClasses));
           if (sortedClasses.length === 0) {
             localStorage.removeItem(`khmer_teacher_active_class_id_${teacher.id}`);
           }
-        } else {
-          localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedClasses));
-          if (sortedClasses.length === 0) {
-            localStorage.removeItem('khmer_teacher_active_class_id');
-          }
+        }
+        if (teacher?.username) {
+          localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(sortedClasses));
+        }
+        localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedClasses));
+        if (sortedClasses.length === 0) {
+          localStorage.removeItem('khmer_teacher_active_class_id');
         }
 
-        // 3. Clear all cached class data for ONLY this deleted class
+        // 3. SYNCHRONOUSLY clear all cached class data for this deleted class
         localStorage.removeItem(`students_class_${classId}`);
         localStorage.removeItem(`quiz_cards_class_${classId}`);
         localStorage.removeItem(`picked_students_class_${classId}`);
@@ -2767,30 +3360,38 @@ export default function App() {
         localStorage.removeItem(`active_subject_id_${classId}`);
         localStorage.removeItem(`active_room_id_${classId}`);
         localStorage.removeItem(`khmer_exams_${classId}`);
-        
-        // 4. Handle active class switch
+        localStorage.removeItem(`groupsData_${classId}`);
+        localStorage.removeItem(`smart_notes_${classId}`);
+
+        // 4. SYNCHRONOUSLY handle active class switch
         if (activeClassId === classId) {
           if (sortedClasses.length > 0) {
             const nextClass = sortedClasses[0];
             lastLoadedClassId.current = nextClass.id;
             setActiveClassId(nextClass.id);
-            if (teacher) {
+            if (teacher?.id) {
               localStorage.setItem(`khmer_teacher_active_class_id_${teacher.id}`, nextClass.id);
             }
             localStorage.setItem('khmer_teacher_active_class_id', nextClass.id);
 
-            // Load next class cached data
             try {
               const cachedStudents = localStorage.getItem(`students_class_${nextClass.id}`);
-              setStudents(cachedStudents ? JSON.parse(cachedStudents) : []);
+              const parsedStudents = cachedStudents ? JSON.parse(cachedStudents) : [];
+              setStudents(Array.isArray(parsedStudents) ? parsedStudents.filter((s: any) => s && !isDemoStudentObject(s)) : []);
               const cachedCards = localStorage.getItem(`quiz_cards_class_${nextClass.id}`);
               setCards(cachedCards ? JSON.parse(cachedCards) : []);
               const cachedPicked = localStorage.getItem(`picked_students_class_${nextClass.id}`);
               setPickedIds(cachedPicked ? JSON.parse(cachedPicked) : []);
               const cachedManual = localStorage.getItem(`manual_called_students_class_${nextClass.id}`);
               setManualCalledIds(cachedManual ? JSON.parse(cachedManual) : []);
+              const cachedSubjects = localStorage.getItem(`subjects_class_${nextClass.id}`);
+              if (cachedSubjects) {
+                const parsedSub = JSON.parse(cachedSubjects);
+                setSubjects(Array.isArray(parsedSub) ? parsedSub : []);
+              }
             } catch {}
           } else {
+            lastLoadedClassId.current = '';
             setActiveClassId('');
             setStudents([]);
             setCards([]);
@@ -2800,7 +3401,29 @@ export default function App() {
             setManualCalledIds([]);
           }
         }
+
+        if (teacher) {
+          saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+        }
+
         showToast(`បានលុបថ្នាក់ «${className}» ដោយជោគជ័យ`);
+
+        // 5. Now delete from Firestore in background
+        if (teacher?.id) {
+          try {
+            await safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', classId), {
+              id: classId,
+              isDeleted: true
+            }, { merge: true });
+            const stdSnap = await safeGetDocs(collection(db, 'teachers', teacher.id, 'classes', classId, 'students'));
+            for (const sDoc of stdSnap.docs) {
+              await safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', classId, 'students', sDoc.id)).catch(() => {});
+            }
+            await safeDeleteDoc(doc(db, 'teachers', teacher.id, 'classes', classId));
+          } catch (err) {
+            console.error('Failed to delete class from Firestore:', err);
+          }
+        }
       }
     });
   };
@@ -2843,7 +3466,7 @@ export default function App() {
       classId: fields.classId
     };
     
-    const currentTeacherId = teacher?.id || 'local';
+    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
     if (fields.classId === activeClassId) {
       try {
         await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', newStudent.id), newStudent);
@@ -2865,9 +3488,9 @@ export default function App() {
       const savedList = savedRaw ? JSON.parse(savedRaw) : [];
       savedList.push(newStudent);
       localStorage.setItem(savedKey, JSON.stringify(savedList));
-      alert(`បានរក្សាទុកសិស្ស «${fields.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
+      showToast(`បានរក្សាទុកសិស្ស «${fields.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
     }
-  }, [activeClassId, teacher]);
+  }, [activeClassId, teacher, showToast]);
 
   const handleBulkAddStudents = useCallback(async (
     list: { name: string; gender: 'ប្រុស' | 'ស្រី'; status: 'ឆ្នើម' | 'សកម្ម' | 'កំពុងរីកចម្រើន' | 'គួរឲ្យបារម្ភ' }[],
@@ -3006,57 +3629,58 @@ export default function App() {
   }, [activeClassId, teacher, classes, students, selectedStudentId]);
 
   const updateStudentDetail = useCallback(async (id: string, fields: Partial<Student>) => {
-    let updatedStudent: Student | null = null;
     const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
-    
-    setStudents(prev => {
-      const studentToUpdate = prev.find(s => s.id === id);
-      if (!studentToUpdate) return prev;
-      
-      const newClassId = fields.classId || studentToUpdate.classId || activeClassId;
-      const oldClassId = studentToUpdate.classId || activeClassId;
-      
-      updatedStudent = { ...studentToUpdate, ...fields, classId: newClassId };
+    const currentStudents = studentsRef.current;
+    const studentToUpdate = currentStudents.find(s => s.id === id);
+    if (!studentToUpdate) return;
 
-      if (newClassId !== oldClassId) {
-        // Move to another class
-        const filtered = prev.filter(s => s.id !== id);
-        
-        (async () => {
-          try {
-            await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id));
-            await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent!);
-          } catch (err) {
-            console.error(err);
-          }
-        })();
-        
+    const newClassId = fields.classId || studentToUpdate.classId || activeClassId;
+    const oldClassId = studentToUpdate.classId || activeClassId;
+    const updatedStudent: Student = { ...studentToUpdate, ...fields, classId: newClassId };
+
+    if (newClassId !== oldClassId) {
+      const filtered = currentStudents.filter(s => s.id !== id);
+      studentsRef.current = filtered;
+      setStudents(filtered);
+
+      try {
         const targetKey = `students_class_${newClassId}`;
         const targetRaw = localStorage.getItem(targetKey);
         const targetList = targetRaw ? JSON.parse(targetRaw) : [];
-        
         const cleanedList = targetList.filter((s: any) => s.id !== id);
         cleanedList.push(updatedStudent);
         localStorage.setItem(targetKey, JSON.stringify(cleanedList));
-        
-        alert(`បានផ្លាស់ប្ដូរថ្នាក់សិស្ស «${fields.name || studentToUpdate.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
-        return filtered;
-      } else {
-        (async () => {
-          try {
-            await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id), updatedStudent!);
-          } catch (err) {
-            console.error(err);
-          }
-        })();
-        const updatedList = prev.map(s => s.id === id ? { ...s, ...fields } : s);
-        if (activeClassId) {
-          localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
+        if (oldClassId) {
+          localStorage.setItem(`students_class_${oldClassId}`, JSON.stringify(filtered));
         }
-        return updatedList;
+      } catch {}
+
+      try {
+        await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id));
+        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent);
+      } catch (err) {
+        console.error(err);
       }
-    });
-  }, [activeClassId, teacher]);
+
+      showToast(`បានផ្លាស់ប្ដូរថ្នាក់សិស្ស «${fields.name || studentToUpdate.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
+    } else {
+      const updatedList = currentStudents.map(s => (s.id === id ? updatedStudent : s));
+      studentsRef.current = updatedList;
+      setStudents(updatedList);
+
+      if (activeClassId) {
+        try {
+          localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
+        } catch {}
+      }
+
+      try {
+        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id), updatedStudent);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  }, [activeClassId, teacher, showToast]);
 
   const removeStudent = useCallback((id: string) => {
     const student = students.find(s => s.id === id);
@@ -3128,6 +3752,8 @@ export default function App() {
       localStorage.setItem(`quiz_cards_class_${activeClassId}`, JSON.stringify(newCards));
     }
     saveClassMetadata(newCards, pickedIds);
+    setActiveTab('quiz');
+    appToast(`បានបង្កើតសំណួរចំនួន ${newCards.length} ដោយជោគជ័យ!`, 'success');
   }, [activeClassId, pickedIds, saveClassMetadata]);
 
   const handleUpdateCards = useCallback((updatedCards: QuizCard[]) => {
@@ -3250,39 +3876,16 @@ export default function App() {
   const confirmLogout = () => {
     setIsLogoutModalOpen(false);
     setIsProfileModalOpen(false);
-    
-    // Clear logged in teacher token
-    localStorage.removeItem('logged_in_teacher');
-    
-    // Also clear active teacher's selected class ID in memory & offline caches
+
+    // Save complete per-account localStorage snapshot before logging out so this account's data is permanently remembered!
     if (teacher) {
-      localStorage.removeItem(`khmer_teacher_active_class_id_${teacher.id}`);
-      localStorage.removeItem(`khmer_teacher_classes_${teacher.id}`);
+      saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
     }
-    localStorage.removeItem('khmer_teacher_active_class_id');
-    localStorage.removeItem('khmer_teacher_classes');
 
-    // Clear all cached students/cards/pickedIds in localstorage for a clean slate
-    const keysToClear: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && (
-        key.startsWith('students_class_') || 
-        key.startsWith('quiz_cards_class_') || 
-        key.startsWith('picked_students_class_') || 
-        key.startsWith('manual_called_students_class_') ||
-        key.startsWith('subjects_class_') ||
-        key.startsWith('chapters_class_') ||
-        key.startsWith('active_subject_id_') ||
-        key.startsWith('active_room_id_') ||
-        key.startsWith('khmer_teacher_deleted_classes_')
-      )) {
-        keysToClear.push(key);
-      }
-    }
-    keysToClear.forEach(k => localStorage.removeItem(k));
+    // Clear logged in teacher session token (but DO NOT wipe khmer_teacher_classes_${teacher.id} or students_class_*!)
+    localStorage.removeItem('logged_in_teacher');
 
-    // Reset application states back to fresh empty state
+    // Reset application states back to guest/logged-out state
     setTeacher(null);
     setClasses([]);
     setActiveClassId('');
@@ -3339,165 +3942,269 @@ export default function App() {
   };
 
   return (
-    <div className={`flex flex-col h-screen ${isDarkMode ? 'bg-[#222222] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
+    <div className={`flex flex-col h-screen w-full max-w-full overflow-x-hidden ${isDarkMode ? 'bg-[#272525] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
       {/* Header */}
-      <header className={`h-20 flex items-center justify-between px-6 lg:px-8 shrink-0 z-20 border-b transition-colors ${
-        isDarkMode ? 'bg-[#222222] border-[#333333]' : 'bg-gradient-to-r from-sky-50/70 via-white to-purple-50/70 border-slate-200/80 shadow-xs'
+      <header className={`h-18 sm:h-20 flex items-center justify-between px-3 sm:px-6 lg:px-8 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
+        isDarkMode ? 'bg-[#272525] border-[#333333]' : 'bg-gradient-to-r from-sky-50/70 via-white to-purple-50/70 border-slate-200/80 shadow-xs'
       }`}>
+        {/* Brand & School Logo */}
         <div 
           onClick={() => setActiveTab('wheel')}
-          className="flex items-center gap-3.5 cursor-pointer hover:opacity-90 active:scale-98 transition-all select-none shrink-0"
+          className="flex items-center gap-2 sm:gap-3.5 cursor-pointer hover:opacity-90 active:scale-98 transition-all select-none shrink-0"
           title="ត្រឡប់ទៅទំព័រដើម (Home)"
         >
-          <div className="w-11 h-11 flex items-center justify-center relative drop-shadow-xs">
+          <div className="w-9 h-9 sm:w-11 sm:h-11 flex items-center justify-center relative drop-shadow-xs shrink-0">
             {teacher?.schoolLogoUrl ? (
               <img 
                 src={teacher.schoolLogoUrl} 
                 alt="School Logo" 
-                className="w-11 h-11 object-contain rounded-xl select-none" 
+                className="w-9 h-9 sm:w-11 sm:h-11 object-contain rounded-xl select-none" 
               />
             ) : (
-              <SovannaphumiLogo className="w-11 h-11" />
+              <SovannaphumiLogo className="w-9 h-9 sm:w-11 sm:h-11" />
             )}
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-black tracking-tight flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <h1 className="text-base sm:text-lg font-black tracking-tight flex items-center gap-1">
                 <span className="text-indigo-600 dark:text-indigo-400">EduSpin</span>
                 <span className="text-slate-800 dark:text-slate-200">Pro</span>
               </h1>
             </div>
-            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-none flex items-center gap-1.5 mt-1">
-              <span className="truncate max-w-[160px] sm:max-w-[220px]" title={teacher?.schoolName || 'សាលារៀន'}>
+            <div className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-none flex items-center gap-1.5 mt-0.5 sm:mt-1">
+              <span className="truncate max-w-[110px] sm:max-w-[220px]" title={teacher?.schoolName || 'សាលារៀន'}>
                 {teacher ? (teacher.schoolName || 'មិនទាន់បញ្ចូលឈ្មោះសាលា') : 'សាលារៀនសុវណ្ណភូមិ'}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Dynamic Soft Light Pastel iOS Glass Navigation Tabs */}
-        <nav className={`flex items-center gap-1.5 p-1.5 rounded-2xl border backdrop-blur-2xl overflow-x-auto no-scrollbar max-w-full select-none relative z-10 shrink-0 ${
-          isDarkMode 
-            ? 'bg-[#18181c]/90 border-white/10 shadow-[inset_0_1px_2px_rgba(255,255,255,0.05),0_8px_30px_rgba(0,0,0,0.6)]' 
-            : 'bg-white/80 border-slate-200/90 shadow-[0_8px_25px_rgba(100,116,139,0.08),inset_0_1px_2px_rgba(255,255,255,0.9)]'
-        }`}>
-          {[
-            { id: 'wheel', label: language === 'km' ? 'បង្វិលឈ្មោះ' : 'Wheel Spin', icon: Compass, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-            { id: 'groups', label: language === 'km' ? 'បែងចែកក្រុម' : 'Groups', icon: UsersIcon, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-            { id: 'students', label: language === 'km' ? 'គ្រប់គ្រងសិស្ស' : 'Students', icon: UserCog, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-            { id: 'quiz', label: language === 'km' ? 'ក្ដារសំណួរ' : 'Quiz Board', icon: LayoutGrid, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-            { id: 'exams-room', label: language === 'km' ? 'បន្ទប់វិញ្ញាសា' : 'Exams Room', icon: GraduationCap, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-            { id: 'student-lobby', label: 'Study game', icon: Sparkles, badge: true, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            const isStudyGame = tab.id === 'student-lobby';
-
-            return (
-              <motion.button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                whileHover={{ scale: 1.03 }}
-                whileTap={{ scale: 0.94, scaleY: 0.9, scaleX: 1.05 }}
-                transition={{ type: "spring", stiffness: 500, damping: 20 }}
-                className={`relative px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer select-none whitespace-nowrap transition-colors duration-200 focus:outline-none ${
-                  isActive
-                    ? isDarkMode ? 'text-blue-400 font-extrabold' : 'text-blue-600 font-black'
-                    : isDarkMode ? 'text-slate-300 hover:text-white hover:bg-white/10' : 'text-slate-700 hover:text-blue-600 hover:bg-slate-100/70'
-                }`}
-              >
-                {isActive && (
-                  <motion.div
-                    layoutId="telegramWaterDroplet"
-                    transition={{
-                      type: "spring",
-                      stiffness: 350,
-                      damping: 22,
-                      mass: 0.65
-                    }}
-                    className={`absolute inset-0 rounded-xl border backdrop-blur-2xl overflow-hidden pointer-events-none ${
-                      isDarkMode
-                        ? 'bg-white/[0.08] border-white/35 shadow-[0_4px_24px_rgba(0,0,0,0.5),inset_0_2px_4px_rgba(255,255,255,0.4),inset_0_-2px_4px_rgba(255,255,255,0.1)]'
-                        : `bg-gradient-to-r ${tab.activeBgLight} border-slate-200/90 shadow-[0_4px_16px_rgba(15,23,42,0.08),inset_0_2px_4px_rgba(255,255,255,1),inset_0_-1px_2px_rgba(0,0,0,0.03)]`
-                    }`}
-                  >
-                    {/* Top Specular Glare Dome Reflection */}
-                    <div className={`absolute top-0 inset-x-1 h-[48%] bg-gradient-to-b rounded-t-xl pointer-events-none ${
-                      isDarkMode 
-                        ? 'from-white/50 via-white/12 to-transparent' 
-                        : 'from-white/95 via-white/40 to-transparent'
-                    }`} />
-
-                    {/* Central Radial Light Core */}
-                    <div className={`absolute top-1 left-1/2 -translate-x-1/2 w-3/4 h-2.5 pointer-events-none ${
-                      isDarkMode
-                        ? 'bg-[radial-gradient(ellipse_at_center,_rgba(255,255,255,0.3)_0%,_transparent_75%)]'
-                        : 'bg-[radial-gradient(ellipse_at_center,_rgba(255,255,255,0.95)_0%,_transparent_75%)]'
-                    }`} />
-
-                    {/* Bottom Droplet Meniscus Light Rim */}
-                    <div className={`absolute bottom-0 inset-x-2 h-[1px] bg-gradient-to-r from-transparent to-transparent pointer-events-none ${
-                      isDarkMode ? 'via-white/50' : 'via-white/90'
-                    }`} />
-                  </motion.div>
-                )}
-
-                <motion.span
-                  animate={{ 
-                    scale: isActive ? 1.05 : 1,
-                    y: isActive ? -0.5 : 0
-                  }}
-                  transition={{ type: "spring", stiffness: 450, damping: 22 }}
-                  className="relative z-10 flex items-center gap-2.5"
-                >
-                  {/* Circular shape around tab icon */}
-                  <div className={`w-7 h-7 rounded-full border flex items-center justify-center transition-all duration-200 shrink-0 ${
-                    isActive
-                      ? isDarkMode 
-                        ? 'border-blue-400 bg-blue-500/10 shadow-[0_0_10px_rgba(96,165,250,0.2)]' 
-                        : 'border-blue-600 bg-blue-500/5 shadow-[0_0_8px_rgba(37,99,235,0.15)]'
-                      : isDarkMode 
-                        ? 'border-neutral-700 bg-transparent' 
-                        : 'border-slate-300 bg-transparent group-hover:border-slate-400'
-                  }`}>
-                    <Icon className={`w-3.5 h-3.5 transition-all duration-300 ${
-                      isActive
-                        ? isDarkMode ? 'text-blue-400 scale-110' : 'text-blue-600 scale-110'
-                        : isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                    } ${isActive && tab.id === 'wheel' ? 'animate-spin-slow' : ''}`} />
-                  </div>
-
-                  <span className={
-                    isActive 
-                      ? isDarkMode 
-                        ? 'text-blue-400 font-extrabold tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]' 
-                        : 'text-blue-600 font-black tracking-wide' 
-                      : isDarkMode
-                        ? 'text-slate-300 font-bold'
-                        : 'text-slate-700 hover:text-blue-600 font-bold'
-                  }>{tab.label}</span>
-                  
-                  {isStudyGame && pendingStudentsCount > 0 ? (
-                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce shadow-xs">
+        {/* Mobile Phone Edition: Tap to Drop Down Menu Button ("នៅលើទូរស័ព្ទសូម tap ទម្លាក់ចុះក្រោមដើម្បីអាចអោយ មើលឃើញលើអេក្រង់") */}
+        <div className="md:hidden flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsMobileNavOpen(prev => !prev)}
+            className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 text-xs font-black shadow-xs active:scale-95 transition-all cursor-pointer select-none ${
+              isMobileNavOpen
+                ? 'bg-blue-600 text-white border-blue-500 shadow-blue-500/20 ring-2 ring-blue-500/20'
+                : isDarkMode
+                  ? 'bg-slate-800/90 text-slate-100 border-slate-700 hover:bg-slate-700'
+                  : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+            }`}
+            title="ចុចទម្លាក់ចុះក្រោមដើម្បីជ្រើសរើសផ្ទាំងមុខងារ (Tabs)"
+          >
+            {(() => {
+              const currentTabObj = [
+                { id: 'wheel', label: language === 'km' ? 'បង្វិលឈ្មោះ' : 'Wheel Spin', icon: Compass },
+                { id: 'groups', label: language === 'km' ? 'បែងចែកក្រុម' : 'Groups', icon: UsersIcon },
+                { id: 'students', label: language === 'km' ? 'គ្រប់គ្រងសិស្ស' : 'Students', icon: UserCog },
+                { id: 'quiz', label: language === 'km' ? 'ក្ដារសំណួរ' : 'Quiz Board', icon: LayoutGrid },
+                { id: 'exams-room', label: language === 'km' ? 'បន្ទប់វិញ្ញាសា' : 'Exams Room', icon: GraduationCap },
+              ].find(t => t.id === activeTab) || { id: 'wheel', label: 'បង្វិលឈ្មោះ', icon: Compass };
+              const CurrentIcon = currentTabObj.icon;
+              return (
+                <>
+                  <CurrentIcon className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span className="max-w-[85px] truncate font-black">{currentTabObj.label}</span>
+                  {activeTab === 'wheel' && pendingStudentsCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce">
                       +{pendingStudentsCount}
                     </span>
-                  ) : tab.badge ? (
-                    <span className="flex h-2 w-2 relative ml-0.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                    </span>
-                  ) : null}
-                </motion.span>
-              </motion.button>
-            );
-          })}
-        </nav>
+                  )}
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isMobileNavOpen ? 'rotate-180 text-blue-400' : 'text-slate-400'}`} />
+                </>
+              );
+            })()}
+          </button>
+        </div>
+
+        {/* Dynamic Soft Light Pastel iOS Glass Navigation Tabs (Laptop, PC, iPad: អាចអូសបាន Touch Swipe & Mouse Drag & Scroll Arrows) */}
+        <div className="hidden md:flex items-center flex-1 min-w-0 justify-center max-w-2xl mx-1 sm:mx-3 relative group/nav">
+          {/* Left Scroll Indicator Arrow */}
+          {canScrollNavLeft && (
+            <button
+              type="button"
+              onClick={() => desktopNavRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}
+              className={`absolute -left-2 z-20 w-6 h-6 rounded-full border shadow-md flex items-center justify-center transition-all cursor-pointer hover:scale-110 active:scale-95 ${
+                isDarkMode 
+                  ? 'bg-slate-800/95 border-slate-700 text-slate-200 hover:bg-slate-700' 
+                  : 'bg-white/95 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="អូសទៅឆ្វេង (Scroll Left)"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <nav 
+            ref={desktopNavRef}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              isDraggingNav.current = true;
+              hasDraggedNavDistance.current = false;
+              navDragStartX.current = e.pageX - (desktopNavRef.current?.offsetLeft || 0);
+              navDragScrollLeft.current = desktopNavRef.current?.scrollLeft || 0;
+            }}
+            onMouseMove={(e) => {
+              if (!isDraggingNav.current || !desktopNavRef.current) return;
+              const x = e.pageX - (desktopNavRef.current.offsetLeft || 0);
+              const walk = (x - navDragStartX.current) * 1.3;
+              if (Math.abs(walk) > 4) {
+                hasDraggedNavDistance.current = true;
+              }
+              desktopNavRef.current.scrollLeft = navDragScrollLeft.current - walk;
+            }}
+            onMouseUp={() => {
+              isDraggingNav.current = false;
+            }}
+            onMouseLeave={() => {
+              isDraggingNav.current = false;
+            }}
+            className={`flex items-center gap-1.5 p-1.5 rounded-2xl border backdrop-blur-2xl overflow-x-auto no-scrollbar scroll-smooth touch-pan-x max-w-full select-none relative z-10 cursor-grab active:cursor-grabbing ${
+              isDarkMode 
+                ? 'bg-[#18181c]/90 border-white/10 shadow-[inset_0_1px_2px_rgba(255,255,255,0.05),0_8px_30px_rgba(0,0,0,0.6)]' 
+                : 'bg-white/80 border-slate-200/90 shadow-[0_8px_25px_rgba(100,116,139,0.08),inset_0_1px_2px_rgba(255,255,255,0.9)]'
+            }`}
+          >
+            {[
+              { id: 'wheel', label: language === 'km' ? 'បង្វិលឈ្មោះ' : 'Wheel Spin', icon: Compass, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
+              { id: 'groups', label: language === 'km' ? 'បែងចែកក្រុម' : 'Groups', icon: UsersIcon, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
+              { id: 'students', label: language === 'km' ? 'គ្រប់គ្រងសិស្ស' : 'Students', icon: UserCog, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
+              { id: 'quiz', label: language === 'km' ? 'ក្ដារសំណួរ' : 'Quiz Board', icon: LayoutGrid, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
+              { id: 'exams-room', label: language === 'km' ? 'បន្ទប់វិញ្ញាសា' : 'Exams Room', icon: GraduationCap, activeBgLight: 'from-slate-100/95 via-white to-slate-100/95' },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+
+              return (
+                <motion.button
+                  key={tab.id}
+                  data-active={isActive ? 'true' : 'false'}
+                  onClick={() => {
+                    if (hasDraggedNavDistance.current) {
+                      hasDraggedNavDistance.current = false;
+                      return;
+                    }
+                    setActiveTab(tab.id as any);
+                  }}
+                  whileHover={{ scale: 1.03 }}
+                  whileTap={{ scale: 0.94, scaleY: 0.9, scaleX: 1.05 }}
+                  transition={{ type: "spring", stiffness: 500, damping: 20 }}
+                  className={`relative px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer select-none whitespace-nowrap transition-colors duration-200 focus:outline-none shrink-0 ${
+                    isActive
+                      ? isDarkMode ? 'text-blue-400 font-extrabold' : 'text-blue-600 font-black'
+                      : isDarkMode ? 'text-slate-300 hover:text-white hover:bg-white/10' : 'text-slate-700 hover:text-blue-600 hover:bg-slate-100/70'
+                  }`}
+                >
+                  {isActive && (
+                    <motion.div
+                      layoutId="telegramWaterDroplet"
+                      transition={{
+                        type: "spring",
+                        stiffness: 350,
+                        damping: 22,
+                        mass: 0.65
+                      }}
+                      className={`absolute inset-0 rounded-xl border backdrop-blur-2xl overflow-hidden pointer-events-none ${
+                        isDarkMode
+                          ? 'bg-white/[0.08] border-white/35 shadow-[0_4px_24px_rgba(0,0,0,0.5),inset_0_2px_4px_rgba(255,255,255,0.4),inset_0_-2px_4px_rgba(255,255,255,0.1)]'
+                          : `bg-gradient-to-r ${tab.activeBgLight} border-slate-200/90 shadow-[0_4px_16px_rgba(15,23,42,0.08),inset_0_2px_4px_rgba(255,255,255,1),inset_0_-1px_2px_rgba(0,0,0,0.03)]`
+                      }`}
+                    >
+                      {/* Top Specular Glare Dome Reflection */}
+                      <div className={`absolute top-0 inset-x-1 h-[48%] bg-gradient-to-b rounded-t-xl pointer-events-none ${
+                        isDarkMode 
+                          ? 'from-white/50 via-white/12 to-transparent' 
+                          : 'from-white/95 via-white/40 to-transparent'
+                      }`} />
+
+                      {/* Central Radial Light Core */}
+                      <div className={`absolute top-1 left-1/2 -translate-x-1/2 w-3/4 h-2.5 pointer-events-none ${
+                        isDarkMode
+                          ? 'bg-[radial-gradient(ellipse_at_center,_rgba(255,255,255,0.3)_0%,_transparent_75%)]'
+                          : 'bg-[radial-gradient(ellipse_at_center,_rgba(255,255,255,0.95)_0%,_transparent_75%)]'
+                      }`} />
+
+                      {/* Bottom Droplet Meniscus Light Rim */}
+                      <div className={`absolute bottom-0 inset-x-2 h-[1px] bg-gradient-to-r from-transparent to-transparent pointer-events-none ${
+                        isDarkMode ? 'via-white/50' : 'via-white/90'
+                      }`} />
+                    </motion.div>
+                  )}
+
+                  <motion.span
+                    animate={{ 
+                      scale: isActive ? 1.05 : 1,
+                      y: isActive ? -0.5 : 0
+                    }}
+                    transition={{ type: "spring", stiffness: 450, damping: 22 }}
+                    className="relative z-10 flex items-center gap-2.5"
+                  >
+                    {/* Circular shape around tab icon */}
+                    <div className={`w-7 h-7 rounded-full border flex items-center justify-center transition-all duration-200 shrink-0 ${
+                      isActive
+                        ? isDarkMode 
+                          ? 'border-blue-400 bg-blue-500/10 shadow-[0_0_10px_rgba(96,165,250,0.2)]' 
+                          : 'border-blue-600 bg-blue-500/5 shadow-[0_0_8px_rgba(37,99,235,0.15)]'
+                        : isDarkMode 
+                          ? 'border-neutral-700 bg-transparent' 
+                          : 'border-slate-300 bg-transparent group-hover:border-slate-400'
+                    }`}>
+                      <Icon className={`w-3.5 h-3.5 transition-all duration-300 ${
+                        isActive
+                          ? isDarkMode ? 'text-blue-400 scale-110' : 'text-blue-600 scale-110'
+                          : isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                      } ${isActive && tab.id === 'wheel' ? 'animate-spin-slow' : ''}`} />
+                    </div>
+
+                    <span className={
+                      isActive 
+                        ? isDarkMode 
+                          ? 'text-blue-400 font-extrabold tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]' 
+                          : 'text-blue-600 font-black tracking-wide' 
+                        : isDarkMode
+                          ? 'text-slate-300 font-bold'
+                          : 'text-slate-700 hover:text-blue-600 font-bold'
+                    }>{tab.label}</span>
+                    
+                    {tab.id === 'wheel' && pendingStudentsCount > 0 ? (
+                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce shadow-xs">
+                        +{pendingStudentsCount}
+                      </span>
+                    ) : (tab as any).badge ? (
+                      <span className="flex h-2 w-2 relative ml-0.5">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                      </span>
+                    ) : null}
+                  </motion.span>
+                </motion.button>
+              );
+            })}
+          </nav>
+
+          {/* Right Scroll Indicator Arrow */}
+          {canScrollNavRight && (
+            <button
+              type="button"
+              onClick={() => desktopNavRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}
+              className={`absolute -right-2 z-20 w-6 h-6 rounded-full border shadow-md flex items-center justify-center transition-all cursor-pointer hover:scale-110 active:scale-95 ${
+                isDarkMode 
+                  ? 'bg-slate-800/95 border-slate-700 text-slate-200 hover:bg-slate-700' 
+                  : 'bg-white/95 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="អូសទៅស្ដាំ (Scroll Right)"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
 
         {/* Action and Profile Controls */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Active Teacher Profile Area */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Active Teacher Profile Area (Desktop & iPad) */}
           {teacher ? (
-            <div className={`flex items-center gap-2 px-2.5 py-1.5 rounded-2xl border transition-colors group/prof ${
+            <div className={`hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-2xl border transition-colors group/prof ${
               isDarkMode ? 'bg-slate-800/90 border-slate-700 hover:border-slate-600 shadow-sm' : 'bg-slate-50 border-slate-200 hover:border-slate-300'
             }`}>
               {/* Avatar with Camera badge for instant change from phone/PC */}
@@ -3556,7 +4263,7 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5">
+            <div className="hidden md:flex items-center gap-1.5">
               <button
                 onClick={() => {
                   setAuthModalMode('login');
@@ -3565,7 +4272,7 @@ export default function App() {
                 className="px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-all border border-indigo-200 dark:border-indigo-800/60 cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{language === 'km' ? 'ចូលគណនី' : 'Sign In'}</span>
+                <span>{language === 'km' ? 'ចូលគណនី' : 'Sign In'}</span>
               </button>
               <button
                 onClick={() => {
@@ -3580,7 +4287,7 @@ export default function App() {
             </div>
           )}
 
-          <div className={`h-6 w-px ${isDarkMode ? 'bg-slate-800' : 'bg-slate-200'} mx-0.5`} />
+          <div className={`hidden md:block h-6 w-px ${isDarkMode ? 'bg-slate-800' : 'bg-slate-200'} mx-0.5`} />
 
           {/* Sound Toggle */}
           <button
@@ -3592,13 +4299,13 @@ export default function App() {
             }`}
             title={soundOn ? (language === 'km' ? 'បិទសំឡេងហ្គេម (គ្រាប់ចុច M)' : 'Mute Game Sound (Key M)') : (language === 'km' ? 'បើកសំឡេងហ្គេម (គ្រាប់ចុច M)' : 'Turn On Sound (Key M)')}
           >
-            {soundOn ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
+            {soundOn ? <Volume2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" /> : <VolumeX className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
           </button>
 
-          {/* Fullscreen Mode */}
+          {/* Fullscreen Mode (hidden on small mobile screens to keep header sleek) */}
           <button
             onClick={toggleFullscreen}
-            className={`p-2 rounded-xl transition-all cursor-pointer ${
+            className={`hidden sm:flex p-2 rounded-xl transition-all cursor-pointer ${
               isFullscreen
                 ? 'text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-400'
                 : (isDarkMode ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100')
@@ -3619,13 +4326,13 @@ export default function App() {
             title={language === 'km' ? 'ការកំណត់ & បម្រុងទុកទិន្នន័យ (Settings & Backup)' : 'Settings & Backup (ការកំណត់)'}
             aria-label="Settings & Backup"
           >
-            <Settings className="w-4.5 h-4.5 text-blue-500 group-hover:rotate-90 transition-transform duration-300" />
+            <Settings className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-blue-500 group-hover:rotate-90 transition-transform duration-300" />
           </button>
 
           {/* Cloud Sync Status Indicator */}
           <div 
             title={quotaExceeded ? 'កូតា Cloud ដល់កម្រិតកំណត់ - កំពុងដំណើរការក្នុង Offline Local Mode ដោយសុវត្ថិភាព' : (teacher ? `បានភ្ជាប់គណនី ${teacher.username} ទៅកាន់ Cloud Firestore` : 'ទិន្នន័យរក្សាទុកក្នុង Local និងត្រៀម Sync ទៅកាន់ Cloud')}
-            className={`inline-flex items-center gap-1 font-bold text-[9.5px] px-2 py-1 rounded-xl border select-none shadow-2xs leading-none ${
+            className={`inline-flex items-center gap-1 font-bold text-[9.5px] px-2 py-1 rounded-xl border select-none shadow-2xs leading-none shrink-0 ${
               quotaExceeded 
                 ? 'text-amber-600 dark:text-amber-400 bg-amber-50/90 dark:bg-amber-950/50 border-amber-200/60 dark:border-amber-800/40' 
                 : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200/60 dark:border-emerald-800/40'
@@ -3637,14 +4344,134 @@ export default function App() {
         </div>
       </header>
 
+      {/* Mobile Phone Edition: Dropped-down Tabs Navigation Menu ("នៅលើទូរស័ព្ទសូម tap ទម្លាក់ចុះក្រោមដើម្បីអាចអោយ មើលឃើញលើអេក្រង់") */}
+      <AnimatePresence>
+        {isMobileNavOpen && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2 }}
+            className="md:hidden border-b bg-white/95 dark:bg-[#1a1921]/95 backdrop-blur-2xl border-slate-200 dark:border-slate-800 px-3 py-3 shadow-xl z-30 shrink-0 overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-1.5 pb-2 text-[11px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+              <span>{language === 'km' ? 'ផ្ទាំងមុខងារទាំងអស់ (Tabs)' : 'Navigation Tabs'}</span>
+              <span className="text-[10px] text-blue-500 font-bold lowercase">ចុចជ្រើសរើស</span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {[
+                { id: 'wheel', label: language === 'km' ? 'បង្វិលឈ្មោះ' : 'Wheel Spin', icon: Compass, desc: language === 'km' ? 'កងបង្វិល, ហ្គេម & Races' : 'Spinning Wheel & Games' },
+                { id: 'groups', label: language === 'km' ? 'បែងចែកក្រុម' : 'Groups', icon: UsersIcon, desc: language === 'km' ? 'បែងចែកសិស្សជាក្រុមដោយស្វ័យប្រវត្តិ' : 'Auto divide students into groups' },
+                { id: 'students', label: language === 'km' ? 'គ្រប់គ្រងសិស្ស' : 'Students', icon: UserCog, desc: language === 'km' ? 'តារាងពិន្ទុ, វត្តមាន & បញ្ជីឈ្មោះ' : 'Scores, Attendance & Students list' },
+                { id: 'quiz', label: language === 'km' ? 'ក្ដារសំណួរ' : 'Quiz Board', icon: LayoutGrid, desc: language === 'km' ? 'សំណួរឆ្លើយយករង្វាន់ & កាត' : 'Interactive flashcards & points' },
+                { id: 'exams-room', label: language === 'km' ? 'បន្ទប់វិញ្ញាសា' : 'Exams Room', icon: GraduationCap, desc: language === 'km' ? 'វិញ្ញាសាប្រឡង & បន្ទប់ឆ្លើយ' : 'Exams & Live Classroom Rooms' },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tab.id as any);
+                      setIsMobileNavOpen(false);
+                    }}
+                    className={`w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between cursor-pointer transition-all active:scale-98 ${
+                      isActive
+                        ? isDarkMode
+                          ? 'bg-blue-500/20 text-blue-400 border border-blue-500/40 shadow-xs'
+                          : 'bg-blue-50 text-blue-600 border border-blue-200 shadow-xs'
+                        : isDarkMode
+                          ? 'text-slate-200 hover:bg-white/5 border border-transparent'
+                          : 'text-slate-700 hover:bg-slate-100 border border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        isActive
+                          ? isDarkMode ? 'bg-blue-500/30 text-blue-300' : 'bg-blue-600 text-white shadow-xs'
+                          : isDarkMode ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-black leading-tight flex items-center gap-1.5 truncate">
+                          <span>{tab.label}</span>
+                          {tab.id === 'wheel' && pendingStudentsCount > 0 && (
+                            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce">
+                              +{pendingStudentsCount}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-medium text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+                          {tab.desc}
+                        </div>
+                      </div>
+                    </div>
+                    {isActive ? (
+                      <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shrink-0 ml-2" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-600 shrink-0 ml-2" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile Phone Edition: Dropped-down Teacher Account Registration & Sign-in Bar (Immediately Visible ភ្លាមៗ) */}
+      {!teacher ? (
+        <div className="md:hidden px-3.5 py-2.5 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-indigo-500/10 dark:from-indigo-950/70 dark:via-purple-950/70 dark:to-indigo-950/70 border-b border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-between gap-2.5 shrink-0 z-20">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <User className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-black text-indigo-950 dark:text-indigo-200 leading-tight truncate">
+                {language === 'km' ? 'គណនីគ្រូបង្រៀន' : 'Teacher Account'}
+              </p>
+              <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-tight truncate">
+                {language === 'km' ? 'ចុះឈ្មោះ ឬចូលដើម្បីរក្សាទុក' : 'Sign in to save scores & classes'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthModalMode('login');
+                setIsAuthModalOpen(true);
+              }}
+              className="px-2.5 py-1.5 bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 rounded-xl text-xs font-black flex items-center gap-1 border border-indigo-200 dark:border-indigo-800 shadow-2xs active:scale-95 transition-all cursor-pointer"
+            >
+              <LogIn className="w-3 h-3" />
+              <span>{language === 'km' ? 'ចូលគណនី' : 'Sign In'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthModalMode('register');
+                setIsAuthModalOpen(true);
+              }}
+              className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1 shadow-sm active:scale-95 transition-all cursor-pointer"
+            >
+              <User className="w-3 h-3" />
+              <span>{language === 'km' ? 'ចុះឈ្មោះគ្រូ' : 'Register'}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Firestore Quota Exceeded / Offline Notice Banner */}
       {quotaExceeded && !quotaBannerDismissed && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 px-4 py-2 flex items-center justify-between text-xs text-amber-800 dark:text-amber-200 z-10 shrink-0">
           <div className="flex items-center gap-2 flex-1 min-w-0 pr-3">
             <span className="shrink-0 flex items-center justify-center w-4 h-4 rounded-full bg-amber-500 text-white font-bold text-[10px]">!</span>
             <div className="truncate">
-              <span className="font-semibold">ម៉ូដក្រៅបណ្ដាញ (Offline Mode)៖</span>{' '}
-              <span>កូតាឥតគិតថ្លៃប្រចាំថ្ងៃរបស់ Firestore បានដល់កម្រិតកំណត់។ ទិន្នន័យត្រូវបានរក្សាទុកក្នុងម៉ាស៊ីននេះដោយសុវត្ថិភាព ហើយកូតានឹង reset នៅថ្ងៃស្អែក។</span>
+              <span className="font-semibold">{t('offlineBannerTitle', language)}</span>{' '}
+              <span>{t('offlineBannerDesc', language)}</span>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -3654,12 +4481,12 @@ export default function App() {
               rel="noopener noreferrer"
               className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-medium rounded text-[11px] transition-colors whitespace-nowrap"
             >
-              ដំឡើងគម្រោង (Upgrade)
+              {t('upgradePlan', language)}
             </a>
             <button
               onClick={() => setQuotaBannerDismissed(true)}
               className="p-1 text-amber-600 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-200 transition-colors"
-              title="បិទ (Dismiss)"
+              title={t('dismiss', language)}
             >
               ✕
             </button>
@@ -3668,44 +4495,20 @@ export default function App() {
       )}
 
       {/* Class Switcher & Workspace Sub-Bar */}
-      <div className={`py-2.5 px-6 lg:px-8 flex items-center justify-between shrink-0 border-b transition-colors gap-4 overflow-x-auto ${
-        isDarkMode ? 'bg-[#222222]/95 border-[#333333]' : 'bg-slate-50/90 border-slate-200'
+      <div className={`py-2 px-3 sm:px-6 lg:px-8 flex items-center justify-between shrink-0 border-b transition-colors gap-2 sm:gap-4 overflow-x-auto no-scrollbar w-full max-w-full ${
+        isDarkMode ? 'bg-[#272525]/95 border-[#333333]' : 'bg-slate-50/90 border-slate-200'
       }`}>
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1.5 mr-1 text-slate-500 dark:text-slate-400 font-bold text-xs">
             <GraduationCap className="w-4 h-4 text-indigo-500 shrink-0" />
-            <span>ថ្នាក់រៀន៖</span>
+            <span>{t('classColon', language)}</span>
           </div>
 
           {/* Class Pills Track */}
           <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-200/50 dark:bg-slate-900/60 border border-white/80 dark:border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.04)] backdrop-blur-2xl overflow-x-auto no-scrollbar max-w-full select-none relative z-10">
-            {!teacher ? (
-              <div className="flex items-center gap-2 px-2 py-1">
-                <span className="text-xs text-slate-500 dark:text-slate-400 italic">
-                  មិនទាន់មានគណនីចូលប្រើ — ទិន្នន័យទទេរ
-                </span>
-                <button
-                  onClick={() => {
-                    setAuthModalMode('login');
-                    setIsAuthModalOpen(true);
-                  }}
-                  className="px-2.5 py-1 text-xs font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/60 cursor-pointer"
-                >
-                  ចូលគណនី
-                </button>
-                <button
-                  onClick={() => {
-                    setAuthModalMode('register');
-                    setIsAuthModalOpen(true);
-                  }}
-                  className="px-2.5 py-1 text-xs font-bold bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 cursor-pointer"
-                >
-                  ចុះឈ្មោះគ្រូ
-                </button>
-              </div>
-            ) : classes.length === 0 ? (
+            {classes.length === 0 ? (
               <span className="text-xs text-slate-400 dark:text-slate-500 italic px-3 py-1">
-                មិនទាន់មានថ្នាក់នៅឡើយទេ ចុច «បន្ថែមថ្នាក់» ដើម្បីបង្កើត
+                {t('noClassesNotice', language)}
               </span>
             ) : (
               classes.map((cls, idx) => {
@@ -3786,7 +4589,7 @@ export default function App() {
                             ? isDarkMode ? 'hover:bg-blue-500/20 text-blue-400' : 'hover:bg-blue-500/10 text-blue-600' 
                             : isDarkMode ? 'hover:bg-white/10 text-slate-400' : 'hover:bg-black/10 text-slate-500'
                         }`}
-                        title="អូសដើម្បីតម្រៀបលំដាប់ថ្នាក់"
+                        title={t('dragSort', language)}
                       >
                         <GripVertical className="w-3 h-3" />
                       </div>
@@ -3796,7 +4599,7 @@ export default function App() {
                         type="button"
                         onClick={(e) => handleTogglePinClass(e, cls.id)}
                         className="p-0.5 -ml-0.5 rounded-full hover:bg-amber-500/20 text-amber-500 dark:text-amber-400 transition-transform active:scale-90 flex items-center justify-center cursor-pointer"
-                        title="បានខ្ទាស់ម្ជុលជាប់ (ចុចដោះម្ជុលចេញវិញដើម្បីអាចប្ដូរទីតាំងបាន)"
+                        title={language === 'km' ? 'បានខ្ទាស់ម្ជុលជាប់ (ចុចដោះម្ជុលចេញវិញដើម្បីអាចប្ដូរទីតាំងបាន)' : 'Pinned class (Click unpin to reorder)'}
                       >
                         <Pin className="w-3.5 h-3.5 fill-amber-500 text-amber-500 -rotate-45 drop-shadow-xs" />
                       </button>
@@ -3812,25 +4615,27 @@ export default function App() {
                       {cls.name}
                     </span>
 
-                    {/* Discrete action buttons (reveal on hover) */}
-                    <div className="opacity-0 group-hover/item:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity ml-0.5">
+                    {/* Action buttons (always visible on active tab, and on hover for other tabs) */}
+                    <div className={`flex items-center gap-0.5 shrink-0 transition-opacity ml-1 ${
+                      isActive ? 'opacity-90 hover:opacity-100' : 'opacity-0 group-hover/item:opacity-100'
+                    }`}>
                       {/* Pin / Unpin Button (ម្ជុល) */}
                       <button
                         type="button"
                         onClick={(e) => handleTogglePinClass(e, cls.id)}
-                        className={`p-0.5 rounded transition-colors cursor-pointer ${
+                        className={`p-1 rounded-md transition-colors cursor-pointer ${
                           cls.isPinned
                             ? 'text-amber-500 hover:text-amber-600 hover:bg-amber-500/20'
                             : isActive 
                               ? 'hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 hover:text-amber-500' 
                               : 'hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-amber-500'
                         }`}
-                        title={cls.isPinned ? "ដោះម្ជុលចេញវិញ (Unpin ដើម្បីប្ដូរទីតាំងបាន)" : "ខ្ទាស់ម្ជុល (Pin)"}
+                        title={cls.isPinned ? t('unpin', language) : t('pin', language)}
                       >
                         {cls.isPinned ? (
-                          <PinOff className="w-2.5 h-2.5 text-amber-500" />
+                          <PinOff className="w-3 h-3 text-amber-500" />
                         ) : (
-                          <Pin className="w-2.5 h-2.5" />
+                          <Pin className="w-3 h-3" />
                         )}
                       </button>
 
@@ -3838,12 +4643,12 @@ export default function App() {
                       {!cls.isPinned && idx > 0 && !classes[idx - 1]?.isPinned && (
                         <button
                           onClick={(e) => handleMoveClass(e, idx, 'left')}
-                          className={`p-0.5 rounded transition-colors ${
+                          className={`p-1 rounded-md transition-colors cursor-pointer ${
                             isActive 
                               ? 'hover:bg-blue-500/20 text-blue-600 dark:text-blue-300' 
                               : 'hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400'
                           }`}
-                          title="រំកិលទៅឆ្វេង"
+                          title={t('moveLeft', language)}
                         >
                           <ChevronLeft className="w-3 h-3" />
                         </button>
@@ -3851,37 +4656,39 @@ export default function App() {
                       {!cls.isPinned && idx < classes.length - 1 && !classes[idx + 1]?.isPinned && (
                         <button
                           onClick={(e) => handleMoveClass(e, idx, 'right')}
-                          className={`p-0.5 rounded transition-colors ${
+                          className={`p-1 rounded-md transition-colors cursor-pointer ${
                             isActive 
                               ? 'hover:bg-blue-500/20 text-blue-600 dark:text-blue-300' 
                               : 'hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400'
                           }`}
-                          title="រំកិលទៅស្ដាំ"
+                          title={t('moveRight', language)}
                         >
                           <ChevronRight className="w-3 h-3" />
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={(e) => handleOpenRenameClass(e, cls.id, cls.name)}
-                        className={`p-0.5 rounded transition-colors ${
+                        className={`p-1 rounded-md transition-colors cursor-pointer ${
                           isActive 
                             ? 'hover:bg-blue-500/20 text-blue-600 dark:text-blue-300' 
                             : 'hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400'
                         }`}
-                        title="កែឈ្មោះថ្នាក់"
+                        title={t('editClassName', language)}
                       >
-                        <Pencil className="w-2.5 h-2.5" />
+                        <Pencil className="w-3 h-3" />
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => handleRemoveClass(e, cls.id, cls.name)}
-                        className={`p-0.5 rounded transition-colors ${
+                        className={`p-1 rounded-md transition-colors cursor-pointer ${
                           isActive
                             ? 'hover:bg-red-500 text-red-500 hover:text-white'
                             : 'hover:bg-red-500/20 hover:text-red-500 text-slate-400'
                         }`}
-                        title="លុបថ្នាក់"
+                        title={t('deleteClass', language)}
                       >
-                        <Trash2 className="w-2.5 h-2.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
                   </motion.span>
@@ -3889,26 +4696,16 @@ export default function App() {
               );
             }))}
 
-            {teacher && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  onClick={handleOpenAddClass}
-                  className="px-3 py-1.5 bg-transparent border border-dashed rounded-xl text-xs font-bold flex items-center gap-1 transition-all cursor-pointer text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white/40 dark:hover:bg-white/10 border-slate-300 dark:border-slate-700 active:scale-95 shrink-0"
-                  title="បន្ថែមថ្នាក់ថ្មី"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>បន្ថែមថ្នាក់</span>
-                </button>
-                <button
-                  onClick={() => setIsBackupModalOpen(true)}
-                  className="px-2.5 py-1.5 bg-transparent border border-dashed rounded-xl text-xs font-bold flex items-center gap-1 transition-all cursor-pointer text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-white/40 dark:hover:bg-white/10 border-slate-300 dark:border-slate-700 active:scale-95 shrink-0"
-                  title="បម្រុងទុក និងស្ដារទិន្នន័យ (Backup / Restore)"
-                >
-                  <Database className="w-3.5 h-3.5 text-emerald-500" />
-                  <span className="hidden sm:inline">Backup</span>
-                </button>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={handleOpenAddClass}
+                className="px-3 py-1.5 bg-transparent border border-dashed rounded-xl text-xs font-bold flex items-center gap-1 transition-all cursor-pointer text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white/40 dark:hover:bg-white/10 border-slate-300 dark:border-slate-700 active:scale-95 shrink-0"
+                title={t('addClassTitle', language)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('addClass', language)}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -3918,17 +4715,17 @@ export default function App() {
             isDarkMode ? 'bg-slate-800/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-700 shadow-xs'
           }`}>
             <UsersIcon className="w-3.5 h-3.5 text-indigo-500" />
-            <span>សិស្សសរុប៖ <strong className="text-indigo-600 dark:text-indigo-400">{currentClassStudents.length}</strong> នាក់</span>
+            <span>{t('totalStudentsColon', language)} <strong className="text-indigo-600 dark:text-indigo-400">{currentClassStudents.length}</strong> {t('personsUnit', language)}</span>
           </div>
 
           <div className={`flex items-center gap-1.5 px-3 py-1 rounded-xl border ${
             isDarkMode ? 'bg-slate-800/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-700 shadow-xs'
           }`}>
             <Compass className="w-3.5 h-3.5 text-amber-500" />
-            <span>បានហៅ៖ <strong className="text-amber-600 dark:text-amber-400">{currentClassPickedIds.length + currentClassManualCalledIds.filter(id => !currentClassPickedIds.includes(id)).length}</strong>/{currentClassStudents.length}</span>
+            <span>{t('called', language)} <strong className="text-amber-600 dark:text-amber-400">{currentClassPickedIds.length + currentClassManualCalledIds.filter(id => !currentClassPickedIds.includes(id)).length}</strong>/{currentClassStudents.length}</span>
             {currentClassManualCalledIds.length > 0 && (
               <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 rounded font-black">
-                គ្រូហៅ {currentClassManualCalledIds.length}
+                {t('teacherCalled', language)} {currentClassManualCalledIds.length}
               </span>
             )}
           </div>
@@ -3943,9 +4740,9 @@ export default function App() {
                 }
               }}
               className="px-2.5 py-1 text-xs font-bold text-slate-500 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
-              title="លាងសម្អាតការហៅឈ្មោះឡើងវិញ"
+              title={t('clearCalledTitle', language)}
             >
-              សម្អាតការហៅ
+              {t('clearCalled', language)}
             </button>
           )}
         </div>
@@ -3954,61 +4751,285 @@ export default function App() {
       {/* Main Layout */}
       <main className="flex-1 flex overflow-hidden">
         {activeTab === 'wheel' && (
-          <>
-            <section className="flex-1 md:basis-3/5 h-full overflow-y-auto flex flex-col bg-slate-50 dark:bg-[#222222]">
-              <SpinningWheel
-                students={currentClassStudents}
-                pickedIds={currentClassPickedIds}
-                manualCalledIds={currentClassManualCalledIds}
-                onSetPickedIds={handleSetPickedIds}
-                onToggleManualCall={handleToggleManualCall}
-                onSelectStudent={(s) => setSelectedStudentId(s.id)}
-                onWheelPickStudent={handleWheelPickStudent}
-                onAwardActivityPoints={awardStudentActivityPoints}
-                onSetExactActivityScore={handleSetExactActivityScore}
-                selectedStudent={selectedStudent}
-                onAddStudent={addStudent}
-                onBulkAddStudents={handleBulkAddStudents}
-                showBulkInput={showWheelBulk}
-                setShowBulkInput={setShowWheelBulk}
-                isDarkMode={isDarkMode}
-                className={activeClass?.name || 'ថ្នាក់រៀន'}
-              />
-            </section>
-            
-            <aside className="hidden md:block md:basis-2/5 h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
-              <StudentPanel
-                students={currentClassStudents}
-                pickedIds={currentClassPickedIds}
-                manualCalledIds={currentClassManualCalledIds}
-                onSetPickedIds={handleSetPickedIds}
-                onToggleManualCall={handleToggleManualCall}
-                onAwardActivityPoints={awardStudentActivityPoints}
-                onSetExactActivityScore={handleSetExactActivityScore}
-                onAddStudent={addStudent}
-                onRemoveStudent={removeStudent}
-                onClearStudents={clearStudents}
-                onSelectStudent={(s) => setSelectedStudentId(s.id)}
-                selectedStudent={selectedStudent}
-                isDarkMode={isDarkMode}
-                activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
-                onBatchSyncStudents={handleBatchSyncStudents}
-              />
-            </aside>
-          </>
+          <div className="flex-1 flex flex-col h-full overflow-hidden">
+            {/* Secondary Sub-Tabs (tap រង) Bar for Wheel Tab */}
+            <div className={`px-2 sm:px-4 py-2 border-b flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-20 backdrop-blur-md overflow-x-auto no-scrollbar w-full max-w-full ${
+              isDarkMode 
+                ? 'bg-[#18181c]/80 border-white/10' 
+                : 'bg-white/80 border-slate-200/90 shadow-2xs'
+            }`}>
+              {/* Sub-tab 1 & Sub-tab 2 */}
+              <div className={`flex items-center gap-1.5 p-1 rounded-2xl border overflow-x-auto no-scrollbar max-w-full shrink-0 ${
+                isDarkMode 
+                  ? 'bg-white/[0.04] border-white/10' 
+                  : 'bg-slate-100/90 border-slate-200/80'
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => setWheelSubTab('wheel')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-all duration-200 ${
+                    wheelSubTab === 'wheel'
+                      ? isDarkMode 
+                        ? 'bg-white/10 text-blue-400 font-extrabold shadow-xs border border-white/15' 
+                        : 'bg-white text-blue-600 font-black shadow-xs border border-slate-200/80'
+                      : isDarkMode 
+                        ? 'text-slate-400 hover:text-white' 
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Compass className={`w-3.5 h-3.5 ${wheelSubTab === 'wheel' ? (isDarkMode ? 'text-blue-400' : 'text-blue-600') : 'text-slate-400'}`} />
+                  <span>{language === 'km' ? 'កងបង្វិលឈ្មោះ' : 'Spinning Wheel'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWheelSubTab('games')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-all duration-200 ${
+                    wheelSubTab === 'games'
+                      ? isDarkMode 
+                        ? 'bg-white/10 text-emerald-400 font-extrabold shadow-xs border border-white/15' 
+                        : 'bg-white text-emerald-600 font-black shadow-xs border border-slate-200/80'
+                      : isDarkMode 
+                        ? 'text-slate-400 hover:text-white' 
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${wheelSubTab === 'games' ? 'text-emerald-500' : 'text-slate-400'}`} />
+                  <span>{language === 'km' ? 'មុខងារសប្បាយៗ' : 'Fun Games'}</span>
+                  {pendingStudentsCount > 0 ? (
+                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce">
+                      +{pendingStudentsCount}
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-amber-500 to-rose-500 text-white leading-none shadow-2xs">
+                      HOT
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWheelSubTab('pickers')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-all duration-200 ${
+                    wheelSubTab === 'pickers'
+                      ? isDarkMode 
+                        ? 'bg-white/10 text-purple-400 font-extrabold shadow-xs border border-white/15' 
+                        : 'bg-white text-purple-600 font-black shadow-xs border border-slate-200/80'
+                      : isDarkMode 
+                        ? 'text-slate-400 hover:text-white' 
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Dices className={`w-3.5 h-3.5 ${wheelSubTab === 'pickers' ? 'text-purple-500' : 'text-slate-400'}`} />
+                  <span>Random Name Pickers!</span>
+                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-purple-500 to-pink-500 text-white leading-none shadow-2xs">
+                    NEW
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWheelSubTab('races')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-all duration-200 ${
+                    wheelSubTab === 'races'
+                      ? isDarkMode 
+                        ? 'bg-white/10 text-amber-400 font-extrabold shadow-xs border border-white/15' 
+                        : 'bg-white text-amber-600 font-black shadow-xs border border-slate-200/80'
+                      : isDarkMode 
+                        ? 'text-slate-400 hover:text-white' 
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Flag className={`w-3.5 h-3.5 ${wheelSubTab === 'races' ? 'text-amber-500' : 'text-slate-400'}`} />
+                  <span>{language === 'km' ? 'ប្រណាំងសប្បាយៗ (Races!)' : 'Races!'}</span>
+                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-amber-500 to-rose-500 text-white leading-none shadow-2xs">
+                    RACES
+                  </span>
+                </button>
+              </div>
+
+              {/* If in Games Sub-Tab, show the Game Selector pills */}
+              {wheelSubTab === 'games' && (
+                <div className="flex items-center gap-2">
+                  <div className={`flex items-center gap-1 p-1 rounded-2xl border ${
+                    isDarkMode 
+                      ? 'bg-white/[0.04] border-white/10' 
+                      : 'bg-slate-100/90 border-slate-200/80'
+                  }`}>
+                    <button
+                      type="button"
+                      onClick={() => setFunGameView('duck-race')}
+                      className={`px-3 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
+                        funGameView === 'duck-race'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : isDarkMode 
+                            ? 'text-slate-300 hover:text-emerald-400' 
+                            : 'text-slate-600 hover:text-emerald-600'
+                      }`}
+                    >
+                      <span>🦆</span>
+                      <span>{language === 'km' ? 'ប្រណាំងកូនទា' : 'Duck Race'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFunGameView('study-game')}
+                      className={`px-3 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
+                        funGameView === 'study-game'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : isDarkMode 
+                            ? 'text-slate-300 hover:text-indigo-400' 
+                            : 'text-slate-600 hover:text-indigo-600'
+                      }`}
+                    >
+                      <span>🎮</span>
+                      <span>Study Game</span>
+                      {pendingStudentsCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-400 text-slate-950">
+                          +{pendingStudentsCount}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Sub-Tab 1: Wheel Spin & Student Panel */}
+            {wheelSubTab === 'wheel' && (
+              <div className="flex-1 flex overflow-hidden">
+                <section className="flex-1 md:basis-3/5 h-full overflow-y-auto flex flex-col bg-slate-50 dark:bg-[#272525]">
+                  <SpinningWheel
+                    students={currentClassStudents}
+                    pickedIds={currentClassPickedIds}
+                    manualCalledIds={currentClassManualCalledIds}
+                    onSetPickedIds={handleSetPickedIds}
+                    onToggleManualCall={handleToggleManualCall}
+                    onSelectStudent={(s) => setSelectedStudentId(s.id)}
+                    onWheelPickStudent={handleWheelPickStudent}
+                    onAwardActivityPoints={awardStudentActivityPoints}
+                    onSetExactActivityScore={handleSetExactActivityScore}
+                    selectedStudent={selectedStudent}
+                    onAddStudent={addStudent}
+                    onBulkAddStudents={handleBulkAddStudents}
+                    showBulkInput={showWheelBulk}
+                    setShowBulkInput={setShowWheelBulk}
+                    isDarkMode={isDarkMode}
+                    className={activeClass?.name || 'ថ្នាក់រៀន'}
+                    displayMode={wheelDisplayMode}
+                    onToggleDisplayMode={setWheelDisplayMode}
+                  />
+                </section>
+                
+                <aside className="hidden md:block md:basis-2/5 h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
+                  <StudentPanel
+                    students={currentClassStudents}
+                    pickedIds={currentClassPickedIds}
+                    manualCalledIds={currentClassManualCalledIds}
+                    onSetPickedIds={handleSetPickedIds}
+                    onToggleManualCall={handleToggleManualCall}
+                    onAwardActivityPoints={awardStudentActivityPoints}
+                    onSetExactActivityScore={handleSetExactActivityScore}
+                    onAddStudent={addStudent}
+                    onRemoveStudent={removeStudent}
+                    onClearStudents={clearStudents}
+                    onSelectStudent={(s) => setSelectedStudentId(s.id)}
+                    selectedStudent={selectedStudent}
+                    isDarkMode={isDarkMode}
+                    activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
+                    onBatchSyncStudents={handleBatchSyncStudents}
+                    displayMode={wheelDisplayMode}
+                    onToggleDisplayMode={setWheelDisplayMode}
+                    onUpdateStudent={updateStudentDetail}
+                    classes={classes}
+                    activeClassId={activeClassId || ''}
+                  />
+                </aside>
+              </div>
+            )}
+
+            {/* Sub-Tab 2: មុខងារសប្បាយៗ (Fun Games / Activities) */}
+            {wheelSubTab === 'games' && (
+              <div className="flex-1 h-full overflow-hidden flex flex-col">
+                {funGameView === 'duck-race' ? (
+                  <DuckRaceGame
+                    students={currentClassStudents}
+                    pickedIds={currentClassPickedIds}
+                    manualCalledIds={currentClassManualCalledIds}
+                    onSetPickedIds={handleSetPickedIds}
+                    onAwardActivityPoints={awardStudentActivityPoints}
+                    onSetExactActivityScore={handleSetExactActivityScore}
+                    isDarkMode={isDarkMode}
+                    className={activeClass?.name || 'ថ្នាក់រៀន'}
+                    onSelectStudent={(s) => setSelectedStudentId(s.id)}
+                  />
+                ) : (
+                  <StudentLobby
+                    activeClassId={activeClassId}
+                    className={activeClass?.name || 'ថ្នាក់រៀន'}
+                    teacher={teacher}
+                    activeRoomId={activeRoomId}
+                    students={currentClassStudents}
+                    cards={cards}
+                    activeCardId={activeCardId}
+                    isDarkMode={isDarkMode}
+                    setActiveCardId={setActiveCardId}
+                    activeCardState={activeCardState}
+                    setActiveCardState={setActiveCardState}
+                    activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name}
+                    onNavigateToSmartNotes={() => setActiveTab('smart-notes')}
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Sub-Tab 3: Random Name Pickers! */}
+            {wheelSubTab === 'pickers' && (
+              <div className="flex-1 h-full overflow-hidden flex flex-col">
+                <RandomNamePickers
+                  students={currentClassStudents}
+                  pickedIds={currentClassPickedIds}
+                  manualCalledIds={currentClassManualCalledIds}
+                  onSetPickedIds={handleSetPickedIds}
+                  onToggleManualCall={handleToggleManualCall}
+                  onAwardActivityPoints={awardStudentActivityPoints}
+                  onSetExactActivityScore={handleSetExactActivityScore}
+                  isDarkMode={isDarkMode}
+                  className={activeClass?.name || 'ថ្នាក់រៀន'}
+                  onSelectStudent={(s) => setSelectedStudentId(s.id)}
+                />
+              </div>
+            )}
+
+            {/* Sub-Tab 4: Race Timers! */}
+            {wheelSubTab === 'races' && (
+              <div className="flex-1 h-full overflow-hidden flex flex-col">
+                <RaceTimersGame
+                  students={currentClassStudents}
+                  pickedIds={currentClassPickedIds}
+                  manualCalledIds={currentClassManualCalledIds}
+                  onSetPickedIds={handleSetPickedIds}
+                  onAwardActivityPoints={awardStudentActivityPoints}
+                  onSetExactActivityScore={handleSetExactActivityScore}
+                  isDarkMode={isDarkMode}
+                  className={activeClass?.name || 'ថ្នាក់រៀន'}
+                  onSelectStudent={(s) => setSelectedStudentId(s.id)}
+                />
+              </div>
+            )}
+          </div>
         )}
 
         {activeTab === 'quiz' && (
           <>
-            <aside className="basis-2/5 h-full shrink-0 hidden md:flex flex-col bg-slate-50 dark:bg-[#222222]">
+            <aside className="basis-2/5 h-full shrink-0 hidden md:flex flex-col bg-slate-50 dark:bg-[#272525]">
               {/* Quick Switcher between Spinning Wheel (Image 1 - Default) and Student List (Image 3) */}
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-[#333333] bg-white dark:bg-[#222222] shrink-0">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-[#333333] bg-white dark:bg-[#272525] shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-black text-slate-700 dark:text-slate-200">
-                    {quizLeftView === 'wheel' ? 'កងបង្វិលសិស្ស' : 'បញ្ជីឈ្មោះសិស្ស'}
+                    {quizLeftView === 'wheel' ? (language === 'km' ? 'កងបង្វិលសិស្ស' : 'Spinning Wheel') : (language === 'km' ? 'បញ្ជីឈ្មោះសិស្ស' : 'Student List')}
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                    {currentClassStudents.length} នាក់
+                    {currentClassStudents.length} {t('personsUnit', language)}
                   </span>
                 </div>
 
@@ -4021,10 +5042,10 @@ export default function App() {
                         ? 'bg-indigo-600 text-white shadow-xs'
                         : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
-                    title="បង្ហាញកងបង្វិល"
+                    title={language === 'km' ? 'បង្ហាញកងបង្វិល' : 'Show Spinning Wheel'}
                   >
                     <Compass className="w-3.5 h-3.5" />
-                    <span>កងបង្វិល</span>
+                    <span>{language === 'km' ? 'កងបង្វិល' : 'Wheel'}</span>
                   </button>
                   <button
                     type="button"
@@ -4034,10 +5055,10 @@ export default function App() {
                         ? 'bg-indigo-600 text-white shadow-xs'
                         : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
-                    title="បង្ហាញបញ្ជីឈ្មោះ"
+                    title={language === 'km' ? 'បង្ហាញបញ្ជីឈ្មោះ' : 'Show Student List'}
                   >
                     <UsersIcon className="w-3.5 h-3.5" />
-                    <span>បញ្ជី</span>
+                    <span>{language === 'km' ? 'បញ្ជី' : 'List'}</span>
                   </button>
                 </div>
               </div>
@@ -4061,6 +5082,8 @@ export default function App() {
                     setShowBulkInput={setShowWheelBulk}
                     isDarkMode={isDarkMode}
                     className={activeClass?.name || 'ថ្នាក់រៀន'}
+                    displayMode={wheelDisplayMode}
+                    onToggleDisplayMode={setWheelDisplayMode}
                   />
                 </div>
               ) : (
@@ -4081,6 +5104,11 @@ export default function App() {
                     isDarkMode={isDarkMode}
                     activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
                     onBatchSyncStudents={handleBatchSyncStudents}
+                    displayMode={wheelDisplayMode}
+                    onToggleDisplayMode={setWheelDisplayMode}
+                    onUpdateStudent={updateStudentDetail}
+                    classes={classes}
+                    activeClassId={activeClassId || ''}
                   />
                 </div>
               )}
@@ -4090,7 +5118,7 @@ export default function App() {
             <div className="w-[3px] bg-[#f97316] h-full hidden md:block shrink-0" />
 
             <section className={`flex-1 md:basis-3/5 h-full overflow-hidden flex flex-col ${
-              isDarkMode ? 'bg-[#0f172a]' : 'bg-slate-50'
+              isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'
             }`}>
               <QuizPanel
                 cards={cards}
@@ -4142,7 +5170,7 @@ export default function App() {
         )}
 
         {activeTab === 'groups' && (
-          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#0b0f19]' : 'bg-slate-50'}`}>
+          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
             <GroupDivider
               students={currentClassStudents}
               activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
@@ -4159,9 +5187,10 @@ export default function App() {
         )}
 
         {activeTab === 'stopwatch' && (
-          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#0b0f19]' : 'bg-slate-50'}`}>
+          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
             <StopwatchPanel
               isDarkMode={isDarkMode}
+              teacher={teacher}
               activeClassId={activeClassId || ''}
               className={activeClass?.name || 'ថ្នាក់រៀន'}
               onNavigateTab={(tab) => setActiveTab(tab as any)}
@@ -4170,7 +5199,7 @@ export default function App() {
         )}
 
         {activeTab === 'students' && (
-          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#0b0f19]' : 'bg-slate-50'}`}>
+          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
             <StudentManager
               students={students}
               classes={classes}
@@ -4184,6 +5213,13 @@ export default function App() {
               onBulkAddStudents={handleBulkAddStudents}
               onBatchSyncStudents={handleBatchSyncStudents}
               onSwitchClass={handleSwitchClass}
+              subjects={subjects}
+              activeSubjectId={activeSubjectId}
+              activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name || 'រូបវិទ្យា'}
+              onSelectSubject={handleSelectSubject}
+              onCreateSubject={handleCreateSubject}
+              onRenameSubject={handleRenameSubject}
+              onDeleteSubject={handleDeleteSubject}
             />
           </div>
         )}
@@ -4206,8 +5242,19 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'lessons' && (
+          <div className="flex-1 h-full overflow-hidden">
+            <LessonsPanel
+              activeClassId={activeClassId || ''}
+              activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
+              isDarkMode={isDarkMode}
+              teacher={teacher}
+            />
+          </div>
+        )}
+
         {activeTab === 'exams-room' && (
-          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#0b0f19]' : 'bg-slate-50'}`}>
+          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
             <ExamsPanel
               activeClassId={activeClassId || ''}
               activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
@@ -4215,6 +5262,10 @@ export default function App() {
               teacher={teacher}
               classes={classes}
               onSwitchClass={handleSwitchClass}
+              subjects={subjects}
+              activeSubjectId={activeSubjectId}
+              activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name || 'រូបវិទ្យា'}
+              onSelectSubject={handleSelectSubject}
             />
           </div>
         )}
@@ -4230,12 +5281,17 @@ export default function App() {
         isOpen={isLessonModalOpen}
         onClose={() => setIsLessonModalOpen(false)}
         onQuestionsGenerated={handleQuestionsGenerated}
+        activeClassName={activeClass?.name}
+        activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name}
       />
 
       <TeacherAuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
-        onLoginSuccess={(acc) => setTeacher(acc)}
+        onLoginSuccess={(acc) => {
+          restoreAccountLocalSnapshot(acc.id, acc.username, acc.email);
+          setTeacher(acc);
+        }}
         initialMode={authModalMode}
       />
 
@@ -4258,6 +5314,15 @@ export default function App() {
         currentName={classModalState.currentName}
         onClose={() => setClassModalState(prev => ({ ...prev, isOpen: false }))}
         onSave={handleSaveClassModal}
+        onDelete={() => {
+          if (classModalState.classId) {
+            const cls = classes.find(c => c.id === classModalState.classId);
+            setClassModalState(prev => ({ ...prev, isOpen: false }));
+            if (cls) {
+              handleRemoveClass({ stopPropagation: () => {} } as any, cls.id, cls.name);
+            }
+          }
+        }}
       />
 
       {/* Logout Confirmation Modal */}
@@ -4350,6 +5415,29 @@ export default function App() {
         onRestoreData={handleRestoreFullData}
         onShowToast={showToast}
         isDarkMode={isDarkMode}
+      />
+
+      {/* Google Sheets Synchronization & Auto-Backup Modal */}
+      <GoogleSheetsSyncModal
+        isOpen={isGoogleSheetsModalOpen}
+        onClose={() => {
+          setIsGoogleSheetsModalOpen(false);
+          setGoogleSheetsCustomPayload(null);
+        }}
+        className={googleSheetsCustomPayload?.className || classes.find(c => c.id === activeClassId)?.name || 'ថ្នាក់រៀន'}
+        classId={googleSheetsCustomPayload?.classId || activeClassId}
+        students={googleSheetsCustomPayload?.students || currentClassStudents}
+        selectedMonth={googleSheetsCustomPayload?.selectedMonth || 'តុលា'}
+        activeSubjectName={googleSheetsCustomPayload?.subjectName || subjects.find(s => s.id === activeSubjectId)?.name || 'រូបវិទ្យា'}
+        activeSubjectId={googleSheetsCustomPayload?.subjectId || activeSubjectId}
+        attendanceMap={googleSheetsCustomPayload?.attendanceMap}
+        attendanceReasons={googleSheetsCustomPayload?.attendanceReasons}
+        attendanceDate={googleSheetsCustomPayload?.attendanceDate}
+        initialSyncScores={googleSheetsCustomPayload?.syncScores}
+        initialSyncAttendance={googleSheetsCustomPayload?.syncAttendance}
+        initialSyncStatus={googleSheetsCustomPayload?.syncStatus}
+        allClasses={classes}
+        allSubjects={subjects}
       />
 
       {/* Keyboard Shortcuts Guide Modal */}
