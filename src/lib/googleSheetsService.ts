@@ -18,12 +18,12 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.file'
 ];
 
-export const DEFAULT_ATTENDANCE_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1o8FNNmT0NpNl2_BhB-_gntn25qThftcMtev__vbIeiY/edit?usp=sharing';
-export const DEFAULT_ATTENDANCE_SHEET_ID = '1o8FNNmT0NpNl2_BhB-_gntn25qThftcMtev__vbIeiY';
-export const DEFAULT_SCORES_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1f7eJTiTn-2cH_QRRH2PvfBXHUNjHV-EnZn_bzqdU2Xs/edit?usp=sharing';
-export const DEFAULT_SCORES_SHEET_ID = '1f7eJTiTn-2cH_QRRH2PvfBXHUNjHV-EnZn_bzqdU2Xs';
-export const DEFAULT_STATUS_SHEET_URL = 'https://docs.google.com/spreadsheets/d/13l52mkHKazDgHuMatpQaIhjyjTiYLjSZRCgliGRfpR8/edit?usp=sharing';
-export const DEFAULT_STATUS_SHEET_ID = '13l52mkHKazDgHuMatpQaIhjyjTiYLjSZRCgliGRfpR8';
+export const DEFAULT_ATTENDANCE_SHEET_URL = '';
+export const DEFAULT_ATTENDANCE_SHEET_ID = '';
+export const DEFAULT_SCORES_SHEET_URL = '';
+export const DEFAULT_SCORES_SHEET_ID = '';
+export const DEFAULT_STATUS_SHEET_URL = '';
+export const DEFAULT_STATUS_SHEET_ID = '';
 
 export const extractSpreadsheetId = (input: string): string => {
   if (!input) return '';

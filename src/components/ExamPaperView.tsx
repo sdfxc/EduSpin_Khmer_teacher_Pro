@@ -1,4 +1,5 @@
 import React from 'react';
+import { DEFAULT_MOEYS_LOGO_URL } from '../lib/driveUtils';
 import { AVAILABLE_FONTS, ExamQuestion, ExamSubject, ExamPaper, stripPrefix } from './ExamsPanel';
 import FormulaRenderer from './FormulaRenderer';
 
@@ -35,13 +36,11 @@ interface ExamPaperViewProps {
 }
 
 export const SovannaphumiLogoSVG: React.FC = () => (
-  <svg viewBox="0 0 100 100" className="w-12 h-12 pointer-events-none mx-auto drop-shadow-sm">
-    <circle cx="50" cy="50" r="46" fill="#0284c7" stroke="#1e40af" strokeWidth="3" />
-    <circle cx="50" cy="50" r="38" fill="#ffffff" stroke="#f59e0b" strokeWidth="1.5" />
-    <path d="M 50 18 L 60 38 L 82 38 L 65 52 L 72 74 L 50 60 L 28 74 L 35 52 L 18 38 L 40 38 Z" fill="#f59e0b" opacity="0.9" />
-    <circle cx="50" cy="50" r="14" fill="#1e40af" />
-    <text x="50" y="54" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="bold" fontFamily="sans-serif">SPS</text>
-  </svg>
+  <img
+    src={DEFAULT_MOEYS_LOGO_URL}
+    alt="MoEYS Logo"
+    className="w-12 h-12 object-contain pointer-events-none mx-auto drop-shadow-sm"
+  />
 );
 
 export const CambodianRoyalEmblemSVG: React.FC = () => (
@@ -71,7 +70,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
   logoText1 = 'សាលារៀនសុវណ្ណភូមិ',
   logoText2 = 'ទីតាំងផ្សារដីហុយ',
   customLogo = null,
-  imgSrc = '/sovannaphumi.png',
+  imgSrc = DEFAULT_MOEYS_LOGO_URL,
   imageFailed = false,
   onImageError,
   headerFont = 'Moul',

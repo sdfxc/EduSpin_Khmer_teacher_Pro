@@ -21,7 +21,7 @@ import SpinningWheel from './components/SpinningWheel';
 import GroupDivider from './components/GroupDivider';
 import StopwatchPanel from './components/StopwatchPanel';
 import StudentManager from './components/StudentManager';
-import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass, DEFAULT_CLOUD_TEACHER } from './types';
+import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass } from './types';
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded, isDemoClassObject, isDemoStudentObject, saveAccountLocalSnapshot, restoreAccountLocalSnapshot, migrateLegacyTeacherDataIfNeeded } from './lib/firebase';
@@ -41,7 +41,7 @@ import LessonsPanel from './components/lessons/LessonsPanel';
 import GoogleSheetsSyncModal from './components/GoogleSheetsSyncModal';
 import { BookOpen, FileSpreadsheet } from 'lucide-react';
 import { addActivityPointsToStudent, setActivityScoreForStudent, addGroupWorkPointsToStudent, getCurrentDateScoreSlot } from './lib/scoreUtils';
-import { GRADE_8K1_CLASS_ID } from './lib/grade8SeedData';
+const LEGACY_DEMO_CLASS_ID = 'class-grade-8k1';
 
 // Globally patch localStorage.setItem to gracefully handle QuotaExceededError and auto-sanitize
 function cleanupLocalStorageQuota() {
@@ -52,7 +52,7 @@ function cleanupLocalStorageQuota() {
       const key = localStorage.key(i);
       if (!key) continue;
 
-      if (key.endsWith(`_${GRADE_8K1_CLASS_ID}`)) {
+      if (key.endsWith(`_${LEGACY_DEMO_CLASS_ID}`)) {
         keysToRemove.push(key);
         continue;
       }
@@ -131,10 +131,6 @@ function getMigratedSubjects(loadedChapters: QuizChapter[]): { subjects: QuizSub
   return { subjects: defaultSubjects, activeSubjectId: 'subj-physics' };
 }
 
-const SAMPLE_STUDENTS: Record<string, Student[]> = {};
-
-const DEFAULT_CLASSES: ClassInfo[] = [];
-
 const sortClasses = (classList: ClassInfo[]): ClassInfo[] => {
   const clean = (classList || [])
     .filter(c => c && c.id && c.name && String(c.name).trim() !== '' && !(c as any).isDeleted && !isDemoClassObject(c))
@@ -180,29 +176,14 @@ function getInitialActiveTeacherAndClass() {
     } catch {}
   }
 
-  // If not logged in, but user connected Google Account (e.g. for Sheets), auto-restore teacher
-  if (!teacherObj) {
-    const connectedEmail = localStorage.getItem('google_sheets_connected_email');
-    if (connectedEmail && connectedEmail.includes('@')) {
-      const cleanId = `email_${connectedEmail.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
-      teacherObj = {
-        id: cleanId,
-        name: `លោកគ្រូ (${connectedEmail.split('@')[0]})`,
-        schoolName: 'សាលារៀនសុវណ្ណភូមិ',
-        username: connectedEmail.split('@')[0],
-        email: connectedEmail,
-        authProvider: 'google'
-      };
-      teacherId = cleanId;
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherObj));
-    }
-  }
-
-  const savedActiveId = (teacherId ? localStorage.getItem(`khmer_teacher_active_class_id_${teacherId}`) : null)
-    || localStorage.getItem('khmer_teacher_active_class_id')
-    || '';
-  const savedClassesRaw = (teacherId ? localStorage.getItem(`khmer_teacher_classes_${teacherId}`) : null)
-    || localStorage.getItem('khmer_teacher_classes');
+  // If a real user is logged in, preserve and load their own saved classes (with legacy fallback).
+  // If NO user is logged in, use isolated guest storage so no default or leaked user data appears.
+  const savedActiveId = teacherId
+    ? (localStorage.getItem(`khmer_teacher_active_class_id_${teacherId}`) || localStorage.getItem('khmer_teacher_active_class_id') || '')
+    : (localStorage.getItem('khmer_guest_active_class_id_v2') || '');
+  const savedClassesRaw = teacherId
+    ? (localStorage.getItem(`khmer_teacher_classes_${teacherId}`) || localStorage.getItem('khmer_teacher_classes'))
+    : localStorage.getItem('khmer_guest_classes_v2');
   let effectiveClassId = savedActiveId;
   let parsedClasses: ClassInfo[] = [];
   if (savedClassesRaw) {
@@ -927,7 +908,7 @@ export default function App() {
           }
         })();
       } else {
-        localStorage.setItem('khmer_teacher_classes', JSON.stringify(finalizedClasses));
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(finalizedClasses));
       }
       return finalizedClasses;
     });
@@ -958,7 +939,7 @@ export default function App() {
           }
         })();
       } else {
-        localStorage.setItem('khmer_teacher_classes', JSON.stringify(finalizedClasses));
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(finalizedClasses));
       }
       return finalizedClasses;
     });
@@ -996,7 +977,7 @@ export default function App() {
           }
         })();
       } else {
-        localStorage.setItem('khmer_teacher_classes', JSON.stringify(finalizedClasses));
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(finalizedClasses));
       }
       return finalizedClasses;
     });
@@ -1005,8 +986,8 @@ export default function App() {
   // Real-Time Cross-Device Synchronization for Teacher Profile and Classes
   useEffect(() => {
     if (!teacher) {
-      // Guest or local mode: Preserve and display local classes without auto-seeding demo classes
-      const localClassesRaw = localStorage.getItem('khmer_teacher_classes');
+      // Guest/logged-out mode: start completely empty unless user creates guest classes in this session
+      const localClassesRaw = localStorage.getItem('khmer_guest_classes_v2');
       const deletedSet = getDeletedClassIds();
       let localParsed: ClassInfo[] = [];
       if (localClassesRaw) {
@@ -1018,11 +999,11 @@ export default function App() {
         } catch {}
       }
       const sortedLocal = sortClasses(localParsed);
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedLocal));
+      localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(sortedLocal));
       setClasses(sortedLocal);
       setActiveClassId(curr => {
         if (curr && sortedLocal.some(c => c.id === curr)) return curr;
-        const lastActive = localStorage.getItem('khmer_teacher_active_class_id');
+        const lastActive = localStorage.getItem('khmer_guest_active_class_id_v2');
         if (lastActive && sortedLocal.some(c => c.id === lastActive)) return lastActive;
         return sortedLocal[0]?.id || '';
       });
@@ -1077,7 +1058,6 @@ export default function App() {
             });
             const mergedList = sortClasses(Array.from(mergedMap.values()));
             localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(mergedList));
-            localStorage.setItem('khmer_teacher_classes', JSON.stringify(mergedList));
             return mergedList;
           });
         }
@@ -1162,7 +1142,6 @@ export default function App() {
         });
 
         localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(sortedCloudClasses));
-        localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedCloudClasses));
         saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
 
         if (sortedCloudClasses.length > 0) {
@@ -1209,7 +1188,7 @@ export default function App() {
     if (teacher) {
       localStorage.setItem(`khmer_teacher_active_class_id_${teacher.id}`, activeClassId);
     } else {
-      localStorage.setItem('khmer_teacher_active_class_id', activeClassId);
+      localStorage.setItem('khmer_guest_active_class_id_v2', activeClassId);
     }
 
     if (!teacher) {
@@ -1515,9 +1494,9 @@ export default function App() {
     loadClassDetails();
   }, [activeClassId, teacher?.id]);
 
-  // Real-time Student Synchronization across all devices (PC, Mac, iPhone, Android, iPad)
+  // Real-time Student Synchronization across all devices (logged-in user only)
   useEffect(() => {
-    const effectiveTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const effectiveTeacherId = teacher?.id;
     if (!activeClassId || !effectiveTeacherId || isRestoringBackupRef.current) return;
     if (getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) return;
 
@@ -1756,7 +1735,7 @@ export default function App() {
     if (teacher) {
       localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(classes));
     } else {
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(classes));
+      localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(classes));
     }
   }, [classes, teacher]);
 
@@ -1922,10 +1901,10 @@ export default function App() {
     }
   }, [teacher, activeClassId, activeRoomId, chapters, subjects, activeSubjectId]);
 
-  // Helper to save student score updates to Firestore
+  // Helper to save student score updates to Firestore (logged-in user only)
   const saveStudentScore = useCallback(async (studentId: string, newScore: number) => {
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
-    if (activeClassId) {
+    const currentTeacherId = teacher?.id;
+    if (currentTeacherId && activeClassId) {
       try {
         await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId), {
           score: newScore
@@ -1974,7 +1953,7 @@ export default function App() {
 
   // Helper to award date-based activity points (5 points) into monthlyScores and total score
   const awardStudentActivityPoints = useCallback((studentId: string, points: number = 5) => {
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentTeacherId = teacher?.id;
     const currentStudents = studentsRef.current;
     const student = currentStudents.find(s => s.id === studentId);
     if (!student) return;
@@ -1988,17 +1967,19 @@ export default function App() {
       try {
         localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
       } catch {}
-      safeSetDoc(
-        doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
-        updatedStudent,
-        { merge: true }
-      ).catch(err => console.error("Cloud score sync error:", err));
+      if (currentTeacherId) {
+        safeSetDoc(
+          doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
+          updatedStudent,
+          { merge: true }
+        ).catch(err => console.error("Cloud score sync error:", err));
+      }
     }
   }, [activeClassId, teacher]);
 
   // Helper to set exact activity score directly for a student
   const handleSetExactActivityScore = useCallback((studentId: string, exactScore: number) => {
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentTeacherId = teacher?.id;
     const currentStudents = studentsRef.current;
     const student = currentStudents.find(s => s.id === studentId);
     if (!student) return;
@@ -2012,17 +1993,19 @@ export default function App() {
       try {
         localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
       } catch {}
-      safeSetDoc(
-        doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
-        updatedStudent,
-        { merge: true }
-      ).catch(err => console.error("Cloud score sync error:", err));
+      if (currentTeacherId) {
+        safeSetDoc(
+          doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId),
+          updatedStudent,
+          { merge: true }
+        ).catch(err => console.error("Cloud score sync error:", err));
+      }
     }
   }, [activeClassId, teacher]);
 
   // Helper to award group work points directly to students (adds to monthlyScores.groupWork)
   const awardStudentGroupWorkPoints = useCallback((studentIds: string[], points: number) => {
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentTeacherId = teacher?.id;
     const currentStudents = studentsRef.current;
     const changedStudents: Student[] = [];
 
@@ -2043,13 +2026,15 @@ export default function App() {
       try {
         localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(updatedList));
       } catch {}
-      changedStudents.forEach(st => {
-        safeSetDoc(
-          doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', st.id),
-          st,
-          { merge: true }
-        ).catch(err => console.error("Cloud group score sync error:", err));
-      });
+      if (currentTeacherId) {
+        changedStudents.forEach(st => {
+          safeSetDoc(
+            doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', st.id),
+            st,
+            { merge: true }
+          ).catch(err => console.error("Cloud group score sync error:", err));
+        });
+      }
     }
   }, [activeClassId, teacher]);
 
@@ -2212,7 +2197,7 @@ export default function App() {
           continue;
         }
         let targetId = origId;
-        if (origId === GRADE_8K1_CLASS_ID) {
+        if (origId === LEGACY_DEMO_CLASS_ID) {
           targetId = `class-restored-${Date.now()}-${idx}`;
           classIdRemap.set(origId, targetId);
         }
@@ -2355,15 +2340,16 @@ export default function App() {
         } else {
           localStorage.removeItem(`khmer_teacher_active_class_id_${currentTeacherId}`);
         }
-      }
-      if (teacher?.username) {
-        localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(restoredClasses));
-      }
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(restoredClasses));
-      if (targetClassId) {
-        localStorage.setItem('khmer_teacher_active_class_id', targetClassId);
+        if (teacher?.username) {
+          localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(restoredClasses));
+        }
       } else {
-        localStorage.removeItem('khmer_teacher_active_class_id');
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(restoredClasses));
+        if (targetClassId) {
+          localStorage.setItem('khmer_guest_active_class_id_v2', targetClassId);
+        } else {
+          localStorage.removeItem('khmer_guest_active_class_id_v2');
+        }
       }
 
       // 7. Update React state immediately for active class
@@ -3215,8 +3201,9 @@ export default function App() {
 
     if (teacher) {
       localStorage.setItem(`khmer_teacher_active_class_id_${teacher.id}`, classId);
+    } else {
+      localStorage.setItem('khmer_guest_active_class_id_v2', classId);
     }
-    localStorage.setItem('khmer_teacher_active_class_id', classId);
   };
 
   const handleOpenAddClass = () => {
@@ -3270,27 +3257,30 @@ export default function App() {
 
       const sortedClasses = sortClasses([...classes, newClass]);
       setClasses(sortedClasses);
-      if (teacher) {
+      if (teacher?.id) {
         localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(sortedClasses));
+      } else {
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(sortedClasses));
       }
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedClasses));
       
       handleSwitchClass(newClassId);
 
-      try {
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId), {
-          id: newClassId,
-          name: trimmed,
-          order: newOrder,
-          subjects: defaultSubjects,
-          activeSubjectId: defaultActiveSubjectId,
-          activeRoomId: defaultActiveRoomId,
-          pickedIds: [],
-          cards: [],
-          createdAt: new Date().toISOString()
-        }, { merge: true });
-      } catch (err) {
-        console.error('Failed to create class in Cloud:', err);
+      if (teacher?.id) {
+        try {
+          await safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', newClassId), {
+            id: newClassId,
+            name: trimmed,
+            order: newOrder,
+            subjects: defaultSubjects,
+            activeSubjectId: defaultActiveSubjectId,
+            activeRoomId: defaultActiveRoomId,
+            pickedIds: [],
+            cards: [],
+            createdAt: new Date().toISOString()
+          }, { merge: true });
+        } catch (err) {
+          console.error('Failed to create class in Cloud:', err);
+        }
       }
     } else if (classModalState.mode === 'rename' && classModalState.classId) {
       const targetId = classModalState.classId;
@@ -3298,19 +3288,18 @@ export default function App() {
       const sortedClasses = sortClasses(updatedClasses);
       setClasses(sortedClasses);
       
-      if (teacher) {
+      if (teacher?.id) {
         localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(sortedClasses));
-      }
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedClasses));
-      
-      const currentTeacherId = teacher?.id || 'local';
-      try {
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', targetId), {
-          id: targetId,
-          name: trimmed
-        }, { merge: true });
-      } catch (err) {
-        console.error("Failed to rename class in Cloud:", err);
+        try {
+          await safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', targetId), {
+            id: targetId,
+            name: trimmed
+          }, { merge: true });
+        } catch (err) {
+          console.error("Failed to rename class in Cloud:", err);
+        }
+      } else {
+        localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(sortedClasses));
       }
     }
   };
@@ -3331,7 +3320,7 @@ export default function App() {
         // 1. SYNCHRONOUSLY record in deletion registry & localStorage FIRST so onSnapshot never resurrects the deleted class!
         markClassAsDeleted(classId, currentTeacherId);
 
-        // 2. SYNCHRONOUSLY remove from React state and ALL localStorage class list keys
+        // 2. SYNCHRONOUSLY remove from React state and localStorage class list keys
         const updatedClasses = classes.filter(c => c.id !== classId && !isDemoClassObject(c));
         const sortedClasses = sortClasses(updatedClasses);
         setClasses(sortedClasses);
@@ -3341,13 +3330,14 @@ export default function App() {
           if (sortedClasses.length === 0) {
             localStorage.removeItem(`khmer_teacher_active_class_id_${teacher.id}`);
           }
-        }
-        if (teacher?.username) {
-          localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(sortedClasses));
-        }
-        localStorage.setItem('khmer_teacher_classes', JSON.stringify(sortedClasses));
-        if (sortedClasses.length === 0) {
-          localStorage.removeItem('khmer_teacher_active_class_id');
+          if (teacher?.username) {
+            localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(sortedClasses));
+          }
+        } else {
+          localStorage.setItem('khmer_guest_classes_v2', JSON.stringify(sortedClasses));
+          if (sortedClasses.length === 0) {
+            localStorage.removeItem('khmer_guest_active_class_id_v2');
+          }
         }
 
         // 3. SYNCHRONOUSLY clear all cached class data for this deleted class
@@ -3371,8 +3361,9 @@ export default function App() {
             setActiveClassId(nextClass.id);
             if (teacher?.id) {
               localStorage.setItem(`khmer_teacher_active_class_id_${teacher.id}`, nextClass.id);
+            } else {
+              localStorage.setItem('khmer_guest_active_class_id_v2', nextClass.id);
             }
-            localStorage.setItem('khmer_teacher_active_class_id', nextClass.id);
 
             try {
               const cachedStudents = localStorage.getItem(`students_class_${nextClass.id}`);
@@ -3466,22 +3457,26 @@ export default function App() {
       classId: fields.classId
     };
     
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentTeacherId = teacher?.id;
     if (fields.classId === activeClassId) {
-      try {
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', newStudent.id), newStudent);
-      } catch (err) {
-        console.error(err);
+      if (currentTeacherId) {
+        try {
+          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', newStudent.id), newStudent);
+        } catch (err) {
+          console.error(err);
+        }
       }
       setStudents(prev => {
         if (prev.some(s => s.id === newStudent.id)) return prev;
         return [...prev, newStudent];
       });
     } else {
-      try {
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', fields.classId, 'students', newStudent.id), newStudent);
-      } catch (err) {
-        console.error(err);
+      if (currentTeacherId) {
+        try {
+          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', fields.classId, 'students', newStudent.id), newStudent);
+        } catch (err) {
+          console.error(err);
+        }
       }
       const savedKey = `students_class_${fields.classId}`;
       const savedRaw = localStorage.getItem(savedKey);
@@ -3629,7 +3624,7 @@ export default function App() {
   }, [activeClassId, teacher, classes, students, selectedStudentId]);
 
   const updateStudentDetail = useCallback(async (id: string, fields: Partial<Student>) => {
-    const currentTeacherId = teacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const currentTeacherId = teacher?.id;
     const currentStudents = studentsRef.current;
     const studentToUpdate = currentStudents.find(s => s.id === id);
     if (!studentToUpdate) return;
@@ -3655,11 +3650,13 @@ export default function App() {
         }
       } catch {}
 
-      try {
-        await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id));
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent);
-      } catch (err) {
-        console.error(err);
+      if (currentTeacherId) {
+        try {
+          await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id));
+          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent);
+        } catch (err) {
+          console.error(err);
+        }
       }
 
       showToast(`បានផ្លាស់ប្ដូរថ្នាក់សិស្ស «${fields.name || studentToUpdate.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
@@ -3674,10 +3671,12 @@ export default function App() {
         } catch {}
       }
 
-      try {
-        await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id), updatedStudent);
-      } catch (err) {
-        console.error(err);
+      if (currentTeacherId && activeClassId) {
+        try {
+          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id), updatedStudent);
+        } catch (err) {
+          console.error(err);
+        }
       }
     }
   }, [activeClassId, teacher, showToast]);
@@ -3882,10 +3881,15 @@ export default function App() {
       saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
     }
 
-    // Clear logged in teacher session token (but DO NOT wipe khmer_teacher_classes_${teacher.id} or students_class_*!)
+    // Clear logged in teacher session token and guest cache (DO NOT wipe khmer_teacher_classes_${teacher.id} or students_class_*!)
     localStorage.removeItem('logged_in_teacher');
+    localStorage.removeItem('google_sheets_connected_email');
+    localStorage.removeItem('khmer_guest_classes_v2');
+    localStorage.removeItem('khmer_guest_active_class_id_v2');
+    localStorage.removeItem('khmer_teacher_classes');
+    localStorage.removeItem('khmer_teacher_active_class_id');
 
-    // Reset application states back to guest/logged-out state
+    // Reset application states back to empty logged-out state
     setTeacher(null);
     setClasses([]);
     setActiveClassId('');
@@ -3954,15 +3958,11 @@ export default function App() {
           title="ត្រឡប់ទៅទំព័រដើម (Home)"
         >
           <div className="w-9 h-9 sm:w-11 sm:h-11 flex items-center justify-center relative drop-shadow-xs shrink-0">
-            {teacher?.schoolLogoUrl ? (
-              <img 
-                src={teacher.schoolLogoUrl} 
-                alt="School Logo" 
-                className="w-9 h-9 sm:w-11 sm:h-11 object-contain rounded-xl select-none" 
-              />
-            ) : (
-              <SovannaphumiLogo className="w-9 h-9 sm:w-11 sm:h-11" />
-            )}
+            <SovannaphumiLogo
+              className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl"
+              src={teacher?.schoolLogoUrl}
+              alt={teacher?.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា'}
+            />
           </div>
           <div>
             <div className="flex items-center gap-1.5 sm:gap-2">
@@ -3972,8 +3972,8 @@ export default function App() {
               </h1>
             </div>
             <div className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-none flex items-center gap-1.5 mt-0.5 sm:mt-1">
-              <span className="truncate max-w-[110px] sm:max-w-[220px]" title={teacher?.schoolName || 'សាលារៀន'}>
-                {teacher ? (teacher.schoolName || 'មិនទាន់បញ្ចូលឈ្មោះសាលា') : 'សាលារៀនសុវណ្ណភូមិ'}
+              <span className="truncate max-w-[110px] sm:max-w-[220px]" title={teacher?.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា'}>
+                {teacher ? (teacher.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា') : 'ក្រសួងអប់រំ យុវជន និងកីឡា'}
               </span>
             </div>
           </div>

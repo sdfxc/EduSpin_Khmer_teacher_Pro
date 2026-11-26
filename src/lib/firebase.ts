@@ -533,7 +533,6 @@ export function restoreAccountLocalSnapshot(teacherId: string, username?: string
         } catch {}
       }
       localStorage.setItem(`khmer_teacher_classes_${teacherId}`, JSON.stringify(mergedClasses));
-      localStorage.setItem('khmer_teacher_classes', JSON.stringify(mergedClasses));
     }
 
     if (snapshot.perClassData && typeof snapshot.perClassData === 'object') {

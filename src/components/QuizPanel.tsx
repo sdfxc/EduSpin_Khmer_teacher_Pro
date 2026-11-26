@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight, Type } from 'lucide-react';
-import { formatGoogleDriveImageUrl, DEFAULT_GOOGLE_DRIVE_LOGO_LINK } from '../lib/driveUtils';
+import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, isLegacySchoolLogoUrl, getActiveSchoolLogoUrl } from '../lib/driveUtils';
 import { removeWhiteBackgroundFromDataUrl } from '../lib/imageUtils';
 import confetti from 'canvas-confetti';
 import { Question, QuizCard, Student, QuizRoom, QuizChapter, QuizSubject } from '../types';
@@ -343,26 +343,13 @@ export default function QuizPanel({
   const [localEditCards, setLocalEditCards] = useState<QuizCard[]>([]);
   const [selectedEditIndex, setSelectedEditIndex] = useState<number>(0);
 
-  // Sync copy of cards when edit modal is opened (pre-populate 1 starter card if empty)
+  // Sync copy of cards when edit modal is opened (keep empty if no questions exist)
   useEffect(() => {
     if (isEditQuestionsModalOpen) {
       if (cards.length > 0) {
         setLocalEditCards(JSON.parse(JSON.stringify(cards)));
       } else {
-        setLocalEditCards([
-          {
-            id: `card-${Date.now()}-${Math.random()}`,
-            number: 1,
-            isRevealed: false,
-            status: 'idle',
-            question: {
-              id: `q-${Date.now()}-${Math.random()}`,
-              text: 'សំណួរទី ១...',
-              options: ['ជម្រើសទី ១', 'ជម្រើសទី ២', 'ជម្រើសទី ៣', 'ជម្រើសទី ៤'],
-              correctIndex: 0
-            }
-          }
-        ]);
+        setLocalEditCards([]);
       }
       setSelectedEditIndex(0);
     }
@@ -555,9 +542,9 @@ export default function QuizPanel({
   const [customLogo, setCustomLogo] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('teacher_custom_logo');
-      if (saved && (saved.includes('1AHlIse7sV5KwQ9EOzhLl6ZPuJhvUz1km') || saved.includes('1dEG3MOdFHToMpHs6gm-B3VjUOaIvIlWf'))) {
-        localStorage.setItem('teacher_custom_logo', '/sovannaphumi.png');
-        return '/sovannaphumi.png';
+      if (saved && isLegacySchoolLogoUrl(saved)) {
+        localStorage.removeItem('teacher_custom_logo');
+        return null;
       }
       return saved || null;
     }
@@ -568,8 +555,18 @@ export default function QuizPanel({
   const [optionsLayout, setOptionsLayout] = useState<'inline' | 'stacked'>('inline');
   const [optionStyle, setOptionStyle] = useState<'khmer' | 'latin'>('khmer');
   const [highlightKey, setHighlightKey] = useState(false);
-  const [imgSrc, setImgSrc] = useState('/sovannaphumi.png');
+  const [imgSrc, setImgSrc] = useState(() => getActiveSchoolLogoUrl());
   const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    const syncProfileLogo = () => {
+      setCustomLogo(null);
+      setImgSrc(getActiveSchoolLogoUrl());
+      setImageFailed(false);
+    };
+    window.addEventListener('teacher-logo-updated', syncProfileLogo);
+    return () => window.removeEventListener('teacher-logo-updated', syncProfileLogo);
+  }, []);
 
   useEffect(() => {
     if (activeRoom) {
@@ -595,14 +592,11 @@ export default function QuizPanel({
   }, []);
 
   const SovannaphumiLogoSVG = () => (
-    <svg viewBox="0 0 120 120" className="w-16 h-16 pointer-events-none mx-auto" xmlns="http://www.w3.org/2000/svg">
-      <circle cx="60" cy="60" r="56" fill="#1e40af" stroke="#f59e0b" strokeWidth="2.5" />
-      <circle cx="60" cy="60" r="46" fill="#dc2626" stroke="#f59e0b" strokeWidth="1.5" />
-      <circle cx="60" cy="60" r="34" fill="#0284c7" stroke="#f59e0b" strokeWidth="1" />
-      <path d="M 45,55 L 60,40 L 75,55 L 75,70 C 75,75 60,82 60,82 C 60,82 45,75 45,70 Z" fill="#eab308" stroke="#ffffff" strokeWidth="1" />
-      <path d="M 48,58 C 52,56 58,56 60,60 C 62,56 68,56 72,58 M 48,64 C 52,62 58,62 60,66 C 62,62 68,62 72,64" stroke="#101827" strokeWidth="1" fill="none" />
-      <circle cx="60" cy="60" r="24" fill="none" stroke="#f59e0b" strokeWidth="1" strokeDasharray="3,1.5" />
-    </svg>
+    <img
+      src={DEFAULT_MOEYS_LOGO_URL}
+      alt="MoEYS Logo"
+      className="w-16 h-16 object-contain pointer-events-none mx-auto"
+    />
   );
 
   const getOptionPrefix = (index: number) => {
@@ -3670,14 +3664,16 @@ export default function QuizPanel({
                           <button
                             type="button"
                             onClick={() => {
-                              setCustomLogo('/sovannaphumi.png');
-                              localStorage.setItem('teacher_custom_logo', '/sovannaphumi.png');
+                              setCustomLogo(null);
+                              localStorage.removeItem('teacher_custom_logo');
+                              setImgSrc(DEFAULT_MOEYS_LOGO_URL);
+                              setImageFailed(false);
                             }}
                             className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                            title="កំណត់យក Logo សាលារៀនសុវណ្ណភូមិពី Google Drive ស្វ័យប្រវត្តិ"
+                            title="កំណត់យកឡូហ្គោក្រសួងអប់រំ យុវជន និងកីឡា (MoEYS) លំនាំដើម"
                           >
                             <Sparkles className="w-3 h-3 text-amber-500" />
-                            <span>ប្រើ Logo សុវណ្ណភូមិ (Google Drive)</span>
+                            <span>ប្រើឡូហ្គោ MoEYS លំនាំដើម</span>
                           </button>
                         </div>
 
@@ -4141,11 +4137,11 @@ export default function QuizPanel({
                           ) : (
                             <img
                               src={imgSrc}
-                              alt="Sovannphomi Logo"
+                              alt="School Logo"
                               className="w-12 h-12 object-contain pointer-events-none mx-auto"
                               onError={() => {
-                                if (imgSrc === '/Sovannphomi.png') {
-                                  setImgSrc('/sovannaphumi.png');
+                                if (imgSrc !== DEFAULT_MOEYS_LOGO_URL) {
+                                  setImgSrc(DEFAULT_MOEYS_LOGO_URL);
                                 } else {
                                   setImageFailed(true);
                                 }
@@ -4353,11 +4349,11 @@ export default function QuizPanel({
               ) : (
                 <img 
                   src={imgSrc} 
-                  alt="Sovannphomi Logo" 
+                  alt="School Logo" 
                   className="w-16 h-16 object-contain pointer-events-none mx-auto"
                   onError={() => {
-                    if (imgSrc === '/Sovannphomi.png') {
-                      setImgSrc('/sovannaphumi.png');
+                    if (imgSrc !== DEFAULT_MOEYS_LOGO_URL) {
+                      setImgSrc(DEFAULT_MOEYS_LOGO_URL);
                     } else {
                       setImageFailed(true);
                     }

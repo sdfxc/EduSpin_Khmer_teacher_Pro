@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -23,7 +23,7 @@ import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, safeSetDoc, saveTeacherToLocalRegistry } from '../lib/firebase';
 import { compressAndResizeImage } from '../lib/imageUtils';
-import { formatGoogleDriveImageUrl } from '../lib/driveUtils';
+import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, isLegacySchoolLogoUrl } from '../lib/driveUtils';
 import { useImageDropAndPaste } from '../lib/useImageDropAndPaste';
 import { useConfirm } from '../context/ConfirmContext.tsx';
 import { useLanguage } from '../context/LanguageContext';
@@ -48,7 +48,9 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
   const [imageTab, setImageTab] = useState<'avatar' | 'schoolLogo'>('avatar');
   
   const [avatarUrl, setAvatarUrl] = useState<string>(teacher.avatarUrl || '');
-  const [schoolLogoUrl, setSchoolLogoUrl] = useState<string>(teacher.schoolLogoUrl || '');
+  const [schoolLogoUrl, setSchoolLogoUrl] = useState<string>(
+    teacher.schoolLogoUrl && !isLegacySchoolLogoUrl(teacher.schoolLogoUrl) ? teacher.schoolLogoUrl : ''
+  );
   const [name, setName] = useState<string>(teacher.name || '');
   const [schoolName, setSchoolName] = useState<string>(teacher.schoolName || '');
   const [gender, setGender] = useState<'ប្រុស' | 'ស្រី'>(() => {
@@ -64,6 +66,21 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Sync state whenever the profile modal opens so teachers always see the latest saved logo & details
+  useEffect(() => {
+    if (isOpen) {
+      setAvatarUrl(teacher.avatarUrl || '');
+      setSchoolLogoUrl(
+        teacher.schoolLogoUrl && !isLegacySchoolLogoUrl(teacher.schoolLogoUrl) ? teacher.schoolLogoUrl : ''
+      );
+      setName(teacher.name || '');
+      setSchoolName(teacher.schoolName || '');
+      setSubjects(teacher.subjects || '');
+      setStatusMsg(null);
+      setLinkInput('');
+    }
+  }, [isOpen, teacher]);
 
   // Keep a ref to the active tab so the drop/paste callback always targets the current tab
   const activeTabRef = useRef<'avatar' | 'schoolLogo'>('avatar');
@@ -191,8 +208,8 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       title: gender === 'ស្រី' ? 'អ្នកគ្រូ' : 'លោកគ្រូ',
       schoolName: schoolName.trim(),
       subjects: subjects.trim(),
-      avatarUrl: avatarUrl.trim() || undefined,
-      schoolLogoUrl: schoolLogoUrl.trim() || undefined,
+      avatarUrl: avatarUrl.trim(),
+      schoolLogoUrl: schoolLogoUrl.trim(),
     };
     localStorage.setItem('teacher_gender', gender);
     localStorage.setItem('khmer_teacher_gender', gender);
@@ -200,7 +217,9 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
     try {
       // 1. Save to local storage & local registry immediately
       localStorage.setItem('logged_in_teacher', JSON.stringify(updatedTeacher));
+      localStorage.removeItem('teacher_custom_logo');
       saveTeacherToLocalRegistry(updatedTeacher);
+      window.dispatchEvent(new Event('teacher-logo-updated'));
 
       // 2. Immediately update parent state so UI reacts instantly
       onUpdateTeacher(updatedTeacher);
@@ -367,19 +386,17 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                     )}
                   </div>
                 ) : (
-                  // Square/Rounded School Logo Preview
+                  // Square/Rounded School Logo Preview (defaults to MoEYS emblem)
                   <div className="w-24 h-24 rounded-2xl overflow-hidden border-4 border-white dark:border-slate-800 shadow-md bg-white dark:bg-slate-900 border-indigo-100 flex flex-col items-center justify-center text-indigo-600 relative p-1.5">
-                    {schoolLogoUrl ? (
-                      <img 
-                        src={schoolLogoUrl} 
-                        alt="School Logo Preview" 
-                        className="w-full h-full object-contain select-none"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center justify-center text-slate-400">
-                        <School className="w-10 h-10 text-indigo-500" />
-                        <span className="text-[9px] font-bold mt-1 text-slate-500">{language === 'km' ? 'គ្មានឡូហ្គោ' : 'No Logo'}</span>
-                      </div>
+                    <img 
+                      src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} 
+                      alt={schoolLogoUrl ? 'School Logo Preview' : 'MoEYS Default Logo'} 
+                      className="w-full h-full object-contain select-none"
+                    />
+                    {!schoolLogoUrl && (
+                      <span className="absolute bottom-0.5 inset-x-1 text-center bg-indigo-600/90 text-white text-[8px] font-black rounded-md py-0.5 leading-none">
+                        MoEYS
+                      </span>
                     )}
 
                     {isProcessing && (
@@ -492,10 +509,14 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       className="px-2.5 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl text-xs font-bold flex items-center gap-1 border border-red-200 dark:border-red-900/50 cursor-pointer transition-all"
                       title={imageTab === 'avatar' 
                         ? (language === 'km' ? 'លុបរូបភាព Profile ចេញ' : 'Remove profile picture') 
-                        : (language === 'km' ? 'លុបឡូហ្គោសាលាចេញ' : 'Remove school logo')}
+                        : (language === 'km' ? 'ប្រើឡូហ្គោ MoEYS លំនាំដើមវិញ' : 'Reset to default MoEYS logo')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>{language === 'km' ? 'លុបរូប' : 'Remove'}</span>
+                      <span>
+                        {imageTab === 'avatar'
+                          ? (language === 'km' ? 'លុបរូប' : 'Remove')
+                          : (language === 'km' ? 'ប្រើ MoEYS វិញ' : 'Reset to MoEYS')}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -617,21 +638,19 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                     </button>
                   </label>
                   <div className="flex items-center gap-2">
-                    {schoolLogoUrl && (
-                      <div 
-                        onClick={() => setImageTab('schoolLogo')}
-                        className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white p-0.5 shrink-0 cursor-pointer shadow-xs"
-                        title={language === 'km' ? 'ចុចដើម្បីប្ដូរឡូហ្គោសាលារៀន' : 'Click to change school logo'}
-                      >
-                        <img src={schoolLogoUrl} alt="School Logo" className="w-full h-full object-contain" />
-                      </div>
-                    )}
+                    <div 
+                      onClick={() => setImageTab('schoolLogo')}
+                      className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white p-0.5 shrink-0 cursor-pointer shadow-xs"
+                      title={language === 'km' ? 'ចុចដើម្បីប្ដូរឡូហ្គោសាលារៀន' : 'Click to change school logo'}
+                    >
+                      <img src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} alt="School Logo" className="w-full h-full object-contain" />
+                    </div>
                     <input
                       type="text"
                       value={schoolName}
                       onChange={(e) => setSchoolName(e.target.value)}
                       className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800 dark:text-white"
-                      placeholder={language === 'km' ? 'ឧ. សាលារៀនសុវណ្ណភូមិ' : 'e.g. Sovannaphumi School'}
+                      placeholder={language === 'km' ? 'បញ្ចូលឈ្មោះសាលារៀន...' : 'Enter school name...'}
                     />
                   </div>
                 </div>

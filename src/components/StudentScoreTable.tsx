@@ -16,8 +16,7 @@ import {
   getGoogleSheetsAccessToken,
   requestGoogleSheetsAccess,
   getConnectedGoogleEmail,
-  triggerDebouncedSheetsAutoSync,
-  DEFAULT_SCORES_SHEET_URL
+  triggerDebouncedSheetsAutoSync
 } from '../lib/googleSheetsService';
 
 export type SortMode = 'default' | 'id' | 'name' | 'score-desc' | 'score-asc' | 'rank-asc' | 'avg-desc' | 'avg-asc';
@@ -123,12 +122,12 @@ export function StudentScoreTable({
     url?: string;
   }>(() => {
     const lastTime = localStorage.getItem(`sheets_last_sync_time_${activeClassId}`);
-    const lastUrl = localStorage.getItem(`sheets_last_sync_url_${activeClassId}`) || DEFAULT_SCORES_SHEET_URL;
+    const lastUrl = localStorage.getItem(`sheets_last_sync_url_${activeClassId}`) || '';
     const hasToken = !!getGoogleSheetsAccessToken();
     return {
       status: hasToken ? (lastTime ? 'synced' : 'idle') : 'needs_auth',
       time: lastTime || undefined,
-      url: lastUrl
+      url: lastUrl || undefined
     };
   });
 
@@ -966,9 +965,9 @@ export function StudentScoreTable({
               <RotateCcw className="w-3.5 h-3.5 animate-spin text-amber-600" />
               <span>កំពុង Auto-Sync ទៅ Sheets...</span>
             </div>
-          ) : autoSyncState.status === 'synced' ? (
+          ) : autoSyncState.status === 'synced' && autoSyncState.url ? (
             <a
-              href={autoSyncState.url || DEFAULT_SCORES_SHEET_URL}
+              href={autoSyncState.url}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-black shadow-xs transition-all cursor-pointer"

@@ -41,13 +41,12 @@ import {
   Image as ImageIcon,
   Square
 } from 'lucide-react';
-import { formatGoogleDriveImageUrl, DEFAULT_GOOGLE_DRIVE_LOGO_LINK } from '../lib/driveUtils';
+import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, isLegacySchoolLogoUrl, getActiveSchoolLogoUrl } from '../lib/driveUtils';
 import { removeWhiteBackgroundFromDataUrl } from '../lib/imageUtils';
 import { useLanguage } from '../context/LanguageContext';
 import { generateQuestions, stopGenerateQuestions, FileData } from '../lib/gemini';
 import { appToast } from '../lib/toast';
 import { useConfirm } from '../context/ConfirmContext.tsx';
-import { PREBUILT_LESSONS } from '../lib/templates';
 import { Question, ClassInfo, QuizSubject } from '../types';
 import FormulaRenderer, { renderFormulaToHtml, preprocessText } from './FormulaRenderer';
 import ExamPaperView from './ExamPaperView';
@@ -487,9 +486,9 @@ export default function ExamsPanel({
   const [customLogo, setCustomLogo] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('teacher_custom_logo');
-      if (saved && (saved.includes('1AHlIse7sV5KwQ9EOzhLl6ZPuJhvUz1km') || saved.includes('1dEG3MOdFHToMpHs6gm-B3VjUOaIvIlWf'))) {
-        localStorage.setItem('teacher_custom_logo', '/sovannaphumi.png');
-        return '/sovannaphumi.png';
+      if (saved && isLegacySchoolLogoUrl(saved)) {
+        localStorage.removeItem('teacher_custom_logo');
+        return null;
       }
       return saved || null;
     }
@@ -500,8 +499,18 @@ export default function ExamsPanel({
   const [optionsLayout, setOptionsLayout] = useState<'inline' | 'stacked'>('inline');
   const [optionStyle, setOptionStyle] = useState<'khmer' | 'latin'>('khmer');
   const [highlightKey, setHighlightKey] = useState(false);
-  const [imgSrc, setImgSrc] = useState('/sovannaphumi.png');
+  const [imgSrc, setImgSrc] = useState(() => getActiveSchoolLogoUrl());
   const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    const syncProfileLogo = () => {
+      setCustomLogo(null);
+      setImgSrc(getActiveSchoolLogoUrl());
+      setImageFailed(false);
+    };
+    window.addEventListener('teacher-logo-updated', syncProfileLogo);
+    return () => window.removeEventListener('teacher-logo-updated', syncProfileLogo);
+  }, []);
 
   const activeSubject = activeExam?.subjects.find(s => s.id === activeSubjectId) || activeExam?.subjects[0];
 
@@ -1105,15 +1114,7 @@ export default function ExamsPanel({
     const newSubject: ExamSubject = {
       id: newSubId,
       name: customSubjectName.trim(),
-      questions: [
-        {
-          id: `eq-sc-${Date.now()}`,
-          text: `សំណួរទី ១ សម្រាប់មុខវិជ្ជា ${customSubjectName.trim()}`,
-          options: ['ជម្រើសទី ១', 'ជម្រើសទី ២', 'ជម្រើសទី ៣', 'ជម្រើសទី ៤'],
-          correctIndex: 0,
-          points: 2
-        }
-      ]
+      questions: []
     };
 
     const updated = exams.map(e => {
@@ -1168,23 +1169,14 @@ export default function ExamsPanel({
     });
   };
 
-  // Edit questions handler - open modal (auto-creates exam/subject if none exists yet)
+  // Edit questions handler - open modal (auto-creates empty exam/subject if none exists yet)
   const openQuestionsEditor = () => {
-    const starterQuestion: ExamQuestion = {
-      id: `eq-added-${Date.now()}-${Math.random()}`,
-      text: 'សំណួរទី ១...',
-      options: ['ជម្រើសចម្លើយ ទី ១', 'ជម្រើសចម្លើយ ទី ២', 'ជម្រើសចម្លើយ ទី ៣', 'ជម្រើសចម្លើយ ទី ៤'],
-      correctIndex: 0,
-      points: 2,
-      category: 'choice'
-    };
-
     if (!activeExam) {
       const initialSubName = propActiveSubjectName || expertAiSubject || 'គណិតវិទ្យា';
       const defaultSub: ExamSubject = {
         id: `sub-init-${Date.now()}`,
         name: initialSubName,
-        questions: [starterQuestion]
+        questions: []
       };
       const autoExam: ExamPaper = {
         id: `exam-${Date.now()}`,
@@ -1201,7 +1193,7 @@ export default function ExamsPanel({
       saveState(updated);
       setSelectedExamId(autoExam.id);
       setActiveSubjectId(defaultSub.id);
-      setLocalQuestions([starterQuestion]);
+      setLocalQuestions([]);
       setSelectedQIndex(0);
       setIsEditQuestionsOpen(true);
       return;
@@ -1224,7 +1216,7 @@ export default function ExamsPanel({
     setActiveSubjectId(actSub.id);
     const initialQuestions = actSub.questions && actSub.questions.length > 0
       ? JSON.parse(JSON.stringify(actSub.questions))
-      : [starterQuestion];
+      : [];
     setLocalQuestions(initialQuestions);
     setSelectedQIndex(0);
     setIsEditQuestionsOpen(true);
@@ -3293,11 +3285,11 @@ export default function ExamsPanel({
   };
 
   const SovannaphumiLogoSVG = () => (
-    <svg viewBox="0 0 100 100" className="w-12 h-12 mx-auto">
-      <circle cx="50" cy="50" r="45" fill="#f8fafc" stroke="#1e40af" strokeWidth="3" />
-      <circle cx="50" cy="50" r="38" fill="#0284c7" />
-      <text x="50" y="55" textAnchor="middle" fill="#ffffff" fontSize="14" fontWeight="900" fontFamily="sans-serif">SPS</text>
-    </svg>
+    <img
+      src={DEFAULT_MOEYS_LOGO_URL}
+      alt="MoEYS Logo"
+      className="w-12 h-12 object-contain mx-auto pointer-events-none"
+    />
   );
 
   const filteredExams = exams.filter(e => e.type === activeType);
@@ -4070,11 +4062,11 @@ export default function ExamsPanel({
                           ) : (
                             <img
                               src={imgSrc}
-                              alt="Sovannphomi Logo"
+                              alt="School Logo"
                               className="w-12 h-12 object-contain pointer-events-none mx-auto"
                               onError={() => {
-                                if (imgSrc === '/Sovannphomi.png') {
-                                  setImgSrc('/sovannaphumi.png');
+                                if (imgSrc !== DEFAULT_MOEYS_LOGO_URL) {
+                                  setImgSrc(DEFAULT_MOEYS_LOGO_URL);
                                 } else {
                                   setImageFailed(true);
                                 }
@@ -5261,28 +5253,6 @@ export default function ExamsPanel({
                       </div>
                     </div>
 
-                    {/* Prebuilt Lesson Selector */}
-                    <div className="md:col-span-3">
-                      <label className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase block mb-1">
-                        {language === 'km' ? 'ជ្រើសរើសមេរៀនគំរូ (Select Prebuilt Lesson)' : 'Select Prebuilt Lesson'}
-                      </label>
-                      <select
-                        className="w-full px-3 py-2 border rounded-xl text-xs font-bold dark:bg-slate-900 border-slate-200 dark:border-slate-800 dark:text-white"
-                        onChange={(e) => {
-                          const lesson = PREBUILT_LESSONS.find(l => l.id === e.target.value);
-                          if (lesson) {
-                            setExpertAiChapter(lesson.title);
-                            setExpertAiLesson(lesson.description);
-                          }
-                        }}
-                      >
-                        <option value="">{language === 'km' ? '-- ជ្រើសរើស --' : '-- Select --'}</option>
-                        {PREBUILT_LESSONS.map(l => (
-                          <option key={l.id} value={l.id}>{l.title}</option>
-                        ))}
-                      </select>
-                    </div>
-
                     {/* Chapter & Lesson Row */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 bg-slate-50/80 dark:bg-slate-950/40 rounded-2xl border border-slate-200 dark:border-slate-800/80 md:col-span-3">
                       <div>
@@ -6366,14 +6336,16 @@ export default function ExamsPanel({
                           <button
                             type="button"
                             onClick={() => {
-                              setCustomLogo('/sovannaphumi.png');
-                              localStorage.setItem('teacher_custom_logo', '/sovannaphumi.png');
+                              setCustomLogo(null);
+                              localStorage.removeItem('teacher_custom_logo');
+                              setImgSrc(DEFAULT_MOEYS_LOGO_URL);
+                              setImageFailed(false);
                             }}
                             className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                            title="កំណត់យក Logo សាលារៀនសុវណ្ណភូមិពី Google Drive ស្វ័យប្រវត្តិ"
+                            title="កំណត់យកឡូហ្គោក្រសួងអប់រំ យុវជន និងកីឡា (MoEYS) លំនាំដើម"
                           >
                             <Sparkles className="w-3 h-3 text-amber-500" />
-                            <span>ប្រើ Logo សុវណ្ណភូមិ (Google Drive)</span>
+                            <span>ប្រើឡូហ្គោ MoEYS លំនាំដើម</span>
                           </button>
                         </div>
 
@@ -6594,8 +6566,8 @@ export default function ExamsPanel({
                         imgSrc={imgSrc}
                         imageFailed={imageFailed}
                         onImageError={() => {
-                          if (imgSrc === '/Sovannphomi.png') {
-                            setImgSrc('/sovannaphumi.png');
+                          if (imgSrc !== DEFAULT_MOEYS_LOGO_URL) {
+                            setImgSrc(DEFAULT_MOEYS_LOGO_URL);
                           } else {
                             setImageFailed(true);
                           }
@@ -6732,8 +6704,8 @@ export default function ExamsPanel({
           imgSrc={imgSrc}
           imageFailed={imageFailed}
           onImageError={() => {
-            if (imgSrc === '/Sovannphomi.png') {
-              setImgSrc('/sovannaphumi.png');
+            if (imgSrc !== DEFAULT_MOEYS_LOGO_URL) {
+              setImgSrc(DEFAULT_MOEYS_LOGO_URL);
             } else {
               setImageFailed(true);
             }

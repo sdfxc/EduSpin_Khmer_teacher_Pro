@@ -6,7 +6,7 @@ import {
   UserCheck, Trophy, Medal, Star, Flame, ArrowUpDown, RotateCcw, CheckCircle2, ChevronUp, ChevronDown,
   Camera, ArrowUpAZ, Hash, UserX, Clock, FileText, Share2, BookOpen, Check, X, ExternalLink
 } from 'lucide-react';
-import { Student, ClassInfo, TeacherAccount, isStudentInClass, QuizSubject, DEFAULT_CLOUD_TEACHER } from '../types';
+import { Student, ClassInfo, TeacherAccount, isStudentInClass, QuizSubject } from '../types';
 import { KHMER_MONTHS, getStudentTotalScoreForSubject } from '../lib/scoreUtils';
 import * as XLSX from 'xlsx';
 import { StudentQuickEditModal } from './StudentQuickEditModal';
@@ -23,8 +23,7 @@ import {
   getGoogleSheetsAccessToken,
   requestGoogleSheetsAccess,
   triggerDebouncedSheetsAutoSync,
-  subscribeSheetsConfigFromCloud,
-  DEFAULT_ATTENDANCE_SHEET_URL
+  subscribeSheetsConfigFromCloud
 } from '../lib/googleSheetsService';
 
 interface StudentManagerProps {
@@ -152,14 +151,14 @@ export default function StudentManager({
     setIsDeleteSubjectModalOpen(false);
   };
 
-  const effectiveTeacher = useMemo<TeacherAccount>(() => {
+  const effectiveTeacher = useMemo<TeacherAccount | null>(() => {
     if (teacher && teacher.id) return teacher;
     try {
       const saved = localStorage.getItem('logged_in_teacher');
       const parsed = saved ? JSON.parse(saved) : null;
       if (parsed && parsed.id) return parsed;
     } catch {}
-    return DEFAULT_CLOUD_TEACHER;
+    return null;
   }, [teacher]);
 
   const handleExportAttendanceExcel = () => {
@@ -433,12 +432,12 @@ export default function StudentManager({
     error?: string;
   }>(() => {
     const lastTime = localStorage.getItem(`sheets_last_sync_time_${effectiveClassId}`);
-    const lastUrl = localStorage.getItem(`sheets_last_sync_url_${effectiveClassId}`) || DEFAULT_ATTENDANCE_SHEET_URL;
+    const lastUrl = localStorage.getItem(`sheets_last_sync_url_${effectiveClassId}`) || '';
     const hasToken = !!getGoogleSheetsAccessToken();
     return {
       status: hasToken ? (lastTime ? 'synced' : 'idle') : 'needs_auth',
       time: lastTime || undefined,
-      url: lastUrl
+      url: lastUrl || undefined
     };
   });
 
@@ -458,9 +457,9 @@ export default function StudentManager({
     return () => window.removeEventListener('sheets-auto-sync-status', handleStatusEvt);
   }, []);
 
-  // Cross-device Google Sheets configuration sync (Laptop <-> Phone <-> iPad)
+  // Cross-device Google Sheets configuration sync (Laptop <-> Phone <-> iPad) for logged-in user only
   useEffect(() => {
-    const teacherIdToUse = effectiveTeacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const teacherIdToUse = effectiveTeacher?.id;
     if (!teacherIdToUse || !currentClassIdForAttendance || currentClassIdForAttendance === 'default') return;
 
     const unsub = subscribeSheetsConfigFromCloud(teacherIdToUse, currentClassIdForAttendance, (cfg) => {
@@ -537,7 +536,7 @@ export default function StudentManager({
     targetRecords = currentClassAttendance,
     targetReasons = currentClassReasons
   ) => {
-    const teacherIdToUse = effectiveTeacher?.id || DEFAULT_CLOUD_TEACHER.id;
+    const teacherIdToUse = effectiveTeacher?.id;
     if (teacherIdToUse && currentClassIdForAttendance && currentClassIdForAttendance !== 'default') {
       try {
         const d = new Date(attendanceDate);
@@ -1990,9 +1989,9 @@ export default function StudentManager({
                     <RotateCcw className="w-3.5 h-3.5 animate-spin text-amber-600" />
                     <span>កំពុង Auto-Sync ទៅ Sheets...</span>
                   </div>
-                ) : autoSyncState.status === 'synced' ? (
+                ) : autoSyncState.status === 'synced' && autoSyncState.url ? (
                   <a
-                    href={autoSyncState.url || DEFAULT_ATTENDANCE_SHEET_URL}
+                    href={autoSyncState.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-black shadow-xs transition-all cursor-pointer"

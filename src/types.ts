@@ -121,16 +121,6 @@ export interface TeacherAccount {
   title?: 'លោកគ្រូ' | 'អ្នកគ្រូ';
 }
 
-export const DEFAULT_CLOUD_TEACHER: TeacherAccount = {
-  id: 'kheng.kheyz',
-  name: 'ខេង ឌី',
-  schoolName: 'សាលារៀនសុវណ្ណភូមិទីតាំងផ្សារដីហុយ',
-  username: 'kheng.kheyz',
-  email: 'khengkhey835@gmail.com',
-  subjects: 'រូបវិទ្យា',
-  authProvider: 'google'
-};
-
 export interface GroupMember extends Student {
   assignedRole?: 'ប្រធាន' | 'អនុប្រធាន' | 'សមាជិក';
   groupScore?: number;

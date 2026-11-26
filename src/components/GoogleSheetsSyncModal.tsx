@@ -28,10 +28,7 @@ import {
   getConnectedGoogleEmail,
   clearGoogleSheetsAuth,
   saveSheetsConfigToCloud,
-  subscribeSheetsConfigFromCloud,
-  DEFAULT_ATTENDANCE_SHEET_URL,
-  DEFAULT_SCORES_SHEET_URL,
-  DEFAULT_STATUS_SHEET_URL
+  subscribeSheetsConfigFromCloud
 } from '../lib/googleSheetsService';
 import { auth } from '../lib/firebase';
 import confetti from 'canvas-confetti';
@@ -141,22 +138,18 @@ export default function GoogleSheetsSyncModal({
     if (isOpen) {
       const email = getConnectedGoogleEmail();
       setConnectedEmail(email);
-      setGmailInput(email || 'khengkhey835@gmail.com');
+      setGmailInput(email || '');
       setErrorMessage('');
       setSyncProgress(0);
       setSyncStatusText('');
-
-      const defaultScores = 'https://docs.google.com/spreadsheets/d/1f7eJTiTn-2cH_QRRH2PvfBXHUNjHV-EnZn_bzqdU2Xs/edit?usp=sharing';
-      const defaultAttendance = 'https://docs.google.com/spreadsheets/d/1o8FNNmT0NpNl2_BhB-_gntn25qThftcMtev__vbIeiY/edit?usp=sharing';
-      const defaultStatus = 'https://docs.google.com/spreadsheets/d/13l52mkHKazDgHuMatpQaIhjyjTiYLjSZRCgliGRfpR8/edit?usp=sharing';
 
       const scoresKey = `google_sheets_id_scores_${selectedClassId || 'default'}_${effectiveSubjectId || 'general'}`;
       const attKey = `google_sheets_id_attendance_${selectedClassId || 'default'}_${effectiveSubjectId || 'general'}`;
       const statusKey = `google_sheets_id_status_${selectedClassId || 'default'}`;
 
-      const sScores = localStorage.getItem(scoresKey) || defaultScores;
-      const sAttendance = localStorage.getItem(attKey) || defaultAttendance;
-      const sStatus = localStorage.getItem(statusKey) || defaultStatus;
+      const sScores = localStorage.getItem(scoresKey) || '';
+      const sAttendance = localStorage.getItem(attKey) || '';
+      const sStatus = localStorage.getItem(statusKey) || '';
 
       setScoresUrl(sScores);
       setAttendanceUrl(sAttendance);
@@ -165,12 +158,10 @@ export default function GoogleSheetsSyncModal({
     }
   }, [isOpen, selectedClassId, effectiveSubjectId]);
 
-  // Sync Google Sheets config across devices (Laptop, Phone, iPad) via Firestore
+  // Sync Google Sheets config across devices (Laptop, Phone, iPad) via Firestore for logged-in user only
   useEffect(() => {
-    if (!isOpen) return;
-    const teacherId = auth.currentUser?.email
-      ? `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-      : 'cloud_default_teacher_sovannaphumi';
+    if (!isOpen || !auth.currentUser?.email) return;
+    const teacherId = `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
 
     const unsub = subscribeSheetsConfigFromCloud(teacherId, selectedClassId, (cfg) => {
       if (cfg.scoresUrl) setScoresUrl(cfg.scoresUrl);
@@ -212,18 +203,16 @@ export default function GoogleSheetsSyncModal({
     setSyncProgress(5);
     setSyncStatusText('កំពុងរៀបចំការតភ្ជាប់ Google Sheets...');
 
-    const teacherId = auth.currentUser?.email
-      ? `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-      : 'cloud_default_teacher_sovannaphumi';
-
-    // Save configuration to Cloud Firestore immediately so all devices receive it
-    saveSheetsConfigToCloud(teacherId, selectedClassId, {
-      scoresUrl,
-      attendanceUrl,
-      statusUrl,
-      autoSyncEnabled: true,
-      lastSyncedAt: new Date().toISOString()
-    }).catch(e => console.warn('Cloud sheets save note:', e));
+    if (auth.currentUser?.email) {
+      const teacherId = `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+      saveSheetsConfigToCloud(teacherId, selectedClassId, {
+        scoresUrl,
+        attendanceUrl,
+        statusUrl,
+        autoSyncEnabled: true,
+        lastSyncedAt: new Date().toISOString()
+      }).catch(e => console.warn('Cloud sheets save note:', e));
+    }
 
     try {
       let lastUrl = '';
@@ -235,7 +224,7 @@ export default function GoogleSheetsSyncModal({
         currentStepCount++;
         setSyncStatusText(`[១. ពិន្ទុសិស្ស] កំពុងធ្វើសមកាលកម្ម (${currentClassName} - ${currentSubjectName})...`);
         const scoresKey = `google_sheets_id_scores_${selectedClassId || 'default'}_${effectiveSubjectId || 'general'}`;
-        const scoresId = extractId(scoresUrl) || '1f7eJTiTn-2cH_QRRH2PvfBXHUNjHV-EnZn_bzqdU2Xs';
+        const scoresId = extractId(scoresUrl);
         localStorage.setItem(scoresKey, scoresUrl);
         const res = await syncDataToGoogleSheets({
           className: currentClassName,
@@ -262,7 +251,7 @@ export default function GoogleSheetsSyncModal({
         currentStepCount++;
         setSyncStatusText(`[២. វត្តមានសិស្ស] កំពុងធ្វើសមកាលកម្ម (${currentClassName} - ${currentSubjectName})...`);
         const attKey = `google_sheets_id_attendance_${selectedClassId || 'default'}_${effectiveSubjectId || 'general'}`;
-        const attId = extractId(attendanceUrl) || '1o8FNNmT0NpNl2_BhB-_gntn25qThftcMtev__vbIeiY';
+        const attId = extractId(attendanceUrl);
         localStorage.setItem(attKey, attendanceUrl);
 
         // Resolve attendanceMap accurately for selected class & subject
@@ -306,7 +295,7 @@ export default function GoogleSheetsSyncModal({
         currentStepCount++;
         setSyncStatusText(`[៣. ស្ថានភាពសិស្ស] កំពុងធ្វើសមកាលកម្ម (${currentClassName})...`);
         const statusKey = `google_sheets_id_status_${selectedClassId || 'default'}`;
-        const statusId = extractId(statusUrl) || '13l52mkHKazDgHuMatpQaIhjyjTiYLjSZRCgliGRfpR8';
+        const statusId = extractId(statusUrl);
         localStorage.setItem(statusKey, statusUrl);
         const res = await syncDataToGoogleSheets({
           className: currentClassName,
