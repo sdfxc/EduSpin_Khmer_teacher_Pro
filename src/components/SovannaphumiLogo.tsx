@@ -46,6 +46,10 @@ export const SovannaphumiLogo: React.FC<SovannaphumiLogoProps> = ({
     }
   };
 
+  if (!currentSrc) {
+    return null;
+  }
+
   return (
     <img 
       src={currentSrc} 

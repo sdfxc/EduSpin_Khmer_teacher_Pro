@@ -188,7 +188,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
           <div className="mb-1 flex items-center justify-center">
             {customLogo ? (
               <img src={customLogo} alt="Logo" className="w-14 h-14 object-contain pointer-events-none mx-auto" />
-            ) : imageFailed ? (
+            ) : !imgSrc ? null : imageFailed ? (
               <SovannaphumiLogoSVG />
             ) : (
               <img 

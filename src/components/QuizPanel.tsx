@@ -4132,7 +4132,7 @@ export default function QuizPanel({
                               alt="Custom Logo"
                               className="w-12 h-12 object-contain pointer-events-none mx-auto"
                             />
-                          ) : imageFailed ? (
+                          ) : !imgSrc ? null : imageFailed ? (
                             <SovannaphumiLogoSVG />
                           ) : (
                             <img
@@ -4344,7 +4344,7 @@ export default function QuizPanel({
                   alt="Custom Logo" 
                   className="w-16 h-16 object-contain pointer-events-none mx-auto"
                 />
-              ) : imageFailed ? (
+              ) : !imgSrc ? null : imageFailed ? (
                 <SovannaphumiLogoSVG />
               ) : (
                 <img 

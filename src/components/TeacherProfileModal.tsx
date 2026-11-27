@@ -17,13 +17,14 @@ import {
   AlertCircle,
   LogOut,
   ClipboardPaste,
-  Image as ImageIcon
+  Image as ImageIcon,
+  RotateCcw
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, safeSetDoc, saveTeacherToLocalRegistry } from '../lib/firebase';
 import { compressAndResizeImage } from '../lib/imageUtils';
-import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, isLegacySchoolLogoUrl } from '../lib/driveUtils';
+import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, NO_SCHOOL_LOGO, isLegacySchoolLogoUrl } from '../lib/driveUtils';
 import { useImageDropAndPaste } from '../lib/useImageDropAndPaste';
 import { useConfirm } from '../context/ConfirmContext.tsx';
 import { useLanguage } from '../context/LanguageContext';
@@ -79,6 +80,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       setSubjects(teacher.subjects || '');
       setStatusMsg(null);
       setLinkInput('');
+      setIsSaving(false);
     }
   }, [isOpen, teacher]);
 
@@ -155,16 +157,20 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
     setLinkInput('');
   };
 
-  const handleRemovePhoto = () => {
-    const isAvatar = imageTab === 'avatar';
+  const isLogoRemoved = schoolLogoUrl === NO_SCHOOL_LOGO;
+  const hasCustomLogo = Boolean(schoolLogoUrl && !isLogoRemoved);
+
+  const handleRemovePhoto = (target?: 'avatar' | 'schoolLogo') => {
+    const mode = target || imageTab;
+    const isAvatar = mode === 'avatar';
     confirmAction({
       title: isAvatar 
-        ? (language === 'km' ? 'លុបរូបភាព Profile' : 'Remove Profile Image') 
-        : (language === 'km' ? 'លុបឡូហ្គោសាលារៀន' : 'Remove School Logo'),
+        ? (language === 'km' ? 'លុបរូបភាព Profile' : 'Delete Profile Photo') 
+        : (language === 'km' ? 'លុបឡូហ្គោសាលារៀន' : 'Delete School Logo'),
       message: isAvatar 
-        ? (language === 'km' ? 'តើលោកគ្រូ អ្នកគ្រូ ពិតជាចង់លុបរូបភាព Profile នេះចេញមែនទេ?' : 'Are you sure you want to remove your profile picture?') 
-        : (language === 'km' ? 'តើលោកគ្រូ អ្នកគ្រូ ពិតជាចង់លុបឡូហ្គោសាលារៀននេះចេញមែនទេ?' : 'Are you sure you want to remove the school logo?'),
-      confirmText: language === 'km' ? 'បាទ/ចាស លុបចេញ' : 'Remove',
+        ? (language === 'km' ? 'តើលោកគ្រូ អ្នកគ្រូ ពិតជាចង់លុបរូបភាព Profile នេះចេញមែនទេ?' : 'Are you sure you want to delete your profile photo?') 
+        : (language === 'km' ? 'តើលោកគ្រូ អ្នកគ្រូ ពិតជាចង់លុបឡូហ្គោសាលារៀននេះចេញមែនទេ? (អាចដាក់ឡូហ្គោថ្មី ឬប្រើ MoEYS វិញបានគ្រប់ពេល)' : 'Are you sure you want to delete the school logo? (You can upload a new logo or restore MoEYS anytime)'),
+      confirmText: language === 'km' ? 'បាទ/ចាស លុបចេញ' : 'Delete',
       variant: 'danger',
       onConfirm: () => {
         if (isAvatar) {
@@ -173,18 +179,28 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
             type: 'success',
             text: language === 'km' 
               ? 'បានលុបរូបភាព Profile ចេញ។ សូមចុច "រក្សាទុកការផ្លាស់ប្ដូរ"'
-              : 'Profile photo removed. Please click "Save Changes"'
+              : 'Profile photo deleted. Please click "Save Changes"'
           });
         } else {
-          setSchoolLogoUrl('');
+          setSchoolLogoUrl(NO_SCHOOL_LOGO);
           setStatusMsg({
             type: 'success',
             text: language === 'km' 
               ? 'បានលុបឡូហ្គោសាលារៀនចេញ។ សូមចុច "រក្សាទុកការផ្លាស់ប្ដូរ"'
-              : 'School logo removed. Please click "Save Changes"'
+              : 'School logo deleted. Please click "Save Changes"'
           });
         }
       }
+    });
+  };
+
+  const handleResetToMoeys = () => {
+    setSchoolLogoUrl('');
+    setStatusMsg({
+      type: 'success',
+      text: language === 'km'
+        ? 'បានជ្រើសរើសឡូហ្គោ MoEYS លំនាំដើមវិញ! សូមចុច "រក្សាទុកការផ្លាស់ប្ដូរ"'
+        : 'Restored default MoEYS logo! Please click "Save Changes"'
     });
   };
 
@@ -351,7 +367,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
               >
                 <School className="w-4 h-4 text-emerald-500" />
                 <span>{language === 'km' ? 'ឡូហ្គោសាលារៀន (School Logo)' : 'School Logo'}</span>
-                {schoolLogoUrl && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="has logo" />}
+                {!isLogoRemoved && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="has logo" />}
               </button>
             </div>
 
@@ -386,17 +402,26 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                     )}
                   </div>
                 ) : (
-                  // Square/Rounded School Logo Preview (defaults to MoEYS emblem)
+                  // Square/Rounded School Logo Preview (defaults to MoEYS emblem unless deleted)
                   <div className="w-24 h-24 rounded-2xl overflow-hidden border-4 border-white dark:border-slate-800 shadow-md bg-white dark:bg-slate-900 border-indigo-100 flex flex-col items-center justify-center text-indigo-600 relative p-1.5">
-                    <img 
-                      src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} 
-                      alt={schoolLogoUrl ? 'School Logo Preview' : 'MoEYS Default Logo'} 
-                      className="w-full h-full object-contain select-none"
-                    />
-                    {!schoolLogoUrl && (
-                      <span className="absolute bottom-0.5 inset-x-1 text-center bg-indigo-600/90 text-white text-[8px] font-black rounded-md py-0.5 leading-none">
-                        MoEYS
-                      </span>
+                    {isLogoRemoved ? (
+                      <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
+                        <School className="w-9 h-9 opacity-60" />
+                        <span className="text-[9px] font-bold mt-1">{language === 'km' ? 'គ្មានឡូហ្គោ' : 'No Logo'}</span>
+                      </div>
+                    ) : (
+                      <>
+                        <img 
+                          src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} 
+                          alt={hasCustomLogo ? 'School Logo Preview' : 'MoEYS Default Logo'} 
+                          className="w-full h-full object-contain select-none"
+                        />
+                        {!hasCustomLogo && (
+                          <span className="absolute bottom-0.5 inset-x-1 text-center bg-indigo-600/90 text-white text-[8px] font-black rounded-md py-0.5 leading-none">
+                            MoEYS
+                          </span>
+                        )}
+                      </>
                     )}
 
                     {isProcessing && (
@@ -405,6 +430,20 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       </div>
                     )}
                   </div>
+                )}
+
+                {/* Quick Delete overlay on top-right of preview */}
+                {((imageTab === 'avatar' && avatarUrl) || (imageTab === 'schoolLogo' && !isLogoRemoved)) && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePhoto(imageTab)}
+                    className="absolute -top-1.5 -right-1.5 p-1.5 bg-red-500 hover:bg-red-600 text-white rounded-full shadow-md border-2 border-white dark:border-slate-800 cursor-pointer transition-transform hover:scale-110"
+                    title={imageTab === 'avatar'
+                      ? (language === 'km' ? 'លុបរូបភាព Profile' : 'Delete Profile Photo')
+                      : (language === 'km' ? 'លុបឡូហ្គោសាលារៀន' : 'Delete School Logo')}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 )}
 
                 {/* Quick Camera/Upload Trigger overlay */}
@@ -501,22 +540,34 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                     <span>{language === 'km' ? 'បិទភ្ជាប់រូប (Paste)' : 'Paste Image'}</span>
                   </button>
 
-                  {/* Remove Button */}
-                  {((imageTab === 'avatar' && avatarUrl) || (imageTab === 'schoolLogo' && schoolLogoUrl)) && (
+                  {/* Always-clear Delete Button for Profile Photo or School Logo */}
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePhoto(imageTab)}
+                    disabled={imageTab === 'avatar' ? !avatarUrl : isLogoRemoved}
+                    className="px-3 py-1.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-red-200 dark:border-red-900/50 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={imageTab === 'avatar' 
+                      ? (language === 'km' ? 'លុបរូបភាព Profile ចេញ' : 'Delete profile photo') 
+                      : (language === 'km' ? 'លុបឡូហ្គោសាលារៀនចេញ' : 'Delete school logo')}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {imageTab === 'avatar'
+                        ? (language === 'km' ? 'លុបរូប Profile' : 'Delete Profile')
+                        : (language === 'km' ? 'លុបឡូហ្គោ' : 'Delete Logo')}
+                    </span>
+                  </button>
+
+                  {/* Restore Default MoEYS Logo button when custom or deleted */}
+                  {imageTab === 'schoolLogo' && (hasCustomLogo || isLogoRemoved) && (
                     <button
                       type="button"
-                      onClick={handleRemovePhoto}
-                      className="px-2.5 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl text-xs font-bold flex items-center gap-1 border border-red-200 dark:border-red-900/50 cursor-pointer transition-all"
-                      title={imageTab === 'avatar' 
-                        ? (language === 'km' ? 'លុបរូបភាព Profile ចេញ' : 'Remove profile picture') 
-                        : (language === 'km' ? 'ប្រើឡូហ្គោ MoEYS លំនាំដើមវិញ' : 'Reset to default MoEYS logo')}
+                      onClick={handleResetToMoeys}
+                      className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 cursor-pointer transition-all"
+                      title={language === 'km' ? 'ប្រើឡូហ្គោ MoEYS លំនាំដើមវិញ' : 'Restore default MoEYS logo'}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>
-                        {imageTab === 'avatar'
-                          ? (language === 'km' ? 'លុបរូប' : 'Remove')
-                          : (language === 'km' ? 'ប្រើ MoEYS វិញ' : 'Reset to MoEYS')}
-                      </span>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{language === 'km' ? 'ប្រើ MoEYS វិញ' : 'Use MoEYS'}</span>
                     </button>
                   )}
                 </div>
@@ -628,22 +679,39 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       <School className="w-3.5 h-3.5 text-emerald-500" />
                       <span>{language === 'km' ? 'សាលារៀន' : 'School'}</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setImageTab('schoolLogo')}
-                      className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3 h-3" />
-                      <span>{schoolLogoUrl ? (language === 'km' ? 'ប្ដូរឡូហ្គោ' : 'Change Logo') : (language === 'km' ? '+ បញ្ចូលឡូហ្គោ' : '+ Add Logo')}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setImageTab('schoolLogo')}
+                        className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        <span>{hasCustomLogo ? (language === 'km' ? 'ប្ដូរឡូហ្គោ' : 'Change Logo') : (language === 'km' ? '+ បញ្ចូលឡូហ្គោ' : '+ Add Logo')}</span>
+                      </button>
+                      {!isLogoRemoved && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePhoto('schoolLogo')}
+                          className="text-[10px] text-red-500 hover:text-red-600 hover:underline font-bold flex items-center gap-0.5 cursor-pointer"
+                          title={language === 'km' ? 'លុបឡូហ្គោសាលារៀន' : 'Delete School Logo'}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{language === 'km' ? 'លុប' : 'Delete'}</span>
+                        </button>
+                      )}
+                    </div>
                   </label>
                   <div className="flex items-center gap-2">
                     <div 
                       onClick={() => setImageTab('schoolLogo')}
-                      className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white p-0.5 shrink-0 cursor-pointer shadow-xs"
-                      title={language === 'km' ? 'ចុចដើម្បីប្ដូរឡូហ្គោសាលារៀន' : 'Click to change school logo'}
+                      className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shrink-0 cursor-pointer shadow-xs flex items-center justify-center"
+                      title={language === 'km' ? 'ចុចដើម្បីប្ដូរ ឬលុបឡូហ្គោសាលារៀន' : 'Click to change or delete school logo'}
                     >
-                      <img src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} alt="School Logo" className="w-full h-full object-contain" />
+                      {isLogoRemoved ? (
+                        <School className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <img src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} alt="School Logo" className="w-full h-full object-contain" />
+                      )}
                     </div>
                     <input
                       type="text"

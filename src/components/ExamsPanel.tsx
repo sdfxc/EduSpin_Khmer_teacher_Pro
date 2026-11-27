@@ -4057,7 +4057,7 @@ export default function ExamsPanel({
                               alt="Custom Logo"
                               className="w-12 h-12 object-contain pointer-events-none mx-auto"
                             />
-                          ) : imageFailed ? (
+                          ) : !imgSrc ? null : imageFailed ? (
                             <SovannaphumiLogoSVG />
                           ) : (
                             <img
