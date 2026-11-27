@@ -7,6 +7,12 @@ import {
 } from 'lucide-react';
 import { doc, collection, onSnapshot, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
 import { db, safeSetDoc, safeDeleteDoc, cleanFirestoreData } from '../lib/firebase';
+import {
+  StudyGameRealtimeClient,
+  StudyGameServerMessage,
+  fetchStudyGameState,
+  postStudyGameApi,
+} from '../lib/studyGameRealtimeClient';
 import FormulaRenderer from './FormulaRenderer';
 import { Student, QuizCard } from '../types';
 import confetti from 'canvas-confetti';
@@ -57,26 +63,81 @@ export default function StudentLobby({
     return saved ? JSON.parse(saved) : false;
   });
   const [liveFirestoreStudents, setLiveFirestoreStudents] = useState<Student[]>([]);
+  const [wsStudents, setWsStudents] = useState<Student[]>([]);
   const [optimisticApprovedIds, setOptimisticApprovedIds] = useState<Record<string, boolean>>({});
   const [optimisticDeclinedIds, setOptimisticDeclinedIds] = useState<Record<string, boolean>>({});
   const [isRefreshingPending, setIsRefreshingPending] = useState(false);
 
   const effectiveTeacherId = teacher?.id || 'local';
+  const realtimeClientRef = React.useRef<StudyGameRealtimeClient | null>(null);
+  const autoApproveRef = React.useRef(autoApprove);
+  autoApproveRef.current = autoApprove;
 
-  // Sync live students directly from Firestore (real-time listener + polling fallback)
-  // so pending approval requests from StudentPlayView ALWAYS appear on the teacher screen immediately
+  const activeCard = cards.find(c => c.id === activeCardId) || null;
+  const activeCardRef = React.useRef<QuizCard | null>(activeCard);
+  activeCardRef.current = activeCard;
+  const activeCardIdRef = React.useRef<string | null>(activeCardId);
+  activeCardIdRef.current = activeCardId;
+  const activeCardStateRef = React.useRef<'answering' | 'revealed'>(activeCardState);
+  activeCardStateRef.current = activeCardState;
+  const cardsRef = React.useRef<QuizCard[]>(cards);
+  cardsRef.current = cards;
+  const activeRoomIdRef = React.useRef<string | null>(activeRoomId);
+  activeRoomIdRef.current = activeRoomId;
+  const studentsPropRef = React.useRef<Student[]>(students);
+  studentsPropRef.current = students;
+
+  const pushQuestionRealtime = React.useCallback(
+    (
+      nextCardId: string | null,
+      nextCardState: 'answering' | 'revealed',
+      nextCard: QuizCard | null
+    ) => {
+      if (!activeClassId) return;
+      const cardIdx = nextCardId ? cardsRef.current.findIndex(c => c.id === nextCardId) : -1;
+      const payload = {
+        activeRoomId: activeRoomIdRef.current,
+        activeCardId: nextCardId,
+        activeCardState: nextCardState,
+        activeCard: nextCard,
+        cardIndex: cardIdx,
+        totalCards: cardsRef.current.length,
+      };
+      const sent = realtimeClientRef.current?.send({
+        type: 'teacher:question_update',
+        payload,
+      });
+      if (!sent) {
+        postStudyGameApi('question', {
+          teacherId: effectiveTeacherId,
+          classId: activeClassId,
+          ...payload,
+        }).catch(() => {});
+      }
+    },
+    [activeClassId, effectiveTeacherId]
+  );
+
+  // Sync live students from BOTH the real-time server AND Firestore
   const fetchLiveStudentsFromCloud = React.useCallback(async (showSpinner = false) => {
     if (!activeClassId || !effectiveTeacherId) return;
     if (showSpinner) setIsRefreshingPending(true);
     try {
-      const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
-      const snap = await Promise.race([
-        getDocs(studentsCollRef),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+      const [serverSnap, cloudSnap] = await Promise.all([
+        fetchStudyGameState(effectiveTeacherId, activeClassId),
+        Promise.race([
+          getDocs(collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students')),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+        ]).catch(() => null),
       ]);
-      if (snap) {
+
+      if (serverSnap && Array.isArray(serverSnap.students)) {
+        setWsStudents(serverSnap.students);
+      }
+
+      if (cloudSnap) {
         const list: Student[] = [];
-        snap.forEach((docSnap) => {
+        cloudSnap.forEach((docSnap) => {
           const raw = docSnap.data() as Student;
           if (!raw) return;
           list.push({ ...raw, id: raw.id || docSnap.id, classId: raw.classId || activeClassId });
@@ -84,12 +145,110 @@ export default function StudentLobby({
         setLiveFirestoreStudents(list);
       }
     } catch (err) {
-      console.warn('[StudentLobby] Live student poll warning:', err);
+      console.warn('[StudentLobby] Live student refresh warning:', err);
     } finally {
       if (showSpinner) setIsRefreshingPending(false);
     }
   }, [activeClassId, effectiveTeacherId]);
 
+  // Real-time WebSocket connection to authoritative Study Game room on server
+  useEffect(() => {
+    setWsStudents([]);
+    if (!activeClassId || !effectiveTeacherId) return;
+
+    let wsConnected = false;
+
+    const pushInitialRoomSync = (client: StudyGameRealtimeClient) => {
+      const currentCard = activeCardRef.current;
+      const cardIdx = activeCardIdRef.current
+        ? cardsRef.current.findIndex(c => c.id === activeCardIdRef.current)
+        : -1;
+      client.send({
+        type: 'teacher:sync_room',
+        payload: {
+          autoApprove: autoApproveRef.current,
+          activeRoomId: activeRoomIdRef.current,
+          activeCardId: activeCardIdRef.current,
+          activeCardState: activeCardStateRef.current,
+          activeCard: currentCard,
+          cardIndex: cardIdx,
+          totalCards: cardsRef.current.length,
+          students: studentsPropRef.current,
+        },
+      });
+    };
+
+    const client = new StudyGameRealtimeClient({
+      teacherId: effectiveTeacherId,
+      classId: activeClassId,
+      role: 'teacher',
+      onConnectionChange: (connected) => {
+        wsConnected = connected;
+        if (connected) {
+          pushInitialRoomSync(client);
+        }
+      },
+      onMessage: (msg: StudyGameServerMessage) => {
+        if (msg.type === 'room:state' || msg.type === 'room:students_updated') {
+          if (Array.isArray(msg.students)) {
+            setWsStudents(msg.students);
+          }
+        }
+      },
+    });
+    realtimeClientRef.current = client;
+
+    // Also sync initial state via HTTP immediately so students connecting before WS open see latest state
+    postStudyGameApi('sync-room', {
+      teacherId: effectiveTeacherId,
+      classId: activeClassId,
+      autoApprove: autoApproveRef.current,
+      activeRoomId: activeRoomIdRef.current,
+      activeCardId: activeCardIdRef.current,
+      activeCardState: activeCardStateRef.current,
+      activeCard: activeCardRef.current,
+      cardIndex: activeCardIdRef.current
+        ? cardsRef.current.findIndex(c => c.id === activeCardIdRef.current)
+        : -1,
+      totalCards: cardsRef.current.length,
+      students: studentsPropRef.current,
+    })
+      .then((snap) => {
+        if (snap && Array.isArray(snap.students)) {
+          setWsStudents(snap.students);
+        }
+      })
+      .catch(() => {});
+
+    // Lightweight HTTP fallback ONLY if WebSocket is unavailable (e.g., strict proxy)
+    const fallbackPoll = setInterval(() => {
+      if (!wsConnected) {
+        fetchStudyGameState(effectiveTeacherId, activeClassId)
+          .then((snap) => {
+            if (snap && Array.isArray(snap.students)) {
+              setWsStudents(snap.students);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 3000);
+
+    return () => {
+      clearInterval(fallbackPoll);
+      client.close();
+      if (realtimeClientRef.current === client) {
+        realtimeClientRef.current = null;
+      }
+    };
+  }, [activeClassId, effectiveTeacherId]);
+
+  // Keep server room active question synchronized whenever activeCardId/state changes from anywhere
+  useEffect(() => {
+    if (!activeClassId) return;
+    pushQuestionRealtime(activeCardId, activeCardState, activeCard);
+  }, [activeClassId, activeCardId, activeCardState, activeCard?.id, pushQuestionRealtime]);
+
+  // Firestore real-time listener (persistent backup alongside WebSocket)
   useEffect(() => {
     setLiveFirestoreStudents([]);
     setOptimisticApprovedIds({});
@@ -118,19 +277,15 @@ export default function StudentLobby({
       console.warn('[StudentLobby] Could not start direct onSnapshot:', err);
     }
 
-    // Immediate fetch + 4-second polling fallback so iPad/mobile join requests never get missed
+    // One-shot initial fetch on mount (no aggressive 4s Firestore polling loop!)
     fetchLiveStudentsFromCloud(false);
-    const pollInterval = setInterval(() => {
-      fetchLiveStudentsFromCloud(false);
-    }, 4000);
 
     return () => {
       unsubscribe();
-      clearInterval(pollInterval);
     };
   }, [activeClassId, effectiveTeacherId, fetchLiveStudentsFromCloud]);
 
-  // Merge prop students with direct live Firestore students (preferring live Firestore records + optimistic overrides)
+  // Merge prop students + Firestore live students + WebSocket live students
   const mergedStudents = React.useMemo(() => {
     const map = new Map<string, Student>();
     for (const s of students) {
@@ -140,6 +295,28 @@ export default function StudentLobby({
       if (live && live.id) {
         const existing = map.get(live.id);
         map.set(live.id, existing ? { ...existing, ...live } : live);
+      }
+    }
+    for (const wsS of wsStudents) {
+      if (wsS && wsS.id) {
+        const existing = map.get(wsS.id);
+        if (!existing) {
+          map.set(wsS.id, wsS);
+        } else {
+          // Prefer live WebSocket answer & higher score; once approved anywhere, keep approved
+          const isApproved =
+            existing.isApproved === true || wsS.isApproved === true
+              ? true
+              : wsS.isApproved === false || existing.isApproved === false
+              ? false
+              : undefined;
+          map.set(wsS.id, {
+            ...existing,
+            ...wsS,
+            isApproved,
+            score: Math.max(Number(existing.score || 0), Number(wsS.score || 0)),
+          });
+        }
       }
     }
     const result: Student[] = [];
@@ -152,10 +329,8 @@ export default function StudentLobby({
       }
     });
     return result;
-  }, [students, liveFirestoreStudents, optimisticApprovedIds, optimisticDeclinedIds]);
+  }, [students, liveFirestoreStudents, wsStudents, optimisticApprovedIds, optimisticDeclinedIds]);
 
-  // Active question and metadata calculations
-  const activeCard = cards.find(c => c.id === activeCardId) || null;
   const currentQuestion = activeCard?.question || null;
 
   // Filter approved and pending join requests
@@ -171,18 +346,40 @@ export default function StudentLobby({
   const pendingStudents = approvedStudents.filter(s => s.currentAnswerCardId !== activeCardId);
 
   const writeStudentApproval = async (studentId: string) => {
+    const targetStudent = mergedStudents.find(s => s.id === studentId);
     const studentDocRef = doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId);
-    const payload = cleanFirestoreData({ isApproved: true });
+    const payload = cleanFirestoreData(
+      targetStudent
+        ? { ...targetStudent, isApproved: true, classId: activeClassId }
+        : { isApproved: true }
+    );
     await Promise.race([
       setDoc(studentDocRef, payload, { merge: true }),
       new Promise<void>((resolve) => setTimeout(resolve, 4000))
     ]);
   };
 
+  const broadcastApproveRealtime = (studentIds: string[]) => {
+    if (!activeClassId || studentIds.length === 0) return;
+    const sent = realtimeClientRef.current?.send({
+      type: 'teacher:approve_students',
+      studentIds,
+    });
+    if (!sent) {
+      postStudyGameApi('approve', {
+        teacherId: effectiveTeacherId,
+        classId: activeClassId,
+        studentIds,
+      }).catch(() => {});
+    }
+  };
+
   const handleApproveStudent = async (studentId: string) => {
     if (!activeClassId) return;
     setOptimisticApprovedIds(prev => ({ ...prev, [studentId]: true }));
     setSelectedPendingIds(prev => prev.filter(id => id !== studentId));
+    // Instant real-time unlock on student device via WebSocket
+    broadcastApproveRealtime([studentId]);
     try {
       await writeStudentApproval(studentId);
     } catch (err) {
@@ -200,6 +397,7 @@ export default function StudentLobby({
       return next;
     });
     setSelectedPendingIds([]);
+    broadcastApproveRealtime(idsToApprove);
     try {
       await Promise.all(idsToApprove.map(id => writeStudentApproval(id)));
     } catch (err) {
@@ -213,6 +411,17 @@ export default function StudentLobby({
     localStorage.setItem(`auto_approve_students_${activeClassId}`, JSON.stringify(nextVal));
     const currentTeacherId = teacher?.id || 'local';
     if (activeClassId) {
+      const sent = realtimeClientRef.current?.send({
+        type: 'teacher:set_auto_approve',
+        autoApprove: nextVal,
+      });
+      if (!sent) {
+        postStudyGameApi('auto-approve', {
+          teacherId: currentTeacherId,
+          classId: activeClassId,
+          autoApprove: nextVal,
+        }).catch(() => {});
+      }
       try {
         const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
         await safeSetDoc(classDocRef, { autoApproveStudents: nextVal }, { merge: true });
@@ -248,6 +457,7 @@ export default function StudentLobby({
       return next;
     });
     setSelectedPendingIds([]);
+    broadcastApproveRealtime(idsToApprove);
     try {
       await Promise.all(idsToApprove.map(studentId => writeStudentApproval(studentId)));
     } catch (err) {
@@ -288,6 +498,17 @@ export default function StudentLobby({
     if (!activeClassId) return;
     setOptimisticDeclinedIds(prev => ({ ...prev, [studentId]: true }));
     setSelectedPendingIds(prev => prev.filter(id => id !== studentId));
+    const sent = realtimeClientRef.current?.send({
+      type: 'teacher:decline_student',
+      studentId,
+    });
+    if (!sent) {
+      postStudyGameApi('decline', {
+        teacherId: effectiveTeacherId,
+        classId: activeClassId,
+        studentId,
+      }).catch(() => {});
+    }
     try {
       const studentDocRef = doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId);
       await Promise.race([
@@ -337,10 +558,11 @@ export default function StudentLobby({
     });
   };
 
-  // 1. Reveal answer triggers (both teacher state update and db write)
+  // 1. Reveal answer triggers (instant WebSocket broadcast + Firestore write)
   const handleRevealAnswer = async () => {
     setActiveCardState('revealed');
     if (!activeClassId) return;
+    pushQuestionRealtime(activeCardId, 'revealed', activeCard);
     const currentTeacherId = teacher?.id || 'local';
     try {
       const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
@@ -382,7 +604,7 @@ export default function StudentLobby({
     ) {
       handleRevealAnswer();
     }
-  }, [students, activeCardId, activeCardState, numberAnswered, totalStudentsCount]);
+  }, [mergedStudents, activeCardId, activeCardState, numberAnswered, totalStudentsCount]);
 
   // 4. Advance questions handler
   const handleNextQuestion = async () => {
@@ -402,6 +624,7 @@ export default function StudentLobby({
     if (nextCard) {
       setActiveCardId(nextCard.id);
       setActiveCardState('answering');
+      pushQuestionRealtime(nextCard.id, 'answering', nextCard);
       
       try {
         const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
@@ -416,6 +639,7 @@ export default function StudentLobby({
     } else {
       // End game and show victory podium ceremony
       setActiveCardId(null);
+      pushQuestionRealtime(null, 'answering', null);
       try {
         const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
         await safeSetDoc(classDocRef, {
@@ -444,6 +668,7 @@ export default function StudentLobby({
   // 5. Exit active game handler
   const handleExitGame = async () => {
     setActiveCardId(null);
+    pushQuestionRealtime(null, 'answering', null);
     const currentTeacherId = teacher?.id || 'local';
     try {
       const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
@@ -465,6 +690,7 @@ export default function StudentLobby({
     if (firstQ) {
       setActiveCardId(firstQ.id);
       setActiveCardState('answering');
+      pushQuestionRealtime(firstQ.id, 'answering', firstQ);
       try {
         const classDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId);
         await safeSetDoc(classDocRef, {
@@ -961,6 +1187,56 @@ export default function StudentLobby({
             )}
           </div>
         </div>
+
+        {/* Live Pending Approval Bar (Visible immediately even during an active question!) */}
+        {pendingApprovalStudents.length > 0 && (
+          <div className="mb-4 p-3.5 bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-400/60 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-md animate-in fade-in duration-200">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500 text-slate-950 font-black text-xs rounded-full">
+                <span>⏳</span>
+                <span>សិស្សរង់ចាំអនុញ្ញាតចូលឆ្លើយ ({pendingApprovalStudents.length})</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pendingApprovalStudents.map((student) => (
+                  <div
+                    key={student.id}
+                    className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 bg-white dark:bg-slate-900 border border-amber-300/70 dark:border-amber-500/40 rounded-xl shadow-2xs"
+                  >
+                    <span className="text-sm">{student.emoji || "🧑‍🎓"}</span>
+                    <span className="text-xs font-black text-slate-800 dark:text-white max-w-[120px] truncate">
+                      {student.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleApproveStudent(student.id)}
+                      className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-black flex items-center gap-0.5 cursor-pointer border-none transition-all active:scale-95"
+                      title="អនុញ្ញាតសិស្ស (Approve)"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>ទទួល</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeclineStudent(student.id)}
+                      className="p-0.5 text-red-500 hover:bg-red-500/15 rounded-lg cursor-pointer border-none"
+                      title="បដិសេធ (Decline)"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleApproveAllStudents}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-sm cursor-pointer border-none flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+            >
+              <CheckCircle className="w-3.5 h-3.5" />
+              <span>✓ អនុញ្ញាតទាំងអស់</span>
+            </button>
+          </div>
+        )}
 
         {/* Answer Progress Percentage Meter */}
         <div className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden mb-6">

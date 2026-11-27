@@ -93,10 +93,10 @@ export {
   signOut 
 };
 
-// Configure Firestore with long-polling to prevent WebSocket connection stalls in iframe/sandboxed environments
+// Auto-detect long polling only when WebChannel/WebSocket is blocked, keeping mobile & desktop sync fast
 try {
   initializeFirestore(app, {
-    experimentalForceLongPolling: true,
+    experimentalAutoDetectLongPolling: true,
   });
 } catch {
   // Already initialized or fallback

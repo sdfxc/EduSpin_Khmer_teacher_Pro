@@ -1700,7 +1700,7 @@ export default function App() {
       return;
     }
 
-    // Debounce: Wait 1.5 seconds of user stillness before syncing presentation state to Firestore
+    // Fast sync (150ms) so live question changes reach student devices immediately without lag
     const timer = setTimeout(async () => {
       if (isQuotaExceeded()) return;
 
@@ -1727,7 +1727,7 @@ export default function App() {
       } catch (err) {
         console.error("Failed to sync active presentation state to Firestore:", err);
       }
-    }, 1500);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [activeClassId, activeCardId, activeRoomId, activeTab, activeCardState, activeSubjectId, teacher?.id, cards]);

@@ -7,6 +7,17 @@ import {
   handleGenerateLessonPlan,
   handleGenerateLessonArticle,
 } from "./server/aiHandlers.js";
+import {
+  attachStudyGameWebSocketServer,
+  getRoomSnapshot,
+  handleTeacherSyncRoom,
+  handleTeacherQuestionUpdate,
+  handleTeacherSetAutoApprove,
+  handleTeacherApproveStudents,
+  handleTeacherDeclineStudent,
+  handleStudentJoin,
+  handleStudentAnswer,
+} from "./server/studyGameRealtime.js";
 
 dotenv.config();
 
@@ -38,6 +49,59 @@ app.post("/api/generate-lesson-plan", async (req, res) => {
 app.post("/api/generate-lesson-article", async (req, res) => {
   const result = await handleGenerateLessonArticle(req.body);
   res.status(result.status).json(result.payload);
+});
+
+// =========================================================================
+// STUDY GAME REAL-TIME HTTP REST ENDPOINTS (SHARED WITH WEBSOCKET ENGINE)
+// =========================================================================
+
+app.get("/api/study-game/state", (req, res) => {
+  const teacherId = String(req.query.teacherId || "local");
+  const classId = String(req.query.classId || "");
+  if (!classId) return res.status(400).json({ error: "Missing classId" });
+  return res.status(200).json(getRoomSnapshot(teacherId, classId));
+});
+
+app.post("/api/study-game/sync-room", (req, res) => {
+  const { teacherId = "local", classId = "", ...payload } = req.body || {};
+  if (!classId) return res.status(400).json({ error: "Missing classId" });
+  return res.status(200).json(handleTeacherSyncRoom(teacherId, classId, payload));
+});
+
+app.post("/api/study-game/question", (req, res) => {
+  const { teacherId = "local", classId = "", ...payload } = req.body || {};
+  if (!classId) return res.status(400).json({ error: "Missing classId" });
+  return res.status(200).json(handleTeacherQuestionUpdate(teacherId, classId, payload));
+});
+
+app.post("/api/study-game/auto-approve", (req, res) => {
+  const { teacherId = "local", classId = "", autoApprove = false } = req.body || {};
+  if (!classId) return res.status(400).json({ error: "Missing classId" });
+  return res.status(200).json(handleTeacherSetAutoApprove(teacherId, classId, !!autoApprove));
+});
+
+app.post("/api/study-game/approve", (req, res) => {
+  const { teacherId = "local", classId = "", studentIds = [] } = req.body || {};
+  if (!classId) return res.status(400).json({ error: "Missing classId" });
+  return res.status(200).json(handleTeacherApproveStudents(teacherId, classId, studentIds));
+});
+
+app.post("/api/study-game/decline", (req, res) => {
+  const { teacherId = "local", classId = "", studentId = "" } = req.body || {};
+  if (!classId || !studentId) return res.status(400).json({ error: "Missing classId or studentId" });
+  return res.status(200).json(handleTeacherDeclineStudent(teacherId, classId, studentId));
+});
+
+app.post("/api/study-game/join", (req, res) => {
+  const { teacherId = "local", classId = "", student } = req.body || {};
+  if (!classId || !student) return res.status(400).json({ error: "Missing classId or student" });
+  return res.status(200).json(handleStudentJoin(teacherId, classId, student));
+});
+
+app.post("/api/study-game/answer", (req, res) => {
+  const { teacherId = "local", classId = "", ...payload } = req.body || {};
+  if (!classId || !payload.studentId) return res.status(400).json({ error: "Missing classId or studentId" });
+  return res.status(200).json(handleStudentAnswer(teacherId, classId, payload));
 });
 
 async function startServer() {
@@ -81,6 +145,9 @@ async function startServer() {
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
+
+  // Attach real-time Study Game WebSocket server on same port (3000)
+  attachStudyGameWebSocketServer(server);
 
   // Handle termination signals gracefully for Cloud Run
   const shutdown = () => {

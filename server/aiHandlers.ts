@@ -32,7 +32,51 @@ function getModelThinkingConfig(modelName: string) {
   if (modelName === "gemini-3.1-flash-lite") {
     return { thinkingLevel: ThinkingLevel.MINIMAL };
   }
-  return { thinkingLevel: ThinkingLevel.LOW };
+  if (modelName === "gemini-4-hydrogen") {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  return undefined;
+}
+
+function parseRetryDelayMs(err: any): number | null {
+  const raw = String(err?.message || err || "");
+  const secMatch =
+    raw.match(/retry\s+in\s+([\d.]+)s/i) ||
+    raw.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+  if (secMatch && secMatch[1]) {
+    const secs = parseFloat(secMatch[1]);
+    if (!Number.isNaN(secs) && secs > 0) {
+      return Math.min(Math.max(Math.ceil(secs * 1000) + 600, 1500), 15000);
+    }
+  }
+  return null;
+}
+
+function isRateLimitError(err: any): boolean {
+  const raw = String(err?.message || err || "").toLowerCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  return status === 429 || raw.includes("429") || raw.includes("resource_exhausted") || raw.includes("quota");
+}
+
+function isTransientOverloadError(err: any): boolean {
+  const raw = String(err?.message || err || "").toLowerCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  return (
+    status === 503 ||
+    status === 500 ||
+    raw.includes("503") ||
+    raw.includes("unavailable") ||
+    raw.includes("high demand") ||
+    raw.includes("overloaded") ||
+    raw.includes("deadline_exceeded") ||
+    raw.includes("timeout")
+  );
+}
+
+function isInvalidArgumentError(err: any): boolean {
+  const raw = String(err?.message || err || "").toLowerCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  return status === 400 || raw.includes("invalid_argument") || raw.includes("invalid argument");
 }
 
 function formatGeminiError(err: any): { statusCode: number; message: string } {
@@ -50,6 +94,18 @@ function formatGeminiError(err: any): { statusCode: number; message: string } {
     return {
       statusCode: 429,
       message: "ប្រព័ន្ធ AI កំពុងមមាញឹក ឬដល់កម្រិតកូតាបណ្ដោះអាសន្ន (429)។ សូមរង់ចាំបន្តិច ហើយសាកល្បងម្ដងទៀត។",
+    };
+  }
+  if (status === 503 || lower.includes("unavailable") || lower.includes("high demand") || lower.includes("overloaded")) {
+    return {
+      statusCode: 503,
+      message: "ម៉ាស៊ីនមេ AI កំពុងមានតម្រូវការប្រើប្រាស់ខ្ពស់បណ្ដោះអាសន្ន (503)។ សូមរង់ចាំបន្តិច ហើយសាកល្បងម្ដងទៀត។",
+    };
+  }
+  if (lower.includes("timeout")) {
+    return {
+      statusCode: 504,
+      message: "ការតភ្ជាប់ទៅកាន់ AI ចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងម្ដងទៀត ឬកាត់បន្ថយចំនួនសំណួរ។",
     };
   }
   if (status === 404 || lower.includes("not_found")) {
@@ -499,12 +555,71 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
   };
 
   try {
-    const modelAttempts = [
-      { model: "gemini-3.1-flash-lite", timeoutMs: 42000 },
-      { model: "gemini-4-hydrogen", timeoutMs: 42000, delayMs: 400 },
-    ];
-
     let lastBatchError: any = null;
+
+    const questionResponseSchema = {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          text: {
+            type: Type.STRING,
+            description: "Question text in natural Khmer academic style aligned with MoEYS curriculum",
+          },
+          options: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Array of 4 options for choice/matching/fill_blank (or 1 model solution string for theory/exercise)",
+          },
+          correctIndex: { type: Type.INTEGER, description: "0-based index of the correct option" },
+          category: { type: Type.STRING, description: "Category: choice, matching, fill_blank, theory, or exercise" },
+          explanation: {
+            type: Type.STRING,
+            description: "Concise 1-sentence explanation (or step-by-step calculation for exercise)",
+          },
+        },
+        required: ["text", "options", "correctIndex", "category", "explanation"],
+      },
+    };
+
+    const callModelOnce = async (
+      model: string,
+      contentsPayload: any,
+      useSchema: boolean,
+      useThinking: boolean,
+      timeoutMs: number
+    ): Promise<any[]> => {
+      const thinkingConfig = useThinking ? getModelThinkingConfig(model) : undefined;
+      const configObj: Record<string, any> = {
+        responseMimeType: "application/json",
+      };
+      if (thinkingConfig) {
+        configObj.thinkingConfig = thinkingConfig;
+      }
+      if (useSchema) {
+        configObj.responseSchema = questionResponseSchema;
+      }
+
+      const result = await Promise.race([
+        activeAi.models.generateContent({
+          model,
+          contents: contentsPayload,
+          config: configObj,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs)
+        ),
+      ]);
+
+      if (result.text && result.text.trim()) {
+        const parsed = cleanAndParseJson<any>(result.text, []);
+        const list = extractQuestionsArray(parsed);
+        if (list.length > 0) {
+          return list;
+        }
+      }
+      return [];
+    };
 
     const runBatchGeneration = async (
       batchCount: number,
@@ -512,67 +627,58 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
       subBatchIndex: number = 0
     ): Promise<any[]> => {
       if (batchCount <= 0) return [];
-      if (subBatchIndex > 0) {
-        await new Promise((r) => setTimeout(r, subBatchIndex * 160));
-      }
       const promptText = buildBatchPrompt(batchCount, batchCats, subBatchIndex);
-      const partsList = [{ text: promptText }, ...mediaParts];
+      const contentsPayload =
+        mediaParts.length > 0 ? { parts: [{ text: promptText }, ...mediaParts] } : promptText;
 
-      for (const attempt of modelAttempts) {
-        try {
-          if (attempt.delayMs) {
-            await new Promise((r) => setTimeout(r, attempt.delayMs));
-          }
-          const result = await Promise.race([
-            activeAi.models.generateContent({
-              model: attempt.model,
-              contents: partsList,
-              config: {
-                thinkingConfig: getModelThinkingConfig(attempt.model),
-                responseMimeType: "application/json",
-                responseSchema: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: {
-                        type: Type.STRING,
-                        description: "Question text in natural Khmer academic style aligned with MoEYS curriculum",
-                      },
-                      options: {
-                        type: Type.ARRAY,
-                        items: { type: Type.STRING },
-                        description: "Array of 4 options for choice/matching/fill_blank (or 1 model solution string for theory/exercise)",
-                      },
-                      correctIndex: { type: Type.INTEGER, description: "0-based index of the correct option" },
-                      category: { type: Type.STRING, description: "Category: choice, matching, fill_blank, theory, or exercise" },
-                      explanation: {
-                        type: Type.STRING,
-                        description: "Short 1-sentence explanation (or step-by-step calculation for exercise)",
-                      },
-                    },
-                    required: ["text", "options", "correctIndex", "category", "explanation"],
-                  },
-                },
-              },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Timeout after ${attempt.timeoutMs}ms`)), attempt.timeoutMs)
-            ),
-          ]);
+      // Two rounds of cross-model failover: try fast flash-lite and gemini-4-hydrogen (ThinkingLevel.LOW)
+      const attempts: Array<{ model: string; timeoutMs: number }> = [
+        { model: "gemini-3.1-flash-lite", timeoutMs: 45000 },
+        { model: "gemini-4-hydrogen", timeoutMs: 55000 },
+      ];
 
-          if (result.text && result.text.trim()) {
-            const parsed = cleanAndParseJson<any>(result.text, []);
-            const list = extractQuestionsArray(parsed);
-            if (list.length > 0) {
-              return list;
+      for (let round = 0; round < 2; round++) {
+        let shouldBackoffBeforeNextRound = false;
+        let roundWaitMs = 3000;
+
+        for (const { model, timeoutMs } of attempts) {
+          try {
+            const list = await callModelOnce(model, contentsPayload, true, true, timeoutMs);
+            if (list.length > 0) return list;
+          } catch (err: any) {
+            lastBatchError = err;
+
+            // If 400 INVALID_ARGUMENT (e.g. schema/thinking combination), retry this model immediately with plain JSON mode
+            if (isInvalidArgumentError(err)) {
+              try {
+                const fallbackList = await callModelOnce(model, contentsPayload, false, false, timeoutMs);
+                if (fallbackList.length > 0) return fallbackList;
+              } catch (innerErr: any) {
+                lastBatchError = innerErr;
+                console.warn(`Batch ${subBatchIndex} fallback JSON-only (${model}) failed:`, innerErr?.message || innerErr);
+              }
+              continue;
             }
+
+            if (isRateLimitError(err)) {
+              shouldBackoffBeforeNextRound = true;
+              roundWaitMs = Math.max(roundWaitMs, parseRetryDelayMs(err) ?? 5000);
+            } else if (isTransientOverloadError(err)) {
+              shouldBackoffBeforeNextRound = true;
+              roundWaitMs = Math.max(roundWaitMs, 3000);
+            }
+
+            console.warn(`Batch ${subBatchIndex} round ${round + 1} (${model}) failed:`, err?.message || err);
           }
-        } catch (err: any) {
-          lastBatchError = err;
-          console.warn(`Batch ${subBatchIndex} attempt (${attempt.model}) failed:`, err?.message || err);
+        }
+
+        if (round === 0 && shouldBackoffBeforeNextRound) {
+          await new Promise((r) => setTimeout(r, roundWaitMs));
+        } else if (round === 0) {
+          break;
         }
       }
+
       return [];
     };
 
@@ -588,33 +694,19 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
       totalRequestedCount = cChoice + cMatching + cFill + cTheory + cExercise;
       if (totalRequestedCount <= 0) totalRequestedCount = 10;
 
-      if (totalRequestedCount > 10 && cChoice + cMatching > 0 && cFill + cTheory + cExercise > 0) {
+      if (totalRequestedCount > 20 && cChoice + cMatching > 0 && cFill + cTheory + cExercise > 0) {
         const batch1Count = cChoice + cMatching;
         const batch2Count = cFill + cTheory + cExercise;
-        const [res1, res2] = await Promise.all([
-          runBatchGeneration(batch1Count, { choice: cChoice, matching: cMatching, fill_blank: 0, theory: 0, exercise: 0 }, 0),
-          runBatchGeneration(batch2Count, { choice: 0, matching: 0, fill_blank: cFill, theory: cTheory, exercise: cExercise }, 1),
-        ]);
-        jsonParsed = [...res1, ...res2];
-      } else if (totalRequestedCount > 12) {
-        const halfChoice1 = Math.ceil(cChoice / 2);
-        const halfChoice2 = cChoice - halfChoice1;
-        const halfMatch1 = Math.ceil(cMatching / 2);
-        const halfMatch2 = cMatching - halfMatch1;
-        const halfFill1 = Math.ceil(cFill / 2);
-        const halfFill2 = cFill - halfFill1;
-        const [res1, res2] = await Promise.all([
-          runBatchGeneration(
-            halfChoice1 + halfMatch1 + halfFill1,
-            { choice: halfChoice1, matching: halfMatch1, fill_blank: halfFill1, theory: 0, exercise: 0 },
-            0
-          ),
-          runBatchGeneration(
-            halfChoice2 + halfMatch2 + halfFill2 + cTheory + cExercise,
-            { choice: halfChoice2, matching: halfMatch2, fill_blank: halfFill2, theory: cTheory, exercise: cExercise },
-            1
-          ),
-        ]);
+        const res1 = await runBatchGeneration(
+          batch1Count,
+          { choice: cChoice, matching: cMatching, fill_blank: 0, theory: 0, exercise: 0 },
+          0
+        );
+        const res2 = await runBatchGeneration(
+          batch2Count,
+          { choice: 0, matching: 0, fill_blank: cFill, theory: cTheory, exercise: cExercise },
+          1
+        );
         jsonParsed = [...res1, ...res2];
       } else {
         jsonParsed = await runBatchGeneration(
@@ -630,8 +722,8 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
         );
       }
     } else {
-      // Split into fast sub-batches of max 10 questions each, executed in parallel waves of up to 3
-      const MAX_PER_SUBBATCH = 10;
+      // Up to 20 questions per Gemini call keeps latency fast (10-20s) while staying well under Free Tier 15 RPM quotas
+      const MAX_PER_SUBBATCH = 20;
       const batchSizes: number[] = [];
       let remaining = totalRequestedCount;
       while (remaining > 0) {
@@ -640,14 +732,13 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
         remaining -= size;
       }
 
-      const WAVE_SIZE = 3;
       const allBatchResults: any[] = [];
-      for (let w = 0; w < batchSizes.length; w += WAVE_SIZE) {
-        const wave = batchSizes.slice(w, w + WAVE_SIZE);
-        const waveResults = await Promise.all(
-          wave.map((bSize, idxInWave) => runBatchGeneration(bSize, undefined, w + idxInWave))
-        );
-        allBatchResults.push(...waveResults.flat());
+      for (let bIdx = 0; bIdx < batchSizes.length; bIdx++) {
+        if (bIdx > 0) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        const batchRes = await runBatchGeneration(batchSizes[bIdx], undefined, bIdx);
+        allBatchResults.push(...batchRes);
       }
       jsonParsed = allBatchResults;
     }
@@ -837,11 +928,12 @@ ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម�
 
     for (const modelName of modelsToTry) {
       try {
+        const thinkingConfig = getModelThinkingConfig(modelName);
         const result = await activeAi.models.generateContent({
           model: modelName,
           contents: prompt,
           config: {
-            thinkingConfig: getModelThinkingConfig(modelName),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: "application/json",
           },
         });
@@ -1015,13 +1107,16 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពិសេ
     let rawText = "";
     let lastError: any = null;
 
+    const contentsPayload = parts.length === 1 ? masterPromptText : { parts };
+
     for (const modelName of modelsToTry) {
       try {
+        const thinkingConfig = getModelThinkingConfig(modelName);
         const result = await activeAi.models.generateContent({
           model: modelName,
-          contents: parts,
+          contents: contentsPayload,
           config: {
-            thinkingConfig: getModelThinkingConfig(modelName),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: "application/json",
           },
         });

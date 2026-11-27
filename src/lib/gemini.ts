@@ -278,18 +278,20 @@ export async function generateQuestions(
     catCounts?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number }
   ): Promise<any[]> => {
     let lastErrMsg = "";
+    let lastStatus = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (controller.signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
       if (attempt > 0) {
-        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        const delayMs = lastStatus === 429 ? 7000 : lastStatus === 503 ? 4000 : 1200;
+        await new Promise((r) => setTimeout(r, delayMs));
       }
 
       const chunkAbort = new AbortController();
       const onMainAbort = () => chunkAbort.abort();
       controller.signal.addEventListener("abort", onMainAbort, { once: true });
-      const chunkTimeout = setTimeout(() => chunkAbort.abort(), 58000);
+      const chunkTimeout = setTimeout(() => chunkAbort.abort(), 90000);
 
       try {
         const response = await fetch("/api/generate-questions", {
@@ -307,6 +309,7 @@ export async function generateQuestions(
           })
         });
 
+        lastStatus = response.status;
         const data = await response.json().catch(() => null);
         if (response.ok && data && Array.isArray(data.questions) && data.questions.length > 0) {
           return data.questions;
@@ -355,10 +358,8 @@ export async function generateQuestions(
       rawQuestions = await fetchChunk(reqCount, 0, [], reqCategoryCounts);
       onProgress?.(rawQuestions.length, reqCount);
     } else {
-      // Multi-chunk generation for large question sets (25 to 200 questions)
-      // Each HTTP call generates up to 20 questions so every request completes fast and avoids timeouts
+      // Sequential 20-question chunks (max 10 calls for 200 questions) for fast responses while staying well under Gemini Free Tier 15 RPM quota
       const CHUNK_SIZE = 20;
-      const CONCURRENCY = 2;
       const chunks: number[] = [];
       let remaining = reqCount;
       while (remaining > 0) {
@@ -371,63 +372,55 @@ export async function generateQuestions(
       const collected: any[] = [];
       onProgress?.(0, reqCount);
 
-      let chunkIdx = 0;
       let lastChunkError: Error | null = null;
 
-      while (chunkIdx < chunks.length) {
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
         if (controller.signal.aborted) {
           throw new DOMException("Aborted", "AbortError");
         }
 
-        const waveChunks = chunks.slice(chunkIdx, chunkIdx + CONCURRENCY);
-        const avoidSnapshot = collected.slice(-30).map((q) => String(q?.text || ""));
+        if (chunkIdx > 0) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
 
-        const waveSettled = await Promise.allSettled(
-          waveChunks.map((cSize, idxInWave) =>
-            fetchChunk(cSize, (chunkIdx + idxInWave) * 2, avoidSnapshot)
-          )
-        );
+        const avoidSnapshot = collected.slice(-35).map((q) => String(q?.text || ""));
 
-        let waveHadFatalError: Error | null = null;
-        for (const res of waveSettled) {
-          if (res.status === "fulfilled") {
-            for (const q of res.value) {
-              const norm = String(q?.text || "")
-                .toLowerCase()
-                .replace(/\s+/g, " ")
-                .trim();
-              if (!norm || seenNormalized.has(norm)) continue;
-              seenNormalized.add(norm);
-              collected.push(q);
-            }
-          } else {
-            const err = res.reason instanceof Error ? res.reason : new Error(String(res.reason));
-            if (err.name === "AbortError" || controller.signal.aborted) {
-              throw new DOMException("Aborted", "AbortError");
-            }
-            if (err.message.includes("HTTP 404") || err.message.includes("GEMINI_API_KEY")) {
-              waveHadFatalError = err;
-            }
-            lastChunkError = err;
+        try {
+          const chunkItems = await fetchChunk(chunks[chunkIdx], chunkIdx, avoidSnapshot);
+          for (const q of chunkItems) {
+            const norm = String(q?.text || "")
+              .toLowerCase()
+              .replace(/\s+/g, " ")
+              .trim();
+            if (!norm || seenNormalized.has(norm)) continue;
+            seenNormalized.add(norm);
+            collected.push(q);
           }
+          onProgress?.(Math.min(collected.length, reqCount), reqCount);
+        } catch (err: any) {
+          const errorObj = err instanceof Error ? err : new Error(String(err));
+          if (errorObj.name === "AbortError" || controller.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          if (
+            (errorObj.message.includes("HTTP 404") || errorObj.message.includes("GEMINI_API_KEY")) &&
+            collected.length === 0
+          ) {
+            throw errorObj;
+          }
+          lastChunkError = errorObj;
         }
-
-        if (waveHadFatalError && collected.length === 0) {
-          throw waveHadFatalError;
-        }
-
-        onProgress?.(Math.min(collected.length, reqCount), reqCount);
-        chunkIdx += CONCURRENCY;
       }
 
-      // Top up once if deduplication or a single failed chunk left us notably short of the requested count
+      // Top up once if deduplication or a single chunk left us short of the requested count
       const shortfall = reqCount - collected.length;
       if (shortfall >= 5 && collected.length > 0 && !controller.signal.aborted) {
         try {
+          await new Promise((r) => setTimeout(r, 600));
           const topUpCount = Math.min(shortfall, CHUNK_SIZE);
           const extra = await fetchChunk(
             topUpCount,
-            chunks.length * 2 + 1,
+            chunks.length + 1,
             collected.slice(-35).map((q) => String(q?.text || ""))
           );
           for (const q of extra) {
