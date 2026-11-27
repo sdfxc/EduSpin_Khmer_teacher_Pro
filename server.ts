@@ -6,7 +6,7 @@ import {
   handleGenerateQuestions,
   handleGenerateLessonPlan,
   handleGenerateLessonArticle,
-} from "./server/aiHandlers";
+} from "./server/aiHandlers.js";
 
 dotenv.config();
 

@@ -1,16 +1,19 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import * as XLSX from "xlsx";
-import JSZip from "jszip";
 
 // =========================================================================
 // SHARED SERVER-SIDE GEMINI CLIENT & DOCUMENT EXTRACTION HELPERS
 // =========================================================================
 
 export function createGeminiClient(): GoogleGenAI {
-  const activeApiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const activeApiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    ""
+  ).trim();
   if (!activeApiKey) {
     const err = new Error(
-      "ម៉ាស៊ីនមេ (Server) មិនទាន់បានកំណត់ GEMINI_API_KEY នៅឡើយទេ។ សូមកំណត់ GEMINI_API_KEY នៅក្នុង Settings > Secrets ឬ Environment Variables។"
+      "ម៉ាស៊ីនមេ (Server) មិនទាន់បានកំណត់ GEMINI_API_KEY នៅឡើយទេ។ សូមកំណត់ GEMINI_API_KEY នៅក្នុង Settings > Secrets ឬ Vercel Environment Variables។"
     ) as Error & { statusCode?: number };
     err.statusCode = 500;
     throw err;
@@ -66,7 +69,9 @@ export async function extractTextFromDocx(base64Data: string): Promise<string> {
   const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,").pop() || "" : base64Data;
   const buffer = Buffer.from(cleanBase64, "base64");
 
-  const zip = await JSZip.loadAsync(buffer);
+  const jszipMod: any = await import("jszip");
+  const JSZipLib = jszipMod?.default || jszipMod;
+  const zip = await JSZipLib.loadAsync(buffer);
   const docXmlFile = zip.file("word/document.xml");
   if (!docXmlFile) {
     return "";
@@ -120,7 +125,9 @@ export async function extractTextFromPptx(base64Data: string): Promise<string> {
   const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,").pop() || "" : base64Data;
   const buffer = Buffer.from(cleanBase64, "base64");
 
-  const zip = await JSZip.loadAsync(buffer);
+  const jszipMod: any = await import("jszip");
+  const JSZipLib = jszipMod?.default || jszipMod;
+  const zip = await JSZipLib.loadAsync(buffer);
   const slideFiles = Object.keys(zip.files).filter(
     (p) => p.startsWith("ppt/slides/slide") && p.endsWith(".xml")
   );
@@ -161,16 +168,18 @@ export async function extractTextFromPptx(base64Data: string): Promise<string> {
 }
 
 // Core function to extract Excel and CSV content
-export function extractTextFromExcel(base64Data: string): string {
+export async function extractTextFromExcel(base64Data: string): Promise<string> {
   const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,").pop() || "" : base64Data;
   const buffer = Buffer.from(cleanBase64, "base64");
 
-  const workbook = XLSX.read(buffer, { type: "buffer" });
+  const xlsxMod: any = await import("xlsx");
+  const XLSXLib = xlsxMod?.default || xlsxMod;
+  const workbook = XLSXLib.read(buffer, { type: "buffer" });
   let extractedText = "";
 
-  workbook.SheetNames.forEach((sheetName) => {
+  workbook.SheetNames.forEach((sheetName: string) => {
     const worksheet = workbook.Sheets[sheetName];
-    const csv = XLSX.utils.sheet_to_csv(worksheet);
+    const csv = XLSXLib.utils.sheet_to_csv(worksheet);
     if (csv && csv.trim()) {
       extractedText += `\n--- Sheet: ${sheetName} ---\n${csv}\n`;
     }
@@ -263,7 +272,7 @@ async function extractOfficeFilesText(officeFiles: any[] = []): Promise<string> 
         mimeType.includes("excel") ||
         mimeType.includes("csv")
       ) {
-        const text = extractTextFromExcel(base64Data);
+        const text = await extractTextFromExcel(base64Data);
         extractedOfficeText += `\n[Extracted from Sheet: ${fileName}]\n${text}\n`;
       } else {
         const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,").pop() || "" : base64Data;
