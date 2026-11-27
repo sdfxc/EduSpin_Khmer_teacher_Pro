@@ -440,7 +440,7 @@ export async function syncDataToGoogleSheets(
       },
       body: JSON.stringify({
         properties: {
-          title: `សាលារៀនសុវណ្ណភូមិ - ពិន្ទុ_វត្តមាន_ស្ថានភាពសិស្ស (${className || 'ថ្នាក់រៀន'})`,
+          title: `${(() => { try { const r = localStorage.getItem('logged_in_teacher'); const p = r ? JSON.parse(r) : null; return p?.schoolName?.trim() || 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } catch { return 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } })()} - ពិន្ទុ_វត្តមាន_ស្ថានភាពសិស្ស (${className || 'ថ្នាក់រៀន'})`,
           timeZone: 'Asia/Phnom_Penh'
         },
         sheets: [
@@ -527,8 +527,18 @@ export async function syncDataToGoogleSheets(
       a.name.trim().localeCompare(b.name.trim(), 'km')
     );
 
+    const activeSchoolTitle = (() => {
+      try {
+        const raw = localStorage.getItem('logged_in_teacher');
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed?.schoolName?.trim() || 'ក្រសួងអប់រំ យុវជន និងកីឡា';
+      } catch {
+        return 'ក្រសួងអប់រំ យុវជន និងកីឡា';
+      }
+    })();
+
     const scoresRows: any[][] = [
-      ['សាលារៀន សុវណ្ណភូមិ (Sovannaphumi School)'],
+      [activeSchoolTitle],
       [`តារាងពិន្ទុសិស្សប្រចាំខែ ${selectedMonth} - មុខវិជ្ជា៖ ${activeSubjectName || 'ទូទៅ'} - ថ្នាក់៖ ${className}`],
       [`កាលបរិច្ឆេទធ្វើសមកាលកម្ម៖ ${new Date().toLocaleString('km-KH')}`],
       [], // Empty row
@@ -695,7 +705,7 @@ export async function syncDataToGoogleSheets(
     subHeaderRow.push('យឺត', 'ច្ប', 'អ.ច្ប', 'សរុប');
 
     const attendanceRows: any[][] = [
-      ['សាលារៀន សុវណ្ណភូមិ (Sovannaphumi School)'],
+      [(() => { try { const r = localStorage.getItem('logged_in_teacher'); const p = r ? JSON.parse(r) : null; return p?.schoolName?.trim() || 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } catch { return 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } })()],
       [`តារាងកត់ត្រាវត្តមានសិស្សប្រចាំខែ ${selectedMonth} ឆ្នាំ ${year} - ថ្នាក់៖ ${className}`],
       [],
       headerRow,
@@ -820,7 +830,7 @@ export async function syncDataToGoogleSheets(
     );
 
     const statusRows: any[][] = [
-      ['សាលារៀន សុវណ្ណភូមិ (Sovannaphumi School)'],
+      [(() => { try { const r = localStorage.getItem('logged_in_teacher'); const p = r ? JSON.parse(r) : null; return p?.schoolName?.trim() || 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } catch { return 'ក្រសួងអប់រំ យុវជន និងកីឡា'; } })()],
       [`បញ្ជីឈ្មោះ និងស្ថានភាពសិស្ស - ថ្នាក់៖ ${className}`],
       [`ចំនួនសិស្សសរុប៖ ${sortedStudents.length} នាក់ | ធ្វើបច្ចុប្បន្នភាពចុងក្រោយ៖ ${new Date().toLocaleDateString('km-KH')}`],
       [],

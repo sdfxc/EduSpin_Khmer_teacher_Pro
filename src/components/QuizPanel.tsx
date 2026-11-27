@@ -143,7 +143,7 @@ export const QUIZ_DISPLAY_FONTS: QuizDisplayFontOption[] = [
     id: 'khmer-os',
     label: 'Khmer OS',
     shortLabel: 'Khmer OS',
-    fontFamily: "'Times New Roman', 'Tinos', 'Khmer OS', 'Khmer OS System', 'Hanuman', serif",
+    fontFamily: "'Times New Roman', 'Tinos', 'Khmer OS', 'Khmer OS System', 'Khmer', 'Hanuman', serif",
     questionWeight: 400,
     optionWeight: 400
   },
@@ -220,7 +220,7 @@ export default function QuizPanel({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [quizDisplayFontId, setQuizDisplayFontId] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem('khmer_quiz_display_font');
+      const saved = localStorage.getItem('khmer_quiz_display_font') || localStorage.getItem('edu_spin_app_font');
       if (saved && QUIZ_DISPLAY_FONTS.some(f => f.id === saved)) {
         return saved;
       }
@@ -230,6 +230,17 @@ export default function QuizPanel({
   const [isQuizFontDropdownOpen, setIsQuizFontDropdownOpen] = useState(false);
   const quizFontDropdownRef = useRef<HTMLDivElement | null>(null);
   const activeQuizFont = QUIZ_DISPLAY_FONTS.find(f => f.id === quizDisplayFontId) || QUIZ_DISPLAY_FONTS[0];
+
+  useEffect(() => {
+    const onGlobalFontChanged = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && QUIZ_DISPLAY_FONTS.some(f => f.id === detail)) {
+        setQuizDisplayFontId(detail);
+      }
+    };
+    window.addEventListener('app-font-changed', onGlobalFontChanged);
+    return () => window.removeEventListener('app-font-changed', onGlobalFontChanged);
+  }, []);
 
   const handleSelectQuizDisplayFont = (fontId: string) => {
     setQuizDisplayFontId(fontId);

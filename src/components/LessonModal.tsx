@@ -149,6 +149,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
   // UI state
   const [activeConfigTab, setActiveConfigTab] = useState<'prompt_builder' | 'attachments'>('prompt_builder');
   const [loading, setLoading] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState<{ generated: number; total: number }>({ generated: 0, total: 0 });
   const [errorMsg, setErrorMsg] = useState('');
   
   // Attachments
@@ -300,16 +301,20 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
   const handleStopGenerate = () => {
     stopGenerateQuestions();
     setLoading(false);
+    setGenerationProgress({ generated: 0, total: 0 });
     setErrorMsg('');
   };
 
   const handleGenerate = async () => {
+    const safeCount = Math.min(Math.max(Number(count) || 25, 5), 200);
+    setCount(safeCount);
     setLoading(true);
+    setGenerationProgress({ generated: 0, total: safeCount });
     setErrorMsg('');
     try {
       const questions = await generateQuestions({
         lessonText: text,
-        count,
+        count: safeCount,
         images: uploadedImages,
         pdfs: uploadedPdfs,
         officeFiles: uploadedOfficeFiles,
@@ -324,7 +329,10 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
         difficulty,
         points,
         includeExplanation,
-        customInstructions
+        customInstructions,
+        onProgress: (generated, total) => {
+          setGenerationProgress({ generated, total });
+        }
       });
 
       if (!questions || questions.length === 0) {
@@ -814,95 +822,104 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
                 </div>
               )}
 
-              {/* Number of Cards Slider & Action */}
-              <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-white/10 space-y-2">
-                <div className="flex justify-between items-center">
+              {/* Number of Cards Slider, Direct Input & Quick Presets (Up to 200 Questions) */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-white/10 space-y-2.5">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">
                     {t('cards_count')}
                   </label>
-                  <span className="px-3 py-0.5 rounded-full text-xs font-black bg-indigo-600 text-white shadow-xs">
-                    {count} {t('questions')}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={5}
+                      max={200}
+                      value={count}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(val)) {
+                          setCount(Math.min(Math.max(val, 1), 200));
+                        }
+                      }}
+                      onBlur={() => setCount((prev) => Math.min(Math.max(prev || 25, 5), 200))}
+                      className="w-20 px-2.5 py-1 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-xs font-black text-center text-indigo-700 dark:text-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      aria-label={t('cards_count')}
+                    />
+                    <span className="px-3 py-1 rounded-full text-xs font-black bg-indigo-600 text-white shadow-xs">
+                      {count} {t('questions')}
+                    </span>
+                  </div>
                 </div>
-                <input 
-                  type="range" 
-                  min="5" 
-                  max="100" 
+                <input
+                  type="range"
+                  min="5"
+                  max="200"
                   step="5"
-                  value={count} 
-                  onChange={(e) => setCount(parseInt(e.target.value))}
+                  value={Math.min(Math.max(count, 5), 200)}
+                  onChange={(e) => setCount(parseInt(e.target.value, 10))}
                   className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-full appearance-none cursor-pointer accent-indigo-600"
                 />
-                <div className="flex justify-between text-[10px] font-bold text-slate-400 uppercase">
-                  <span>៥ {t('questions')}</span>
-                  <span>១០០ {t('questions')}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[25, 50, 100, 120, 150, 200].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCount(preset)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black border transition-all cursor-pointer ${
+                          count === preset
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-white dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-indigo-400'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase">
+                    ៥ – ២០០ {t('questions')}
+                  </span>
                 </div>
               </div>
 
               {/* Submit & Stop Generate Action Bar */}
               {loading ? (
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full">
-                  <div className="relative flex-1 py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] opacity-90 overflow-hidden isolate select-none">
-                    <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
-                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-                      <span className="inline-flex items-center">
-                        <span>{t('ai_generating_msg').replace(/\.+$/, '')}</span>
-                        <span className="inline-flex items-center ml-0.5 tracking-widest">
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}
-                          >
-                            .
-                          </motion.span>
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}
-                          >
-                            .
-                          </motion.span>
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}
-                          >
-                            .
-                          </motion.span>
-                        </span>
-                        <span className="ml-1.5">({count} {t('questions')})</span>
-                        <span className="inline-flex items-center ml-0.5 tracking-widest">
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}
-                          >
-                            .
-                          </motion.span>
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}
-                          >
-                            .
-                          </motion.span>
-                          <motion.span
-                            animate={{ opacity: [0.15, 1, 0.15] }}
-                            transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}
-                          >
-                            .
-                          </motion.span>
+                <div className="space-y-2 w-full">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full">
+                    <div className="relative flex-1 py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] overflow-hidden isolate select-none">
+                      {generationProgress.total > 0 && (
+                        <div
+                          className="absolute inset-y-0 left-0 bg-white/15 transition-all duration-500 ease-out"
+                          style={{
+                            width: `${Math.min(100, Math.max(8, Math.round((generationProgress.generated / generationProgress.total) * 100)))}%`
+                          }}
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
+                        <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                        <span className="inline-flex items-center">
+                          <span>{t('ai_generating_msg').replace(/\.+$/, '')}</span>
+                          <span className="ml-1.5">
+                            ({generationProgress.generated > 0
+                              ? `${generationProgress.generated} / ${generationProgress.total}`
+                              : count}{' '}
+                            {t('questions')})
+                          </span>
                         </span>
                       </span>
-                    </span>
-                  </div>
+                    </div>
 
-                  <motion.button
-                    type="button"
-                    onClick={handleStopGenerate}
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.96 }}
-                    className="py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] cursor-pointer shrink-0 border border-rose-400/30 transition-all"
-                    title={uiLanguage === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
-                  >
-                    <Square className="w-4 h-4 fill-current shrink-0" />
-                    <span>{uiLanguage === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
-                  </motion.button>
+                    <motion.button
+                      type="button"
+                      onClick={handleStopGenerate}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.96 }}
+                      className="py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] cursor-pointer shrink-0 border border-rose-400/30 transition-all"
+                      title={uiLanguage === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
+                    >
+                      <Square className="w-4 h-4 fill-current shrink-0" />
+                      <span>{uiLanguage === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
+                    </motion.button>
+                  </div>
                 </div>
               ) : (
                 <motion.button

@@ -23,12 +23,25 @@ import {
   User, 
   LogOut, 
   Layers,
-  Globe
+  Globe,
+  Type,
+  ChevronDown,
+  Check
 } from 'lucide-react';
 import { ClassInfo, Student, QuizSubject, QuizCard, QuizChapter, TeacherAccount } from '../types';
 import { GlassLiquidOverlay } from './GlassLiquidCapsule';
 import { AppLanguage, getSavedLanguage, saveLanguage, t } from '../lib/translations';
 import { calculateSystemStats } from '../lib/systemStats';
+import {
+  APP_FONT_CHANGED_EVENT,
+  APP_FONT_OPTIONS,
+  APP_FONT_STORAGE_KEY,
+  AppFontId,
+  getAppFontOption,
+  getSavedAppFontId,
+  isValidAppFontId,
+  saveAppFont
+} from '../lib/appFont';
 
 interface SettingsMenuDrawerProps {
   isOpen: boolean;
@@ -107,12 +120,27 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
 
   const [internalLang, setInternalLang] = useState<AppLanguage>(() => language || getSavedLanguage());
   const currentLang = language || internalLang;
+  const [selectedFontId, setSelectedFontId] = useState<AppFontId>(() => getSavedAppFontId());
+  const [isFontPickerOpen, setIsFontPickerOpen] = useState(false);
+
+  const activeFontOption = React.useMemo(() => getAppFontOption(selectedFontId), [selectedFontId]);
 
   React.useEffect(() => {
     if (language) {
       setInternalLang(language);
     }
   }, [language]);
+
+  React.useEffect(() => {
+    const handleFontSync = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (isValidAppFontId(detail)) {
+        setSelectedFontId(detail);
+      }
+    };
+    window.addEventListener(APP_FONT_CHANGED_EVENT, handleFontSync);
+    return () => window.removeEventListener(APP_FONT_CHANGED_EVENT, handleFontSync);
+  }, []);
 
   const handleSelectLang = (newLang: AppLanguage) => {
     setInternalLang(newLang);
@@ -121,6 +149,17 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
       onLanguageChange(newLang);
     }
     onShowToast(newLang === 'km' ? '🇰🇭 បានប្ដូរភាសាទៅជា ភាសាខ្មែរ' : '🇬🇧 Language switched to English');
+  };
+
+  const handleSelectAppFont = (fontId: AppFontId) => {
+    const option = saveAppFont(fontId);
+    setSelectedFontId(option.id);
+    setIsFontPickerOpen(false);
+    onShowToast(
+      currentLang === 'km'
+        ? `🔤 បានប្ដូរពុម្ពអក្សរទៅជា ${option.label} (រក្សាទុកស្វ័យប្រវត្តិ)`
+        : `🔤 Font changed to ${option.label} (Saved automatically)`
+    );
   };
 
   // Collect 100% of all data from state and localStorage
@@ -141,7 +180,8 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
           key.startsWith('active_room_id_') ||
           key.startsWith('khmer_teacher_classes') ||
           key.startsWith('smart_notes_') ||
-          key.startsWith('groupsData_')
+          key.startsWith('groupsData_') ||
+          key === APP_FONT_STORAGE_KEY
         )) {
           try {
             const val = localStorage.getItem(key);
@@ -513,6 +553,224 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
                           )}
                         </button>
                       </div>
+                    </div>
+
+                    {/* App Font Selector Card: Battambang (Default), Kantumruy Pro (Regular/Medium/Bold), Khmer OS Siemreap, Khmer OS, Khmer OS Content */}
+                    <div className={`p-4 rounded-3xl border backdrop-blur-2xl transition-all shadow-xs ${
+                      isDarkMode
+                        ? 'bg-neutral-800/60 border-neutral-700/80 shadow-[0_4px_20px_rgba(0,0,0,0.3)]'
+                        : 'bg-white border-neutral-200/90 shadow-sm'
+                    }`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-xl bg-violet-500/15 flex items-center justify-center text-violet-600 dark:text-violet-400 border border-violet-500/30 shadow-2xs shrink-0">
+                            <Type className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className={`text-xs font-black ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
+                              {t('fontSetting', currentLang)}
+                            </div>
+                            <div className={`text-[10px] font-semibold truncate ${isDarkMode ? 'text-neutral-400' : 'text-neutral-500'}`}>
+                              {activeFontOption.shortLabel}
+                              {activeFontOption.id === 'battambang' ? (currentLang === 'km' ? ' (លំនាំដើម)' : ' (Default)') : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsFontPickerOpen((prev) => !prev)}
+                          aria-expanded={isFontPickerOpen}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 border transition-all cursor-pointer active:scale-95 shrink-0 ${
+                            isFontPickerOpen
+                              ? (isDarkMode
+                                  ? 'bg-violet-500/20 text-violet-300 border-violet-500/50'
+                                  : 'bg-violet-600 text-white border-violet-600 shadow-xs')
+                              : (isDarkMode
+                                  ? 'bg-neutral-900/80 hover:bg-neutral-700/80 text-violet-300 border-neutral-700'
+                                  : 'bg-violet-50 hover:bg-violet-100 text-violet-700 border-violet-200')
+                          }`}
+                        >
+                          <span>{t('changeFont', currentLang)}</span>
+                          <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isFontPickerOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                      </div>
+
+                      <AnimatePresence initial={false}>
+                        {isFontPickerOpen && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: 'auto', opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{ duration: 0.2 }}
+                            className="overflow-hidden"
+                          >
+                            <div className={`mt-3 pt-3 border-t space-y-2 ${isDarkMode ? 'border-neutral-700/70' : 'border-neutral-200/80'}`}>
+                              {/* Battambang (Default) */}
+                              {APP_FONT_OPTIONS.filter((f) => f.id === 'battambang').map((opt) => {
+                                const isActive = selectedFontId === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => handleSelectAppFont(opt.id)}
+                                    className={`w-full px-3 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+                                      isActive
+                                        ? (isDarkMode
+                                            ? 'bg-violet-500/20 border-violet-400/60 text-white shadow-xs'
+                                            : 'bg-violet-50 border-violet-400 text-violet-950 shadow-2xs')
+                                        : (isDarkMode
+                                            ? 'bg-neutral-900/60 hover:bg-neutral-800 border-neutral-700/70 text-neutral-200'
+                                            : 'bg-neutral-50/80 hover:bg-neutral-100 border-neutral-200/80 text-neutral-800')
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          data-font-preview="true"
+                                          style={{ fontFamily: opt.fontFamily, fontWeight: 700 }}
+                                          className="text-xs"
+                                        >
+                                          {opt.label}
+                                        </span>
+                                        <span className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded-md ${
+                                          isDarkMode
+                                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                            : 'bg-emerald-100 text-emerald-700'
+                                        }`}>
+                                          Default
+                                        </span>
+                                      </div>
+                                      <div
+                                        data-font-preview="true"
+                                        style={{ fontFamily: opt.fontFamily, fontWeight: 400 }}
+                                        className={`text-[11px] mt-0.5 ${isDarkMode ? 'text-neutral-400' : 'text-neutral-500'}`}
+                                      >
+                                        ភាសាខ្មែរ • English 123 • x² + y² = r²
+                                      </div>
+                                    </div>
+                                    {isActive && <Check className="w-4 h-4 text-violet-500 shrink-0" />}
+                                  </button>
+                                );
+                              })}
+
+                              {/* Kantumruy Pro Group: Regular, Medium, Bold */}
+                              <div className={`p-2.5 rounded-2xl border ${
+                                isDarkMode
+                                  ? 'bg-neutral-900/60 border-neutral-700/70'
+                                  : 'bg-neutral-50/80 border-neutral-200/80'
+                              }`}>
+                                <div className="flex items-center justify-between px-0.5 mb-2">
+                                  <span
+                                    data-font-preview="true"
+                                    style={{ fontFamily: "'Times New Roman', 'Tinos', 'Kantumruy Pro', sans-serif", fontWeight: 600, fontVariationSettings: '"wght" 600' }}
+                                    className={`text-xs ${isDarkMode ? 'text-neutral-200' : 'text-neutral-800'}`}
+                                  >
+                                    Kantumruy Pro
+                                  </span>
+                                  <span className={`text-[9.5px] font-semibold ${isDarkMode ? 'text-neutral-400' : 'text-neutral-500'}`}>
+                                    Regular / Medium / Bold
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {APP_FONT_OPTIONS.filter((f) => f.group === 'Kantumruy Pro').map((opt) => {
+                                    const isActive = selectedFontId === opt.id;
+                                    const wght = opt.kantumruyWeight || 400;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => handleSelectAppFont(opt.id)}
+                                        className={`px-2 py-2 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                          isActive
+                                            ? (isDarkMode
+                                                ? 'bg-violet-500/25 border-violet-400 text-white shadow-xs'
+                                                : 'bg-violet-600 border-violet-600 text-white shadow-xs')
+                                            : (isDarkMode
+                                                ? 'bg-neutral-800/80 hover:bg-neutral-700 border-neutral-700 text-neutral-200'
+                                                : 'bg-white hover:bg-violet-50 border-neutral-200 text-neutral-800')
+                                        }`}
+                                      >
+                                        <span
+                                          data-font-preview="true"
+                                          style={{
+                                            fontFamily: opt.fontFamily,
+                                            fontWeight: wght,
+                                            fontVariationSettings: `"wght" ${wght}`,
+                                            fontSynthesisWeight: 'none'
+                                          }}
+                                          className="text-xs leading-tight"
+                                        >
+                                          អក្សរខ្មែរ
+                                        </span>
+                                        <span className={`text-[10px] font-bold flex items-center gap-0.5 ${
+                                          isActive ? 'text-white/95' : (isDarkMode ? 'text-neutral-400' : 'text-neutral-500')
+                                        }`}>
+                                          {opt.badge}
+                                          {isActive && <Check className="w-3 h-3" />}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Khmer OS Siemreap, Khmer OS, Khmer OS Content */}
+                              {APP_FONT_OPTIONS.filter((f) => f.id !== 'battambang' && f.group !== 'Kantumruy Pro').map((opt) => {
+                                const isActive = selectedFontId === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => handleSelectAppFont(opt.id)}
+                                    className={`w-full px-3 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+                                      isActive
+                                        ? (isDarkMode
+                                            ? 'bg-violet-500/20 border-violet-400/60 text-white shadow-xs'
+                                            : 'bg-violet-50 border-violet-400 text-violet-950 shadow-2xs')
+                                        : (isDarkMode
+                                            ? 'bg-neutral-900/60 hover:bg-neutral-800 border-neutral-700/70 text-neutral-200'
+                                            : 'bg-neutral-50/80 hover:bg-neutral-100 border-neutral-200/80 text-neutral-800')
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div
+                                        data-font-preview="true"
+                                        style={{ fontFamily: opt.fontFamily, fontWeight: 600 }}
+                                        className="text-xs"
+                                      >
+                                        {opt.label}
+                                      </div>
+                                      <div
+                                        data-font-preview="true"
+                                        style={{ fontFamily: opt.fontFamily, fontWeight: 400 }}
+                                        className={`text-[11px] mt-0.5 ${isDarkMode ? 'text-neutral-400' : 'text-neutral-500'}`}
+                                      >
+                                        ភាសាខ្មែរ • English 123 • E = mc²
+                                      </div>
+                                    </div>
+                                    {isActive && <Check className="w-4 h-4 text-violet-500 shrink-0" />}
+                                  </button>
+                                );
+                              })}
+
+                              {/* Live Mixed-Script Sample & Auto-Save Note */}
+                              <div className={`px-3 py-2 rounded-xl text-[10.5px] leading-relaxed border ${
+                                isDarkMode
+                                  ? 'bg-neutral-950/70 border-neutral-800 text-neutral-400'
+                                  : 'bg-indigo-50/50 border-indigo-100 text-neutral-600'
+                              }`}>
+                                <div className={`font-semibold mb-0.5 ${isDarkMode ? 'text-neutral-200' : 'text-neutral-800'}`}>
+                                  ឧទាហរណ៍៖ គណនា f(x) = x² + 2x + 1 (2026)
+                                </div>
+                                <div className="text-[10px] opacity-90">
+                                  {t('fontAutoSavedNote', currentLang)}
+                                </div>
+                              </div>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
 
                     {/* Quick System Controls Grid: 2x2 Vibrant Tiles */}

@@ -432,20 +432,6 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                   </div>
                 )}
 
-                {/* Quick Delete overlay on top-right of preview */}
-                {((imageTab === 'avatar' && avatarUrl) || (imageTab === 'schoolLogo' && !isLogoRemoved)) && (
-                  <button
-                    type="button"
-                    onClick={() => handleRemovePhoto(imageTab)}
-                    className="absolute -top-1.5 -right-1.5 p-1.5 bg-red-500 hover:bg-red-600 text-white rounded-full shadow-md border-2 border-white dark:border-slate-800 cursor-pointer transition-transform hover:scale-110"
-                    title={imageTab === 'avatar'
-                      ? (language === 'km' ? 'លុបរូបភាព Profile' : 'Delete Profile Photo')
-                      : (language === 'km' ? 'លុបឡូហ្គោសាលារៀន' : 'Delete School Logo')}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
                 {/* Quick Camera/Upload Trigger overlay */}
                 <button
                   type="button"

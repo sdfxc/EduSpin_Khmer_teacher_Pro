@@ -1854,6 +1854,7 @@ export default function StudentManager({
           activeSubjectName={effectiveSubName}
           subjects={safeSubjects}
           onSelectSubject={onSelectSubject}
+          schoolName={teacher?.schoolName}
         />
       )}
 

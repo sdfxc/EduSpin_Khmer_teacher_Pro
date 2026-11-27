@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -179,6 +179,85 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<TeacherAccount[]>([]);
+  const [showUsernameSuggestions, setShowUsernameSuggestions] = useState(false);
+  const [brokenAvatarIds, setBrokenAvatarIds] = useState<Record<string, boolean>>({});
+  const usernameDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Load saved teacher accounts & refresh profile avatars from Firestore when login modal opens
+  useEffect(() => {
+    if (!isOpen) {
+      setShowUsernameSuggestions(false);
+      return;
+    }
+    const localAccs = getLocalAccounts().filter(a => a && (a.username || a.id));
+    setSavedAccounts(localAccs);
+    setBrokenAvatarIds({});
+
+    // Background-refresh avatars from Firestore so profile photos stay up-to-date
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await safeGetDocs(collection(db, 'teachers'));
+        if (cancelled || !snap || snap.empty) return;
+        const remoteMap = new Map<string, TeacherAccount>();
+        snap.forEach((d: any) => {
+          const data = d.data() as TeacherAccount;
+          if (!data) return;
+          const uKey = (data.username || data.id || d.id || '').trim().toLowerCase().replace(/^@/, '');
+          if (uKey) remoteMap.set(uKey, { ...data, id: data.id || d.id });
+        });
+        setSavedAccounts(prev =>
+          prev.map(acc => {
+            const key = (acc.username || acc.id || '').trim().toLowerCase().replace(/^@/, '');
+            const remote = remoteMap.get(key);
+            if (!remote) return acc;
+            return {
+              ...acc,
+              avatarUrl: remote.avatarUrl !== undefined ? remote.avatarUrl : acc.avatarUrl,
+              name: remote.name || acc.name,
+            };
+          })
+        );
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  // Close username dropdown on outside click
+  useEffect(() => {
+    if (!showUsernameSuggestions) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (usernameDropdownRef.current && !usernameDropdownRef.current.contains(e.target as Node)) {
+        setShowUsernameSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showUsernameSuggestions]);
+
+  const normalizedLoginInput = loginUsername.trim().toLowerCase().replace(/^@/, '');
+  const matchedLoginAccount = savedAccounts.find(acc => {
+    const u = (acc.username || acc.id || '').trim().toLowerCase().replace(/^@/, '');
+    return normalizedLoginInput.length > 0 && u === normalizedLoginInput;
+  });
+  const matchedAccountAvatar =
+    matchedLoginAccount?.avatarUrl?.trim() && !brokenAvatarIds[matchedLoginAccount.id]
+      ? matchedLoginAccount.avatarUrl.trim()
+      : '';
+
+  const filteredSavedAccounts = savedAccounts.filter(acc => {
+    const u = (acc.username || acc.id || '').trim();
+    if (!u) return false;
+    if (!normalizedLoginInput) return true;
+    return (
+      u.toLowerCase().includes(normalizedLoginInput) ||
+      (acc.name || '').toLowerCase().includes(normalizedLoginInput)
+    );
+  });
 
   // Standard Register fields
   const [regName, setRegName] = useState('');
@@ -1678,20 +1757,81 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                   {isLoginView ? (
                     /* LOGIN FORM */
                     <form onSubmit={handleLogin} className="space-y-3.5">
-                      <div>
+                      <div ref={usernameDropdownRef}>
                         <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
                           ឈ្មោះគណនីប្រើប្រាស់ *
                         </label>
                         <div className="relative">
-                          <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                          {matchedAccountAvatar && (
+                            <img
+                              src={matchedAccountAvatar}
+                              alt={matchedLoginAccount?.name || loginUsername}
+                              onError={() => {
+                                if (matchedLoginAccount?.id) {
+                                  setBrokenAvatarIds(prev => ({ ...prev, [matchedLoginAccount.id]: true }));
+                                }
+                              }}
+                              className="absolute left-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full object-cover border border-slate-200 shadow-2xs pointer-events-none"
+                            />
+                          )}
                           <input
                             type="text"
+                            name="teacher-account-username"
+                            autoComplete="off"
                             value={loginUsername}
-                            onChange={(e) => setLoginUsername(e.target.value)}
+                            onFocus={() => setShowUsernameSuggestions(true)}
+                            onChange={(e) => {
+                              setLoginUsername(e.target.value);
+                              setShowUsernameSuggestions(true);
+                            }}
                             placeholder="ឧ. steve_123"
-                            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                            className={`w-full ${matchedAccountAvatar ? 'pl-10' : 'pl-4'} pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm`}
                             required
                           />
+
+                          {/* Custom Saved Accounts Dropdown: uses user's real profile photo if available, or shows username only with no default icon/logo */}
+                          {showUsernameSuggestions && filteredSavedAccounts.length > 0 && (
+                            <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
+                              {filteredSavedAccounts.map((acc) => {
+                                const accUsername = acc.username || acc.id;
+                                const hasProfileAvatar = Boolean(acc.avatarUrl?.trim() && !brokenAvatarIds[acc.id]);
+                                return (
+                                  <button
+                                    key={acc.id || accUsername}
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      setLoginUsername(accUsername);
+                                      setShowUsernameSuggestions(false);
+                                      setTimeout(() => {
+                                        document.getElementById('login-password-input')?.focus();
+                                      }, 0);
+                                    }}
+                                    className="w-full px-3.5 py-2.5 text-left hover:bg-indigo-50/80 transition-colors flex items-center gap-2.5 cursor-pointer border-b border-slate-100 last:border-b-0"
+                                  >
+                                    {hasProfileAvatar && (
+                                      <img
+                                        src={acc.avatarUrl!.trim()}
+                                        alt={acc.name || accUsername}
+                                        onError={() => setBrokenAvatarIds(prev => ({ ...prev, [acc.id]: true }))}
+                                        className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200 shadow-2xs"
+                                      />
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-sm font-bold text-slate-900 truncate">
+                                        {accUsername}
+                                      </div>
+                                      {acc.name && acc.name.trim().toLowerCase() !== accUsername.trim().toLowerCase() && (
+                                        <div className="text-[11px] font-medium text-slate-500 truncate">
+                                          {acc.name}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
 

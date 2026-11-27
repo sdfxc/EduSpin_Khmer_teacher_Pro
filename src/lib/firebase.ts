@@ -48,8 +48,8 @@ export const isQuotaExceeded = (): boolean => {
       const stored = localStorage.getItem(QUOTA_STORAGE_KEY);
       if (stored) {
         const timestamp = parseInt(stored, 10);
-        // Quota resets daily (check if within 12 hours)
-        if (!isNaN(timestamp) && Date.now() - timestamp < 12 * 3600 * 1000) {
+        // Cooldown for 2 minutes before retrying Firestore sync
+        if (!isNaN(timestamp) && Date.now() - timestamp < 2 * 60 * 1000) {
           memoryQuotaExceeded = true;
           return true;
         } else {

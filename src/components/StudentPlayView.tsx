@@ -3,8 +3,8 @@ import {
   Award, Trophy, Smartphone, Sparkles, User, RefreshCw, CheckCircle2, 
   XCircle, Timer, AlertCircle, HelpCircle, ArrowRight, Heart
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, safeSetDoc, safeOnSnapshot, safeGetDocs } from '../lib/firebase';
-import { doc, collection } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType, safeSetDoc, safeOnSnapshot, safeGetDocs, cleanFirestoreData } from '../lib/firebase';
+import { doc, collection, setDoc, getDoc, getDocs, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { Student, QuizCard, Question } from '../types';
 import confetti from 'canvas-confetti';
 import FormulaRenderer from './FormulaRenderer';
@@ -22,6 +22,8 @@ export default function StudentPlayView() {
   const [selectedEmoji, setSelectedEmoji] = useState('🧑‍🎓');
   const [joinedStudent, setJoinedStudent] = useState<Student | null>(null);
   const [loading, setLoading] = useState(false);
+  const [checkingApproval, setCheckingApproval] = useState(false);
+  const [approvalNotice, setApprovalNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   // Live game/class state
@@ -100,7 +102,7 @@ export default function StudentPlayView() {
     if (!classId || !teacherId) return;
 
     const classDocRef = doc(db, 'teachers', teacherId, 'classes', classId);
-    const unsubscribe = safeOnSnapshot(classDocRef, (snapshot: any) => {
+    const unsubscribe = onSnapshot(classDocRef, (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data();
         console.log("Student play view class doc update:", data);
@@ -156,23 +158,75 @@ export default function StudentPlayView() {
     if (!classId || !teacherId) return;
 
     const studentsCollRef = collection(db, 'teachers', teacherId, 'classes', classId, 'students');
-    const unsubscribe = safeOnSnapshot(studentsCollRef, (snapshot: any) => {
-      let roster: Student[] = [];
-      snapshot.forEach(docSnap => {
-        roster.push(docSnap.data() as Student);
-      });
-      setAllStudents(roster);
-      
-      // Sync joined student stats
-      if (studentId) {
-        const found = roster.find(s => s.id === studentId);
-        if (found) {
-          setJoinedStudent(found);
+    const unsubscribe = onSnapshot(
+      studentsCollRef,
+      (snapshot) => {
+        let roster: Student[] = [];
+        snapshot.forEach(docSnap => {
+          const raw = docSnap.data() as Student;
+          if (!raw) return;
+          roster.push({ ...raw, id: raw.id || docSnap.id });
+        });
+        setAllStudents(roster);
+        
+        // Sync joined student stats
+        if (studentId) {
+          const found = roster.find(s => s.id === studentId);
+          if (found) {
+            setJoinedStudent(found);
+          }
         }
+      },
+      (err) => {
+        console.warn('[StudentPlayView] Roster snapshot warning:', err);
       }
-    });
+    );
 
     return () => unsubscribe();
+  }, [classId, teacherId, studentId]);
+
+  // 2b. Dedicated real-time listener + 3-second polling on this student's own document
+  // so approval from teacher unlocks immediately even on mobile Safari / iPad
+  useEffect(() => {
+    if (!classId || !teacherId || !studentId) return;
+    const studentDocRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', studentId);
+
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = onSnapshot(
+        studentDocRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data() as Student;
+            setJoinedStudent({ ...data, id: data.id || docSnap.id });
+          }
+        },
+        (err) => {
+          console.warn('[StudentPlayView] Own student doc snapshot warning:', err);
+        }
+      );
+    } catch {}
+
+    // Poll every 3 seconds while waiting for approval
+    const pollTimer = setInterval(async () => {
+      try {
+        const snap = await getDoc(studentDocRef);
+        if (snap.exists()) {
+          const data = snap.data() as Student;
+          setJoinedStudent(prev => {
+            if (!prev || prev.isApproved !== data.isApproved || prev.score !== data.score || prev.name !== data.name) {
+              return { ...data, id: data.id || snap.id };
+            }
+            return prev;
+          });
+        }
+      } catch {}
+    }, 3000);
+
+    return () => {
+      unsubscribe();
+      clearInterval(pollTimer);
+    };
   }, [classId, teacherId, studentId]);
 
   // 3. Sync Active Question and Options
@@ -362,19 +416,38 @@ export default function StudentPlayView() {
 
     setLoading(true);
     setErrorMsg('');
+    setApprovalNotice('');
 
     try {
-      // Check if student with this name already exists in the classroom to load their score!
-      const stdColl = collection(db, 'teachers', teacherId, 'classes', classId, 'students');
-      const stdSnap = await safeGetDocs(stdColl);
-      
-      let matchedStudent: Student | null = null;
-      stdSnap.forEach(snap => {
-        const dat = snap.data() as Student;
-        if (dat.name?.trim().toLowerCase() === name.trim().toLowerCase()) {
-          matchedStudent = dat;
+      // Check latest class autoApprove setting & existing students directly on Firestore
+      let latestAutoApprove = classAutoApprove === true;
+      try {
+        const clsSnap = await Promise.race([
+          getDoc(doc(db, 'teachers', teacherId, 'classes', classId)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500))
+        ]);
+        if (clsSnap && clsSnap.exists()) {
+          latestAutoApprove = !!clsSnap.data()?.autoApproveStudents;
+          setClassAutoApprove(latestAutoApprove);
         }
-      });
+      } catch {}
+
+      const stdColl = collection(db, 'teachers', teacherId, 'classes', classId, 'students');
+      let matchedStudent: Student | null = null;
+      try {
+        const stdSnap = await Promise.race([
+          getDocs(stdColl),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+        ]);
+        if (stdSnap) {
+          stdSnap.forEach(snap => {
+            const dat = snap.data() as Student;
+            if (dat.name?.trim().toLowerCase() === name.trim().toLowerCase()) {
+              matchedStudent = { ...dat, id: dat.id || snap.id };
+            }
+          });
+        }
+      } catch {}
 
       if (matchedStudent) {
         // Name already registered - log them in as this existing profile!
@@ -383,9 +456,8 @@ export default function StudentPlayView() {
         setStudentId(extId);
         setJoinedStudent(matchedStudent);
       } else {
-        // Create a new customized student profile
+        // Create a new customized student profile and confirm write to Firestore
         const newId = `student-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-        const initialApproved = classAutoApprove === true;
         const newStud: Student = {
           id: newId,
           name: name.trim(),
@@ -393,20 +465,30 @@ export default function StudentPlayView() {
           emoji: selectedEmoji,
           gender: 'ប្រុស',
           status: 'សកម្ម',
-          isApproved: initialApproved,
+          isApproved: latestAutoApprove,
           classId: classId
         };
 
         const docRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', newId);
-        await safeSetDoc(docRef, newStud);
+        const writeTimeout = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('timeout')), 8000)
+        );
+        await Promise.race([
+          setDoc(docRef, cleanFirestoreData(newStud)),
+          writeTimeout
+        ]);
 
         localStorage.setItem(`my_student_id_${classId}`, newId);
         setStudentId(newId);
         setJoinedStudent(newStud);
       }
     } catch (err: any) {
-      console.error(err);
-      setErrorMsg('បរាជ័យក្នុងការចូលរួមបន្ទប់។ (Error joining classroom)');
+      console.error('[StudentPlayView] Registration failed:', err);
+      setErrorMsg(
+        err?.message === 'timeout'
+          ? 'ការភ្ជាប់អ៊ីនធឺណិតយឺត សូមព្យាយាមចុចចូលរួមម្ដងទៀត! (Connection timed out, please retry)'
+          : 'បរាជ័យក្នុងការផ្ញើឈ្មោះទៅអេក្រង់គ្រូ សូមព្យាយាមម្ដងទៀត! (Could not connect to classroom)'
+      );
     } finally {
       setLoading(false);
     }
@@ -538,25 +620,46 @@ export default function StudentPlayView() {
             👋 សូមរង់ចាំលោកគ្រូ-អ្នកគ្រូអនុញ្ញាត! ឈ្មោះរបស់អ្នកបានទៅដល់អេក្រង់លោកគ្រូ-អ្នកគ្រូរួចរាល់ហើយ។ នៅពេលលោកគ្រូ-អ្នកគ្រូចុច Tick ឬ ទទួល អ្នកនឹងចូលរួមលេងភ្លាមៗ។
           </div>
 
+          {approvalNotice && (
+            <div className="px-3 py-2 bg-indigo-500/15 border border-indigo-500/30 rounded-xl text-[11px] font-bold text-indigo-200">
+              {approvalNotice}
+            </div>
+          )}
+
           <div className="space-y-2">
             <button
               type="button"
+              disabled={checkingApproval}
               onClick={async () => {
+                setCheckingApproval(true);
+                setApprovalNotice('');
                 try {
-                  const stdColl = collection(db, 'teachers', teacherId, 'classes', classId, 'students');
-                  const stdSnap = await safeGetDocs(stdColl);
-                  stdSnap.forEach(snap => {
+                  const studentDocRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', studentId);
+                  const snap = await Promise.race([
+                    getDoc(studentDocRef),
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))
+                  ]);
+                  if (snap && snap.exists()) {
                     const dat = snap.data() as Student;
-                    if (dat.id === studentId) {
-                      setJoinedStudent(dat);
+                    setJoinedStudent({ ...dat, id: dat.id || snap.id });
+                    if (dat.isApproved === false) {
+                      setApprovalNotice('កំពុងរង់ចាំគ្រូចុចអនុញ្ញាត... (Still waiting for teacher)');
                     }
-                  });
-                } catch (e) {}
+                  } else {
+                    // Re-submit join request in case earlier write dropped
+                    await setDoc(studentDocRef, cleanFirestoreData(joinedStudent));
+                    setApprovalNotice('បានផ្ញើសំណើចូលលេងម្ដងទៀតទៅអេក្រង់គ្រូហើយ! (Resent to teacher)');
+                  }
+                } catch (e) {
+                  setApprovalNotice('មិនអាចភ្ជាប់ទៅប្រព័ន្ធបានទេ សូមពិនិត្យអ៊ីនធឺណិត!');
+                } finally {
+                  setCheckingApproval(false);
+                }
               }}
-              className="w-full py-2.5 bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 font-black text-xs rounded-xl border border-indigo-500/30 transition-all cursor-pointer select-none flex items-center justify-center gap-2"
+              className="w-full py-2.5 bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 font-black text-xs rounded-xl border border-indigo-500/30 transition-all cursor-pointer select-none flex items-center justify-center gap-2 disabled:opacity-50"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>ពិនិត្យស្ថានភាពអនុញ្ញាត (Check Approval)</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingApproval ? 'animate-spin' : ''}`} />
+              <span>{checkingApproval ? 'កំពុងពិនិត្យ...' : 'ពិនិត្យស្ថានភាពអនុញ្ញាត (Check Approval)'}</span>
             </button>
 
             <button
@@ -564,9 +667,11 @@ export default function StudentPlayView() {
               onClick={async () => {
                 try {
                   const docRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', studentId);
+                  deleteDoc(docRef).catch(() => {});
                   localStorage.removeItem(`my_student_id_${classId}`);
                   setStudentId(null);
                   setJoinedStudent(null);
+                  setApprovalNotice('');
                 } catch (err) {
                   console.error(err);
                 }

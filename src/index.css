@@ -1,12 +1,16 @@
-@import url('https://fonts.googleapis.com/css2?family=Angkor&family=Battambang:wght@400;700;900&family=Bokor&family=Content:wght@400;700&family=Fasthand&family=Hanuman:wght@400;700;900&family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=Koulen&family=Moul&family=Nokora:wght@400;700&family=Odor+Mean+Chey&family=Preahvihear&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Angkor&family=Battambang:wght@400;700;900&family=Bokor&family=Content:wght@400;700&family=Fasthand&family=Hanuman:wght@400;700;900&family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=Khmer&family=Koulen&family=Moul&family=Nokora:wght@400;700&family=Odor+Mean+Chey&family=Preahvihear&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --app-font-family: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif;
+}
+
 @theme {
-  --font-sans: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", "Kantumruy Pro", "Noto Sans Khmer", serif;
-  --font-serif: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Moul", serif;
-  --font-battambang: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif;
+  --font-sans: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif);
+  --font-serif: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Moul", serif);
+  --font-battambang: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif);
   --font-mono: "Times New Roman", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -17,7 +21,7 @@
     overflow-x: hidden;
   }
   html, body, button, input, select, textarea, optgroup, option {
-    font-family: 'Times New Roman', 'Time New Romand', Times, 'Tinos', 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', 'Kantumruy Pro', 'Siemreap', serif;
+    font-family: var(--app-font-family, 'Times New Roman', 'Time New Romand', Times, 'Tinos', 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', serif);
   }
   body {
     @apply font-sans text-slate-900 antialiased bg-white selection:bg-indigo-500/20 selection:text-indigo-900 dark:selection:bg-indigo-500/30 dark:selection:text-indigo-200;
@@ -25,6 +29,25 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+}
+
+/* Kantumruy Pro weight variants (Regular 400, Medium 500, Bold 700) apply cleanly to Khmer variable glyphs while leaving Times New Roman English/numbers/math untouched */
+html[data-app-font="kantumruy-regular"] body,
+html[data-app-font="kantumruy-regular"] body *:not(.katex):not(.katex *):not(.math-fraction):not(.math-numerator):not(.math-denominator):not(.math-sqrt):not(.math-sqrt-radical):not(.math-sqrt-inner):not([data-font-preview]) {
+  font-variation-settings: "wght" 400;
+  font-synthesis-weight: none;
+}
+
+html[data-app-font="kantumruy-medium"] body,
+html[data-app-font="kantumruy-medium"] body *:not(.katex):not(.katex *):not(.math-fraction):not(.math-numerator):not(.math-denominator):not(.math-sqrt):not(.math-sqrt-radical):not(.math-sqrt-inner):not([data-font-preview]) {
+  font-variation-settings: "wght" 500;
+  font-synthesis-weight: none;
+}
+
+html[data-app-font="kantumruy-bold"] body,
+html[data-app-font="kantumruy-bold"] body *:not(.katex):not(.katex *):not(.math-fraction):not(.math-numerator):not(.math-denominator):not(.math-sqrt):not(.math-sqrt-radical):not(.math-sqrt-inner):not([data-font-preview]) {
+  font-variation-settings: "wght" 700;
+  font-synthesis-weight: none;
 }
 
 @layer utilities {
@@ -156,7 +179,7 @@
 .math-sqrt-inner,
 sub,
 sup {
-  font-family: 'Times New Roman', 'Time New Romand', 'STIX Two Math', 'Tinos', inherit;
+  font-family: 'Times New Roman', 'Time New Romand', 'STIX Two Math', 'Tinos', var(--app-font-family, serif);
 }
 
 .math-sqrt {
@@ -308,7 +331,7 @@ sup {
   font-style: normal;
   font-weight: 400 500;
   src: local('Times New Roman'), local('TimesNewRomanPSMT'), local('Times'), local('Tinos'), url('https://fonts.gstatic.com/s/tinos/v24/buE4poGnedXvwjX2fmRD8Q.woff2') format('woff2');
-  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
 @font-face {
@@ -316,7 +339,7 @@ sup {
   font-style: normal;
   font-weight: 600 900;
   src: local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'), local('Times Bold'), local('Tinos Bold'), url('https://fonts.gstatic.com/s/tinos/v24/buE1poGnedXvwj1AW3Fp2i43-Q.woff2') format('woff2');
-  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
 @font-face {
@@ -324,7 +347,7 @@ sup {
   font-style: italic;
   font-weight: 400 500;
   src: local('Times New Roman Italic'), local('TimesNewRomanPS-ItalicMT'), local('Times Italic'), local('Tinos Italic');
-  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
 @font-face {
@@ -332,7 +355,7 @@ sup {
   font-style: italic;
   font-weight: 600 900;
   src: local('Times New Roman Bold Italic'), local('TimesNewRomanPS-BoldItalicMT'), local('Times Bold Italic'), local('Tinos Bold Italic');
-  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
 @font-face {
@@ -340,7 +363,7 @@ sup {
   font-style: normal;
   font-weight: 400 900;
   src: local('Times New Roman'), local('Times'), local('Tinos');
-  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF;
+  unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
 

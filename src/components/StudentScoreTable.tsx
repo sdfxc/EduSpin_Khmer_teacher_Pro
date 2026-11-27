@@ -33,6 +33,7 @@ interface StudentScoreTableProps {
   activeSubjectName?: string;
   subjects?: QuizSubject[];
   onSelectSubject?: (subjectId: string) => void;
+  schoolName?: string;
 }
 
 const KHMER_MONTHS = [
@@ -51,9 +52,40 @@ export function StudentScoreTable({
   activeSubjectId,
   activeSubjectName,
   subjects,
-  onSelectSubject
+  onSelectSubject,
+  schoolName
 }: StudentScoreTableProps) {
   const { confirmAction } = useConfirm();
+  const readStoredSchoolName = () => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const raw = localStorage.getItem('logged_in_teacher');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.schoolName && typeof parsed.schoolName === 'string') {
+          return parsed.schoolName.trim();
+        }
+      }
+    } catch {}
+    return '';
+  };
+  const [liveSchoolName, setLiveSchoolName] = useState<string>(() => schoolName?.trim() || readStoredSchoolName());
+
+  useEffect(() => {
+    const syncSchoolName = () => {
+      setLiveSchoolName(readStoredSchoolName() || schoolName?.trim() || '');
+    };
+    setLiveSchoolName(schoolName?.trim() || readStoredSchoolName());
+    window.addEventListener('teacher-logo-updated', syncSchoolName);
+    window.addEventListener('storage', syncSchoolName);
+    return () => {
+      window.removeEventListener('teacher-logo-updated', syncSchoolName);
+      window.removeEventListener('storage', syncSchoolName);
+    };
+  }, [schoolName]);
+
+  const resolvedSchoolName = liveSchoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា';
+
   // Current active month
   const currentMonthIndex = new Date().getMonth();
   const defaultMonth = KHMER_MONTHS[currentMonthIndex] || 'កញ្ញា';
@@ -511,7 +543,7 @@ export function StudentScoreTable({
     // Header rows matching the official Khmer layout
     const wsData: any[][] = [
       ['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'ព្រះរាជាណាចក្រកម្ពុជា', '', '', '', '', '', '', ''],
-      ['', 'Sovannaphumi School', '', '', '', '', '', '', '', '', '', '', '', '', 'ជាតិ សាសនា ព្រះមហាក្សត្រ', '', '', '', '', '', '', ''],
+      ['', resolvedSchoolName, '', '', '', '', '', '', '', '', '', '', '', '', 'ជាតិ សាសនា ព្រះមហាក្សត្រ', '', '', '', '', '', '', ''],
       ['', '', '', '', `តារាងពិន្ទុសិស្សក្នុងខែ ${selectedMonth} - មុខវិជ្ជា៖ ${activeSubjectName || 'ទូទៅ'} (${currentClassName})`, '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['ល.រ', 'ID', 'ឈ្មោះសិស្ស', 'ភេទ', 'សរុប (ដក Exam)', 'សរុប 1 ខែ', 'មធ្យមភាគ', 'ចំណាត់ថ្នាក់', `ពិន្ទុប្រចាំខែ ${selectedMonth}`, '', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['', '', '', '', '', '', '', '', 'Monthly Exam', 'Week1', '', '', 'Week2', '', '', 'Week3', '', '', 'Week4', '', '', 'ការងារក្រុម', 'Quiz', 'ពិនិត្យសៀវភៅ'],
@@ -1045,14 +1077,16 @@ export function StudentScoreTable({
           isDarkMode ? 'bg-[#272525] border-slate-800/80' : 'bg-white border-slate-200/90'
         }`}>
           
-          {/* Official MoEYS / Sovannaphumi School Header Banner */}
+          {/* Official MoEYS / School Header Banner */}
           <div className="p-5 border-b border-slate-200/80 dark:border-slate-800 text-center space-y-1 bg-gradient-to-b from-indigo-50/60 to-transparent dark:from-indigo-950/30 dark:to-transparent shrink-0">
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <SovannaphumiLogo className="w-12 h-12 shrink-0 select-none" />
                 <div className="text-left">
-                  <h4 className="text-xs font-black text-indigo-700 dark:text-indigo-400 uppercase tracking-wider">សាលារៀន សុវណ្ណភូមិ</h4>
-                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Sovannaphumi School</p>
+                  <h4 className="text-sm font-black text-indigo-700 dark:text-indigo-400 tracking-wide">{resolvedSchoolName}</h4>
+                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    {activeSubjectName ? `មុខវិជ្ជា៖ ${activeSubjectName}` : 'ក្រសួងអប់រំ យុវជន និងកីឡា'}
+                  </p>
                 </div>
               </div>
 

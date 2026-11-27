@@ -1530,8 +1530,10 @@ export default function App() {
 
       let loadedStudents: Student[] = [];
       snapshot.forEach((docSnap: any) => {
-        const data = docSnap.data() as Student;
-        if (!data || !data.id) return;
+        const raw = docSnap.data() as Student;
+        if (!raw) return;
+        const data: Student = { ...raw, id: raw.id || docSnap.id };
+        if (!data.id) return;
         if (isDemoStudentObject(data) || deletedStudentsSet.has(data.id)) {
           safeDeleteDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', data.id)).catch(() => {});
           return;
@@ -1545,7 +1547,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [activeClassId, teacher?.id, classes]);
+  }, [activeClassId, teacher?.id]);
 
   // Real-time Class Document Synchronization (Subjects, Rooms, Quiz Cards, Picked IDs) across devices
   useEffect(() => {
@@ -4950,7 +4952,7 @@ export default function App() {
 
             {/* Sub-Tab 2: មុខងារសប្បាយៗ (Fun Games / Activities) */}
             {wheelSubTab === 'games' && (
-              <div className="flex-1 h-full overflow-hidden flex flex-col">
+              <div className="flex-1 min-h-0 h-full overflow-hidden flex flex-col">
                 {funGameView === 'duck-race' ? (
                   <DuckRaceGame
                     students={currentClassStudents}

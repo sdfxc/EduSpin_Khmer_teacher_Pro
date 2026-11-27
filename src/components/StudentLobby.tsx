@@ -5,8 +5,8 @@ import {
   HelpCircle, AlertCircle, Play, ArrowRight, XCircle, Info, ChevronRight, Pencil, Trash2,
   GraduationCap, BookOpen, School, PenTool
 } from 'lucide-react';
-import { doc } from 'firebase/firestore';
-import { db, safeSetDoc, safeDeleteDoc } from '../lib/firebase';
+import { doc, collection, onSnapshot, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
+import { db, safeSetDoc, safeDeleteDoc, cleanFirestoreData } from '../lib/firebase';
 import FormulaRenderer from './FormulaRenderer';
 import { Student, QuizCard } from '../types';
 import confetti from 'canvas-confetti';
@@ -56,14 +56,111 @@ export default function StudentLobby({
     const saved = localStorage.getItem(`auto_approve_students_${activeClassId}`);
     return saved ? JSON.parse(saved) : false;
   });
+  const [liveFirestoreStudents, setLiveFirestoreStudents] = useState<Student[]>([]);
+  const [optimisticApprovedIds, setOptimisticApprovedIds] = useState<Record<string, boolean>>({});
+  const [optimisticDeclinedIds, setOptimisticDeclinedIds] = useState<Record<string, boolean>>({});
+  const [isRefreshingPending, setIsRefreshingPending] = useState(false);
+
+  const effectiveTeacherId = teacher?.id || 'local';
+
+  // Sync live students directly from Firestore (real-time listener + polling fallback)
+  // so pending approval requests from StudentPlayView ALWAYS appear on the teacher screen immediately
+  const fetchLiveStudentsFromCloud = React.useCallback(async (showSpinner = false) => {
+    if (!activeClassId || !effectiveTeacherId) return;
+    if (showSpinner) setIsRefreshingPending(true);
+    try {
+      const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
+      const snap = await Promise.race([
+        getDocs(studentsCollRef),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+      ]);
+      if (snap) {
+        const list: Student[] = [];
+        snap.forEach((docSnap) => {
+          const raw = docSnap.data() as Student;
+          if (!raw) return;
+          list.push({ ...raw, id: raw.id || docSnap.id, classId: raw.classId || activeClassId });
+        });
+        setLiveFirestoreStudents(list);
+      }
+    } catch (err) {
+      console.warn('[StudentLobby] Live student poll warning:', err);
+    } finally {
+      if (showSpinner) setIsRefreshingPending(false);
+    }
+  }, [activeClassId, effectiveTeacherId]);
+
+  useEffect(() => {
+    setLiveFirestoreStudents([]);
+    setOptimisticApprovedIds({});
+    setOptimisticDeclinedIds({});
+    if (!activeClassId || !effectiveTeacherId) return;
+
+    const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = onSnapshot(
+        studentsCollRef,
+        (snapshot) => {
+          const list: Student[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Student;
+            if (!raw) return;
+            list.push({ ...raw, id: raw.id || docSnap.id, classId: raw.classId || activeClassId });
+          });
+          setLiveFirestoreStudents(list);
+        },
+        (err) => {
+          console.warn('[StudentLobby] Direct onSnapshot warning:', err);
+        }
+      );
+    } catch (err) {
+      console.warn('[StudentLobby] Could not start direct onSnapshot:', err);
+    }
+
+    // Immediate fetch + 4-second polling fallback so iPad/mobile join requests never get missed
+    fetchLiveStudentsFromCloud(false);
+    const pollInterval = setInterval(() => {
+      fetchLiveStudentsFromCloud(false);
+    }, 4000);
+
+    return () => {
+      unsubscribe();
+      clearInterval(pollInterval);
+    };
+  }, [activeClassId, effectiveTeacherId, fetchLiveStudentsFromCloud]);
+
+  // Merge prop students with direct live Firestore students (preferring live Firestore records + optimistic overrides)
+  const mergedStudents = React.useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const s of students) {
+      if (s && s.id) map.set(s.id, s);
+    }
+    for (const live of liveFirestoreStudents) {
+      if (live && live.id) {
+        const existing = map.get(live.id);
+        map.set(live.id, existing ? { ...existing, ...live } : live);
+      }
+    }
+    const result: Student[] = [];
+    map.forEach((s) => {
+      if (optimisticDeclinedIds[s.id]) return;
+      if (optimisticApprovedIds[s.id]) {
+        result.push({ ...s, isApproved: true });
+      } else {
+        result.push(s);
+      }
+    });
+    return result;
+  }, [students, liveFirestoreStudents, optimisticApprovedIds, optimisticDeclinedIds]);
 
   // Active question and metadata calculations
   const activeCard = cards.find(c => c.id === activeCardId) || null;
   const currentQuestion = activeCard?.question || null;
 
   // Filter approved and pending join requests
-  const approvedStudents = students.filter(s => s.isApproved !== false);
-  const pendingApprovalStudents = students.filter(s => s.isApproved === false);
+  const approvedStudents = mergedStudents.filter(s => s.isApproved !== false);
+  const pendingApprovalStudents = mergedStudents.filter(s => s.isApproved === false);
 
   const answeredStudents = approvedStudents.filter(s => s.currentAnswerCardId === activeCardId);
   const numberAnswered = answeredStudents.length;
@@ -73,29 +170,38 @@ export default function StudentLobby({
   const wrongStudents = answeredStudents.filter(s => s.currentAnswerIsCorrect === false || s.currentAnswerIndex === -1);
   const pendingStudents = approvedStudents.filter(s => s.currentAnswerCardId !== activeCardId);
 
+  const writeStudentApproval = async (studentId: string) => {
+    const studentDocRef = doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId);
+    const payload = cleanFirestoreData({ isApproved: true });
+    await Promise.race([
+      setDoc(studentDocRef, payload, { merge: true }),
+      new Promise<void>((resolve) => setTimeout(resolve, 4000))
+    ]);
+  };
+
   const handleApproveStudent = async (studentId: string) => {
-    const currentTeacherId = teacher?.id || 'local';
     if (!activeClassId) return;
+    setOptimisticApprovedIds(prev => ({ ...prev, [studentId]: true }));
+    setSelectedPendingIds(prev => prev.filter(id => id !== studentId));
     try {
-      const studentDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId);
-      await safeSetDoc(studentDocRef, { isApproved: true }, { merge: true });
-      setSelectedPendingIds(prev => prev.filter(id => id !== studentId));
+      await writeStudentApproval(studentId);
     } catch (err) {
       console.error("Student approval failed:", err);
+      await safeSetDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId), { isApproved: true }, { merge: true });
     }
   };
 
   const handleApproveAllStudents = async () => {
-    const currentTeacherId = teacher?.id || 'local';
-    if (!activeClassId) return;
+    if (!activeClassId || pendingApprovalStudents.length === 0) return;
+    const idsToApprove = pendingApprovalStudents.map(s => s.id);
+    setOptimisticApprovedIds(prev => {
+      const next = { ...prev };
+      idsToApprove.forEach(id => { next[id] = true; });
+      return next;
+    });
+    setSelectedPendingIds([]);
     try {
-      await Promise.all(
-        pendingApprovalStudents.map(student => {
-          const studentDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', student.id);
-          return safeSetDoc(studentDocRef, { isApproved: true }, { merge: true });
-        })
-      );
-      setSelectedPendingIds([]);
+      await Promise.all(idsToApprove.map(id => writeStudentApproval(id)));
     } catch (err) {
       console.error("All students approval failed:", err);
     }
@@ -134,17 +240,16 @@ export default function StudentLobby({
   };
 
   const handleApproveSelected = async () => {
-    if (selectedPendingIds.length === 0) return;
-    const currentTeacherId = teacher?.id || 'local';
-    if (!activeClassId) return;
+    if (selectedPendingIds.length === 0 || !activeClassId) return;
+    const idsToApprove = [...selectedPendingIds];
+    setOptimisticApprovedIds(prev => {
+      const next = { ...prev };
+      idsToApprove.forEach(id => { next[id] = true; });
+      return next;
+    });
+    setSelectedPendingIds([]);
     try {
-      await Promise.all(
-        selectedPendingIds.map(studentId => {
-          const studentDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId);
-          return safeSetDoc(studentDocRef, { isApproved: true }, { merge: true });
-        })
-      );
-      setSelectedPendingIds([]);
+      await Promise.all(idsToApprove.map(studentId => writeStudentApproval(studentId)));
     } catch (err) {
       console.error("Batch approve failed:", err);
     }
@@ -180,13 +285,18 @@ export default function StudentLobby({
   }, [pendingApprovalStudents.length, autoApprove]);
 
   const handleDeclineStudent = async (studentId: string) => {
-    const currentTeacherId = teacher?.id || 'local';
     if (!activeClassId) return;
+    setOptimisticDeclinedIds(prev => ({ ...prev, [studentId]: true }));
+    setSelectedPendingIds(prev => prev.filter(id => id !== studentId));
     try {
-      const studentDocRef = doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', studentId);
-      await safeDeleteDoc(studentDocRef);
+      const studentDocRef = doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId);
+      await Promise.race([
+        deleteDoc(studentDocRef),
+        new Promise<void>((resolve) => setTimeout(resolve, 4000))
+      ]);
     } catch (err) {
       console.error("Decline student failed:", err);
+      await safeDeleteDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', studentId));
     }
   };
 
@@ -378,7 +488,7 @@ export default function StudentLobby({
 
   const baseOrigin = getBaseOrigin();
   const separator = baseOrigin.includes('?') ? '&' : baseOrigin.endsWith('/') ? '' : '/';
-  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${activeClassId}&teacherId=${teacher?.id || 'local'}&roomId=${activeRoomId || 'default'}`;
+  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${encodeURIComponent(activeClassId)}&teacherId=${encodeURIComponent(effectiveTeacherId)}&roomId=${encodeURIComponent(activeRoomId || 'default')}`;
 
   const handleCopyLink = async () => {
     try {
@@ -1062,6 +1172,28 @@ export default function StudentLobby({
             <span>{autoApprove ? 'អនុញ្ញាតស្វ័យប្រវត្ត (Auto ON)' : 'អនុញ្ញាតដោយដៃ (Manual)'}</span>
           </button>
 
+          {/* Manual Refresh / Check Pending Students Button */}
+          <button
+            type="button"
+            onClick={() => fetchLiveStudentsFromCloud(true)}
+            disabled={isRefreshingPending}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer select-none shadow-xs ${
+              pendingApprovalStudents.length > 0
+                ? 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400 shadow-amber-500/20'
+                : isDarkMode
+                  ? 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+            title="ពិនិត្យសិស្សថ្មីដែលកំពុងរង់ចាំការអនុញ្ញាត"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingPending ? 'animate-spin' : ''}`} />
+            <span>
+              {pendingApprovalStudents.length > 0
+                ? `រង់ចាំអនុញ្ញាត (${pendingApprovalStudents.length})`
+                : 'ពិនិត្យសិស្សរង់ចាំ'}
+            </span>
+          </button>
+
           {onNavigateToSmartNotes && (
             <button
               type="button"
@@ -1087,21 +1219,25 @@ export default function StudentLobby({
 
       {/* Prominent Top Student Waiting Room Banner / Card (When students are waiting for approval) */}
       {pendingApprovalStudents.length > 0 && (
-        <div className="mb-6 p-5 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border-2 border-amber-500/40 rounded-[2rem] shadow-xl flex flex-col animate-in fade-in slide-in-from-top duration-300 relative z-20">
+        <div className={`mb-6 p-5 border-2 border-amber-500/50 rounded-[2rem] shadow-xl flex flex-col animate-in fade-in slide-in-from-top duration-300 relative z-20 ${
+          isDarkMode
+            ? 'bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15'
+            : 'bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50'
+        }`}>
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3 mb-3 border-b border-amber-500/25 gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 font-black text-lg animate-bounce">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 font-black text-lg animate-bounce">
                 ⏳
               </div>
               <div>
-                <h3 className="text-sm font-black text-amber-400 flex items-center gap-2">
+                <h3 className={`text-sm font-black flex items-center gap-2 ${isDarkMode ? 'text-amber-400' : 'text-amber-800'}`}>
                   <span>បន្ទប់រង់ចាំការអនុញ្ញាត (Student Waiting Room)</span>
                   <span className="px-2 py-0.5 text-xs font-black bg-amber-500 text-slate-950 rounded-full shadow-xs">
                     {pendingApprovalStudents.length} នាក់
                   </span>
                 </h3>
-                <p className="text-[11px] text-slate-300 dark:text-slate-400 font-bold mt-0.5">
-                  សិស្សខាងក្រោមបាន Scan QR/ចុច Link ហើយកំពុងរង់ចាំលោកគ្រូ-អ្នកគ្រូចុច Tick ឬ Aprove ដើម្បីចូលរួម
+                <p className={`text-[11px] font-bold mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-amber-900/80'}`}>
+                  សិស្សខាងក្រោមបាន Scan QR/ចុច Link ហើយកំពុងរង់ចាំលោកគ្រូ-អ្នកគ្រូចុច Tick ឬ Approve ដើម្បីចូលរួម
                 </p>
               </div>
             </div>
@@ -1285,7 +1421,7 @@ export default function StudentLobby({
                   </div>
                   <div className="flex flex-col items-center leading-tight">
                     <span className="text-[10.5px] font-black text-slate-800 tracking-tight flex items-center gap-1">
-                      <span>{teacher?.schoolName || 'សាលារៀនសុវណ្ណភូមិ'}</span>
+                      <span>{teacher?.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា'}</span>
                     </span>
                     <span className="text-[8.5px] font-bold text-indigo-700 tracking-wider flex items-center gap-1">
                       <BookOpen className="w-2.5 h-2.5 text-amber-600" />
@@ -1364,12 +1500,25 @@ export default function StudentLobby({
                   <span className={`text-xs font-semibold ${isDarkMode ? 'text-indigo-300' : 'text-slate-500'}`}>នាក់បានចូលរួម (Connected)</span>
                 </h2>
               </div>
-              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center animate-pulse border ${
-                isDarkMode 
-                  ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20' 
-                  : 'bg-indigo-50 text-indigo-600 border-indigo-200'
-              }`}>
-                <Users className={`w-5 h-5 ${isDarkMode ? 'text-indigo-400' : 'text-indigo-505'}`} />
+              <div className="flex items-center gap-2">
+                {pendingApprovalStudents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApproveAllStudents}
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer active:scale-95 transition-all"
+                    title="អនុញ្ញាតសិស្សដែលកំពុងរង់ចាំទាំងអស់"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>ទទួលសិស្ស ({pendingApprovalStudents.length})</span>
+                  </button>
+                )}
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center animate-pulse border ${
+                  isDarkMode 
+                    ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20' 
+                    : 'bg-indigo-50 text-indigo-600 border-indigo-200'
+                }`}>
+                  <Users className={`w-5 h-5 ${isDarkMode ? 'text-indigo-400' : 'text-indigo-505'}`} />
+                </div>
               </div>
             </div>
 

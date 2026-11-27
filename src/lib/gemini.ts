@@ -161,6 +161,7 @@ export interface GenerateQuestionsOptions {
   includeExplanation?: boolean;
   customInstructions?: string;
   signal?: AbortSignal;
+  onProgress?: (generated: number, total: number) => void;
 }
 
 let activeQuestionsAbortController: AbortController | null = null;
@@ -173,7 +174,7 @@ export function stopGenerateQuestions(): void {
 }
 
 export async function generateQuestions(
-  lessonTextOrOptions: string | GenerateQuestionsOptions, 
+  lessonTextOrOptions: string | GenerateQuestionsOptions,
   count: number = 25,
   images: FileData[] = [],
   pdfs: FileData[] = [],
@@ -182,22 +183,23 @@ export async function generateQuestions(
   pisaLanguage: 'khmer' | 'english' | 'bilingual' = 'khmer',
   categoryCounts?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number }
 ): Promise<Question[]> {
-  const options: GenerateQuestionsOptions = typeof lessonTextOrOptions === 'string' || !lessonTextOrOptions
-    ? {
-        lessonText: typeof lessonTextOrOptions === 'string' ? lessonTextOrOptions : '',
-        count,
-        images,
-        pdfs,
-        officeFiles,
-        questionType,
-        pisaLanguage,
-        categoryCounts
-      }
-    : lessonTextOrOptions;
+  const options: GenerateQuestionsOptions =
+    typeof lessonTextOrOptions === 'string' || !lessonTextOrOptions
+      ? {
+          lessonText: typeof lessonTextOrOptions === 'string' ? lessonTextOrOptions : '',
+          count,
+          images,
+          pdfs,
+          officeFiles,
+          questionType,
+          pisaLanguage,
+          categoryCounts
+        }
+      : lessonTextOrOptions;
 
   const {
     lessonText = '',
-    count: reqCount = 25,
+    count: rawReqCount = 25,
     images: reqImages = [],
     pdfs: reqPdfs = [],
     officeFiles: reqOfficeFiles = [],
@@ -214,9 +216,11 @@ export async function generateQuestions(
     points = 2,
     includeExplanation = true,
     customInstructions = '',
-    signal: externalSignal
+    signal: externalSignal,
+    onProgress
   } = options;
 
+  const reqCount = Math.min(Math.max(Number(rawReqCount) || 25, 1), 200);
   const controller = new AbortController();
   activeQuestionsAbortController = controller;
 
@@ -248,16 +252,13 @@ export async function generateQuestions(
     throw new DOMException("Aborted", "AbortError");
   }
 
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
-  const requestBodyStr = JSON.stringify({
+  const basePayload = {
     lessonText: preprocessed.lessonText,
-    count: reqCount,
     images: preprocessed.images,
     pdfs: preprocessed.pdfs,
     officeFiles: reqOfficeFiles,
     questionType: reqQuestionType,
     pisaLanguage: reqPisaLanguage,
-    categoryCounts: reqCategoryCounts,
     grade,
     subject,
     chapter,
@@ -268,57 +269,204 @@ export async function generateQuestions(
     points,
     includeExplanation,
     customInstructions
-  });
+  };
 
-  let rawQuestions: any[] = [];
-  let lastErrorMsg = "";
-
-  try {
+  const fetchChunk = async (
+    chunkCount: number,
+    batchOffset: number,
+    avoidQuestions: string[],
+    catCounts?: { choice: number; matching: number; fill_blank: number; theory: number; exercise: number }
+  ): Promise<any[]> => {
+    let lastErrMsg = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       if (controller.signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
       if (attempt > 0) {
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
       }
 
-      const response = await fetch("/api/generate-questions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        signal: controller.signal,
-        body: requestBodyStr
-      });
+      const chunkAbort = new AbortController();
+      const onMainAbort = () => chunkAbort.abort();
+      controller.signal.addEventListener("abort", onMainAbort, { once: true });
+      const chunkTimeout = setTimeout(() => chunkAbort.abort(), 58000);
 
-      const data = await response.json().catch(() => null);
-      if (response.ok && data && Array.isArray(data.questions) && data.questions.length > 0) {
-        rawQuestions = data.questions;
-        break;
-      }
+      try {
+        const response = await fetch("/api/generate-questions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          signal: chunkAbort.signal,
+          body: JSON.stringify({
+            ...basePayload,
+            count: chunkCount,
+            categoryCounts: catCounts,
+            batchOffset,
+            avoidQuestions
+          })
+        });
 
-      if (data?.error) {
-        lastErrorMsg = data.error;
-      } else if (!response.ok) {
-        lastErrorMsg = `មិនអាចបង្កើតសំណួរ AI បានទេ (HTTP ${response.status})`;
+        const data = await response.json().catch(() => null);
+        if (response.ok && data && Array.isArray(data.questions) && data.questions.length > 0) {
+          return data.questions;
+        }
+
+        if (response.status === 404) {
+          throw new Error(
+            "រកមិនឃើញសេវា AI Backend (/api/generate-questions — HTTP 404)។ សូម Deploy កំណែថ្មីដែលមាន /api ឡើងវិញ ឬបើកប្រើលើ AI Studio។"
+          );
+        }
+
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(
+            data?.error || "GEMINI_API_KEY មិនត្រឹមត្រូវ ឬមិនទាន់បានកំណត់នៅលើ Server។"
+          );
+        }
+
+        lastErrMsg = data?.error || `មិនអាចបង្កើតសំណួរ AI បានទេ (HTTP ${response.status})`;
+      } catch (err: any) {
+        if (controller.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        if (
+          err?.message?.includes("HTTP 404") ||
+          err?.message?.includes("GEMINI_API_KEY")
+        ) {
+          throw err;
+        }
+        lastErrMsg = err?.name === "AbortError"
+          ? "ការបង្កើតសំណួរចំណាយពេលយូរពេក (Timeout) សូមព្យាយាមម្តងទៀត។"
+          : (err?.message || lastErrMsg);
+      } finally {
+        clearTimeout(chunkTimeout);
+        controller.signal.removeEventListener("abort", onMainAbort);
       }
     }
+
+    throw new Error(lastErrMsg || "មិនទទួលបានសំណួរត្រឡប់មកវិញទេ សូមព្យាយាមម្តងទៀត។");
+  };
+
+  let rawQuestions: any[] = [];
+
+  try {
+    if (reqCategoryCounts || reqCount <= 20) {
+      onProgress?.(0, reqCount);
+      rawQuestions = await fetchChunk(reqCount, 0, [], reqCategoryCounts);
+      onProgress?.(rawQuestions.length, reqCount);
+    } else {
+      // Multi-chunk generation for large question sets (25 to 200 questions)
+      // Each HTTP call generates up to 20 questions so every request completes fast and avoids timeouts
+      const CHUNK_SIZE = 20;
+      const CONCURRENCY = 2;
+      const chunks: number[] = [];
+      let remaining = reqCount;
+      while (remaining > 0) {
+        const size = Math.min(remaining, CHUNK_SIZE);
+        chunks.push(size);
+        remaining -= size;
+      }
+
+      const seenNormalized = new Set<string>();
+      const collected: any[] = [];
+      onProgress?.(0, reqCount);
+
+      let chunkIdx = 0;
+      let lastChunkError: Error | null = null;
+
+      while (chunkIdx < chunks.length) {
+        if (controller.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+
+        const waveChunks = chunks.slice(chunkIdx, chunkIdx + CONCURRENCY);
+        const avoidSnapshot = collected.slice(-30).map((q) => String(q?.text || ""));
+
+        const waveSettled = await Promise.allSettled(
+          waveChunks.map((cSize, idxInWave) =>
+            fetchChunk(cSize, (chunkIdx + idxInWave) * 2, avoidSnapshot)
+          )
+        );
+
+        let waveHadFatalError: Error | null = null;
+        for (const res of waveSettled) {
+          if (res.status === "fulfilled") {
+            for (const q of res.value) {
+              const norm = String(q?.text || "")
+                .toLowerCase()
+                .replace(/\s+/g, " ")
+                .trim();
+              if (!norm || seenNormalized.has(norm)) continue;
+              seenNormalized.add(norm);
+              collected.push(q);
+            }
+          } else {
+            const err = res.reason instanceof Error ? res.reason : new Error(String(res.reason));
+            if (err.name === "AbortError" || controller.signal.aborted) {
+              throw new DOMException("Aborted", "AbortError");
+            }
+            if (err.message.includes("HTTP 404") || err.message.includes("GEMINI_API_KEY")) {
+              waveHadFatalError = err;
+            }
+            lastChunkError = err;
+          }
+        }
+
+        if (waveHadFatalError && collected.length === 0) {
+          throw waveHadFatalError;
+        }
+
+        onProgress?.(Math.min(collected.length, reqCount), reqCount);
+        chunkIdx += CONCURRENCY;
+      }
+
+      // Top up once if deduplication or a single failed chunk left us notably short of the requested count
+      const shortfall = reqCount - collected.length;
+      if (shortfall >= 5 && collected.length > 0 && !controller.signal.aborted) {
+        try {
+          const topUpCount = Math.min(shortfall, CHUNK_SIZE);
+          const extra = await fetchChunk(
+            topUpCount,
+            chunks.length * 2 + 1,
+            collected.slice(-35).map((q) => String(q?.text || ""))
+          );
+          for (const q of extra) {
+            const norm = String(q?.text || "")
+              .toLowerCase()
+              .replace(/\s+/g, " ")
+              .trim();
+            if (!norm || seenNormalized.has(norm)) continue;
+            seenNormalized.add(norm);
+            collected.push(q);
+          }
+          onProgress?.(Math.min(collected.length, reqCount), reqCount);
+        } catch {
+          // Keep already generated questions if top-up fails
+        }
+      }
+
+      if (collected.length === 0 && lastChunkError) {
+        throw lastChunkError;
+      }
+
+      rawQuestions = collected.slice(0, reqCount);
+    }
   } finally {
-    clearTimeout(timeoutId);
     if (activeQuestionsAbortController === controller) {
       activeQuestionsAbortController = null;
     }
   }
 
   if (rawQuestions.length === 0) {
-    throw new Error(lastErrorMsg || "មិនទទួលបានសំណួរត្រឡប់មកវិញទេ សូមព្យាយាមម្តងទៀត។");
+    throw new Error("មិនទទួលបានសំណួរត្រឡប់មកវិញទេ សូមព្យាយាមម្តងទៀត។");
   }
 
   return rawQuestions.map((q: any, i: number) => ({
     text: q.text,
-    options: Array.isArray(q.options) && q.options.length > 0
-      ? q.options
-      : ['ក. ត្រឹមត្រូវ', 'ខ. មិនត្រឹមត្រូវ', 'គ. មិនច្បាស់លាស់', 'ឃ. គ្មានចម្លើយ'],
+    options:
+      Array.isArray(q.options) && q.options.length > 0
+        ? q.options
+        : ['ក. ត្រឹមត្រូវ', 'ខ. មិនត្រឹមត្រូវ', 'គ. មិនច្បាស់លាស់', 'ឃ. គ្មានចម្លើយ'],
     correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
     id: `q-${i}-${Date.now()}`,
     questionType: q.questionType || reqQuestionType,
