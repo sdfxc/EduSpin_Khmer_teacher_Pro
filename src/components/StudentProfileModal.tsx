@@ -100,6 +100,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
       setNotes(student.notes || '');
       setLinkInput('');
       setStatusMsg(null);
+      setIsSaving(false);
     }
   }, [student, activeClassId, isOpen]);
 
@@ -161,7 +162,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
     const updatedFields: Partial<Student> = {
       name: name.trim(),
       studentId: studentId.trim() || undefined,
-      avatarUrl: avatarUrl.trim() || undefined,
+      avatarUrl: avatarUrl.trim(),
       gender,
       status,
       classId,
@@ -172,7 +173,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
     };
 
     try {
-      await onSaveStudent(student.id, updatedFields);
+      await Promise.race([
+        Promise.resolve(onSaveStudent(student.id, updatedFields)),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+      ]);
       setStatusMsg({
         type: 'success',
         text: language === 'km' 
@@ -182,7 +186,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
 
       setTimeout(() => {
         onClose();
-      }, 700);
+      }, 250);
     } catch (err) {
       console.error('Failed to update student profile:', err);
       setStatusMsg({

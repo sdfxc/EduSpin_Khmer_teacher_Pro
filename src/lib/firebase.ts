@@ -266,7 +266,18 @@ export const safeSetDoc = async (docRef: any, data: any, options?: any) => {
 
   try {
     const sanitized = cleanFirestoreData(data);
-    await setDoc(docRef, sanitized, options);
+    const writePromise = (options ? setDoc(docRef, sanitized, options) : setDoc(docRef, sanitized)).catch((e: any) => {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      const errCode = e?.code || '';
+      if (errCode === 'resource-exhausted' || errMsg.includes('Quota exceeded') || errMsg.includes('resource-exhausted')) {
+        setQuotaExceeded(true);
+        console.warn('[Firestore] Notice: Free daily write quota reached. App is safely operating in local offline mode. Quota resets tomorrow.');
+        return;
+      }
+      handleFirestoreError(e, OperationType.WRITE, docRef?.path || null);
+    });
+    const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 2500));
+    await Promise.race([writePromise, timeoutPromise]);
   } catch (e: any) {
     const errMsg = e instanceof Error ? e.message : String(e);
     const errCode = e?.code || '';
@@ -284,7 +295,15 @@ export const safeDeleteDoc = async (docRef: any) => {
     return;
   }
   try {
-    const deletePromise = deleteDoc(docRef);
+    const deletePromise = deleteDoc(docRef).catch((e: any) => {
+      const errMsg = e instanceof Error ? e.message : String(e);
+      const errCode = e?.code || '';
+      if (errCode === 'resource-exhausted' || errMsg.includes('Quota exceeded') || errMsg.includes('resource-exhausted')) {
+        setQuotaExceeded(true);
+        return;
+      }
+      handleFirestoreError(e, OperationType.DELETE, docRef?.path || null);
+    });
     const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 2500));
     await Promise.race([deletePromise, timeoutPromise]);
   } catch (e: any) {

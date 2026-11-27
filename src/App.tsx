@@ -3651,12 +3651,12 @@ export default function App() {
       } catch {}
 
       if (currentTeacherId) {
-        try {
-          await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id));
-          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent);
-        } catch (err) {
-          console.error(err);
-        }
+        Promise.all([
+          safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldClassId, 'students', id)),
+          safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', newClassId, 'students', id), updatedStudent),
+        ]).catch(err => {
+          console.warn('Background student class transfer sync error:', err);
+        });
       }
 
       showToast(`បានផ្លាស់ប្ដូរថ្នាក់សិស្ស «${fields.name || studentToUpdate.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
@@ -3672,11 +3672,12 @@ export default function App() {
       }
 
       if (currentTeacherId && activeClassId) {
-        try {
-          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id), updatedStudent);
-        } catch (err) {
-          console.error(err);
-        }
+        safeSetDoc(
+          doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id),
+          updatedStudent
+        ).catch(err => {
+          console.warn('Background student profile sync error:', err);
+        });
       }
     }
   }, [activeClassId, teacher, showToast]);
