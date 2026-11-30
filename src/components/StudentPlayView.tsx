@@ -11,14 +11,15 @@ import {
   StudyGameServerMessage,
   fetchStudyGameState,
   postStudyGameApi,
+  joinStudyGameViaGet,
 } from '../lib/studyGameRealtimeClient';
 import { Student, QuizCard, Question } from '../types';
 import FormulaRenderer from './FormulaRenderer';
 
 export default function StudentPlayView() {
   const urlParams = new URLSearchParams(window.location.search);
-  const classId = urlParams.get('classId') || '';
-  const teacherId = urlParams.get('teacherId') || '';
+  const classId = (urlParams.get('classId') || '').trim();
+  const teacherId = (urlParams.get('teacherId') || 'local').trim() || 'local';
 
   const [studentId, setStudentId] = useState<string | null>(() => {
     return localStorage.getItem(`my_student_id_${classId}`) || null;
@@ -241,14 +242,17 @@ export default function StudentPlayView() {
       if (snap) applyServerSnapshot(snap);
     });
 
-    // Fallback HTTP sync ONLY when WebSocket is disconnected (e.g. restricted school firewall)
+    // Fallback HTTP sync when WebSocket is disconnected, plus a light safety check while waiting for approval
+    let pollTick = 0;
     const fallbackTimer = setInterval(() => {
-      if (!wsConnected) {
+      pollTick += 1;
+      const isWaitingApproval = joinedStudentRef.current?.isApproved === false;
+      if (!wsConnected || (isWaitingApproval && pollTick % 2 === 0)) {
         fetchStudyGameState(teacherId, classId).then((snap) => {
           if (snap) applyServerSnapshot(snap);
         });
       }
-    }, 2000);
+    }, 1500);
 
     return () => {
       clearInterval(fallbackTimer);
@@ -648,12 +652,49 @@ export default function StudentPlayView() {
         classId: classId
       };
 
-      // 1. Instant authoritative join via real-time server (HTTP + WebSocket) so teacher sees Tick/Approve in <50ms!
-      const joinResp = await postStudyGameApi<{ student: Student | null; state: StudyGameRoomSnapshot }>('join', {
-        teacherId,
-        classId,
-        student: candidateStudent,
+      type JoinResponse = { student: Student | null; state: StudyGameRoomSnapshot };
+
+      // 1. Race same-origin POST and WebSocket join so whichever responds first with a valid student wins immediately!
+      const attempts: Array<Promise<JoinResponse | null>> = [
+        postStudyGameApi<JoinResponse>(
+          'join',
+          { teacherId, classId, student: candidateStudent },
+          5500
+        ),
+      ];
+      if (realtimeClientRef.current) {
+        attempts.push(realtimeClientRef.current.joinViaWebSocket(candidateStudent, 5000));
+      }
+
+      let joinResp: JoinResponse | null = await new Promise((resolve) => {
+        let settled = false;
+        let remaining = attempts.length;
+        attempts.forEach((p) => {
+          p.then((res) => {
+            if (!settled && res && res.student) {
+              settled = true;
+              resolve(res);
+              return;
+            }
+            remaining -= 1;
+            if (!settled && remaining <= 0) {
+              settled = true;
+              resolve(null);
+            }
+          }).catch(() => {
+            remaining -= 1;
+            if (!settled && remaining <= 0) {
+              settled = true;
+              resolve(null);
+            }
+          });
+        });
       });
+
+      // 1b. Mobile in-app QR browser fallback: GET /api/study-game/join (avoids POST body stripping on strict proxies)
+      if (!joinResp || !joinResp.student) {
+        joinResp = await joinStudyGameViaGet(teacherId, classId, candidateStudent, 5000);
+      }
 
       if (joinResp && joinResp.student) {
         const finalStud = joinResp.student;
@@ -668,18 +709,18 @@ export default function StudentPlayView() {
           applyRealtimeQuestionState(joinResp.state);
         }
 
-        // Persist to Firestore in background so teacher's cloud roster stays in sync
+        // Persist to Firestore in background (non-blocking)
         const docRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', finalStud.id);
         setDoc(docRef, cleanFirestoreData(finalStud), { merge: true }).catch(() => {});
         return;
       }
 
-      // 2. Fallback to direct Firestore registration if server API is unreachable
+      // 2. Short-timeout Firestore fallback only if backend API & WebSocket are both unreachable (e.g. static host)
       let latestAutoApprove = classAutoApprove === true;
       try {
         const clsSnap = await Promise.race([
           getDoc(doc(db, 'teachers', teacherId, 'classes', classId)),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
         ]);
         if (clsSnap && clsSnap.exists()) {
           latestAutoApprove = !!clsSnap.data()?.autoApproveStudents;
@@ -692,7 +733,7 @@ export default function StudentPlayView() {
       try {
         const stdSnap = await Promise.race([
           getDocs(stdColl),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500))
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
         ]);
         if (stdSnap) {
           stdSnap.forEach(snap => {
@@ -709,17 +750,19 @@ export default function StudentPlayView() {
         localStorage.setItem(`my_student_id_${classId}`, extId);
         setStudentId(extId);
         setJoinedStudent(matchedStudent);
+        realtimeClientRef.current?.setStudentId(extId);
         realtimeClientRef.current?.send({ type: 'student:join', student: matchedStudent });
       } else {
         const newStud: Student = { ...candidateStudent, isApproved: latestAutoApprove };
         const docRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', newStud.id);
         await Promise.race([
           setDoc(docRef, cleanFirestoreData(newStud)),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000))
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
         ]);
         localStorage.setItem(`my_student_id_${classId}`, newStud.id);
         setStudentId(newStud.id);
         setJoinedStudent(newStud);
+        realtimeClientRef.current?.setStudentId(newStud.id);
         realtimeClientRef.current?.send({ type: 'student:join', student: newStud });
       }
     } catch (err: any) {
@@ -874,6 +917,7 @@ export default function StudentPlayView() {
                 setApprovalNotice('');
                 try {
                   // 1. Check real-time server state & re-broadcast join so teacher sees immediately
+                  realtimeClientRef.current?.requestState();
                   const serverSnap = await fetchStudyGameState(teacherId, classId);
                   if (serverSnap) {
                     applyRealtimeQuestionState(serverSnap);
@@ -883,16 +927,26 @@ export default function StudentPlayView() {
                       return;
                     }
                     if (!meOnServer) {
-                      await postStudyGameApi('join', { teacherId, classId, student: joinedStudent });
+                      const rejoined =
+                        (await postStudyGameApi('join', { teacherId, classId, student: joinedStudent })) ||
+                        (await joinStudyGameViaGet(teacherId, classId, joinedStudent));
                       realtimeClientRef.current?.send({ type: 'student:join', student: joinedStudent });
+                      if (rejoined?.student?.isApproved === true) {
+                        setJoinedStudent({ ...joinedStudent, ...rejoined.student, isApproved: true });
+                        return;
+                      }
+                      setApprovalNotice('បានផ្ញើសំណើចូលឆ្លើយម្ដងទៀតទៅអេក្រង់គ្រូហើយ! (Resent to teacher)');
+                      return;
                     }
+                    setApprovalNotice('កំពុងរង់ចាំគ្រូចុចអនុញ្ញាត... (Still waiting for teacher)');
+                    return;
                   }
 
-                  // 2. Also check Firestore backup
+                  // 2. Short-timeout Firestore backup only if server was unreachable
                   const studentDocRef = doc(db, 'teachers', teacherId, 'classes', classId, 'students', studentId);
                   const snap = await Promise.race([
                     getDoc(studentDocRef),
-                    new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))
                   ]);
                   if (snap && snap.exists()) {
                     const dat = snap.data() as Student;
@@ -902,10 +956,9 @@ export default function StudentPlayView() {
                     }
                     setApprovalNotice('កំពុងរង់ចាំគ្រូចុចអនុញ្ញាត... (Still waiting for teacher)');
                   } else {
-                    await setDoc(studentDocRef, cleanFirestoreData(joinedStudent)).catch(() => {});
-                    setApprovalNotice('បានផ្ញើសំណើចូលឆ្លើយម្ដងទៀតទៅអេក្រង់គ្រូហើយ! (Resent to teacher)');
+                    setApprovalNotice('មិនអាចភ្ជាប់ទៅប្រព័ន្ធបានទេ សូមពិនិត្យអ៊ីនធឺណិត!');
                   }
-                } catch (e) {
+                } catch {
                   setApprovalNotice('មិនអាចភ្ជាប់ទៅប្រព័ន្ធបានទេ សូមពិនិត្យអ៊ីនធឺណិត!');
                 } finally {
                   setCheckingApproval(false);

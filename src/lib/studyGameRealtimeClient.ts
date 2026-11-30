@@ -81,6 +81,7 @@ export class StudyGameRealtimeClient {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pendingQueue: Record<string, any>[] = [];
   private isConnected = false;
+  private pendingJoinResolvers: Array<(resp: { student: Student | null; state: StudyGameRoomSnapshot } | null) => void> = [];
 
   constructor(opts: StudyGameSocketOptions) {
     this.opts = opts;
@@ -122,6 +123,33 @@ export class StudyGameRealtimeClient {
     return false;
   }
 
+  public joinViaWebSocket(
+    student: Student,
+    timeoutMs = 5000
+  ): Promise<{ student: Student | null; state: StudyGameRoomSnapshot } | null> {
+    if (this.closedByClient) return Promise.resolve(null);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val: { student: Student | null; state: StudyGameRoomSnapshot } | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.pendingJoinResolvers = this.pendingJoinResolvers.filter((fn) => fn !== done);
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this.pendingJoinResolvers.push(done);
+
+      // Ensure connection is active and send (queues automatically if CONNECTING)
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        this.connect();
+      }
+      this.send({ type: 'student:join', student });
+    });
+  }
+
   public requestState() {
     this.send({ type: 'room:request_state' });
   }
@@ -129,6 +157,11 @@ export class StudyGameRealtimeClient {
   public close() {
     this.closedByClient = true;
     this.clearTimers();
+    if (this.pendingJoinResolvers.length > 0) {
+      const resolvers = [...this.pendingJoinResolvers];
+      this.pendingJoinResolvers = [];
+      resolvers.forEach((fn) => fn(null));
+    }
     if (typeof window !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibility);
       window.removeEventListener('online', this.handleOnline);
@@ -179,12 +212,13 @@ export class StudyGameRealtimeClient {
   }
 
   private buildWsUrl(): string {
-    const baseOrigin = getPublicAppOrigin() || window.location.origin;
-    const urlObj = new URL(baseOrigin);
+    // ALWAYS connect WebSocket to the current page's own origin (same-origin) so session cookies
+    // pass cleanly and never hit cross-origin auth redirects (ais-dev and ais-pre hit the same server).
+    const urlObj = new URL(window.location.origin);
     const protocol = urlObj.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams({
-      teacherId: this.opts.teacherId || 'local',
-      classId: this.opts.classId,
+      teacherId: (this.opts.teacherId || 'local').trim() || 'local',
+      classId: this.opts.classId.trim(),
       role: this.opts.role,
     });
     if (this.opts.studentId) {
@@ -234,6 +268,11 @@ export class StudyGameRealtimeClient {
         try {
           const parsed = JSON.parse(event.data) as StudyGameServerMessage;
           if (parsed && parsed.type) {
+            if (parsed.type === 'student:joined' && this.pendingJoinResolvers.length > 0) {
+              const resolvers = [...this.pendingJoinResolvers];
+              this.pendingJoinResolvers = [];
+              resolvers.forEach((fn) => fn({ student: parsed.student, state: parsed.state }));
+            }
             this.opts.onMessage(parsed);
           }
         } catch {}
@@ -268,34 +307,28 @@ export class StudyGameRealtimeClient {
   }
 }
 
-async function fetchWithOriginFallback<T>(
+async function fetchSameOriginJson<T>(
   path: string,
   init: RequestInit,
   timeoutMs: number
 ): Promise<T | null> {
-  const publicOrigin = getPublicAppOrigin();
-  const sameOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const candidateBases =
-    publicOrigin && publicOrigin !== sameOrigin
-      ? [publicOrigin, sameOrigin]
-      : [sameOrigin || ''];
-
-  for (const base of candidateBases) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(`${base}${path}`, {
-        ...init,
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        return (await res.json()) as T;
-      }
-    } catch {
-      // Try next candidate base
-    } finally {
-      clearTimeout(timer);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      ...init,
+      credentials: 'include',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      return (await res.json()) as T;
     }
+  } catch {
+    // Swallow network/abort errors cleanly
+  } finally {
+    clearTimeout(timer);
   }
   return null;
 }
@@ -306,27 +339,50 @@ export async function fetchStudyGameState(
 ): Promise<StudyGameRoomSnapshot | null> {
   if (!classId) return null;
   const params = new URLSearchParams({
-    teacherId: teacherId || 'local',
-    classId,
+    teacherId: (teacherId || 'local').trim() || 'local',
+    classId: classId.trim(),
   });
-  return fetchWithOriginFallback<StudyGameRoomSnapshot>(
+  return fetchSameOriginJson<StudyGameRoomSnapshot>(
     `/api/study-game/state?${params.toString()}`,
-    { cache: 'no-store' },
-    3500
+    { method: 'GET' },
+    4500
   );
 }
 
 export async function postStudyGameApi<T = any>(
   endpoint: string,
-  body: Record<string, any>
+  body: Record<string, any>,
+  timeoutMs = 5500
 ): Promise<T | null> {
-  return fetchWithOriginFallback<T>(
+  return fetchSameOriginJson<T>(
     `/api/study-game/${endpoint}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     },
-    4000
+    timeoutMs
+  );
+}
+
+export async function joinStudyGameViaGet(
+  teacherId: string,
+  classId: string,
+  student: Student,
+  timeoutMs = 5000
+): Promise<{ student: Student | null; state: StudyGameRoomSnapshot } | null> {
+  if (!classId || !student) return null;
+  const params = new URLSearchParams({
+    teacherId: (teacherId || 'local').trim() || 'local',
+    classId: classId.trim(),
+    id: student.id || '',
+    name: student.name || '',
+    emoji: student.emoji || '🧑‍🎓',
+    isApproved: student.isApproved === true ? 'true' : 'false',
+  });
+  return fetchSameOriginJson<{ student: Student | null; state: StudyGameRoomSnapshot }>(
+    `/api/study-game/join?${params.toString()}`,
+    { method: 'GET' },
+    timeoutMs
   );
 }

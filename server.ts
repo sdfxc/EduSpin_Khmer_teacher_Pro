@@ -55,11 +55,19 @@ app.post("/api/generate-lesson-article", async (req, res) => {
 // STUDY GAME REAL-TIME HTTP REST ENDPOINTS (SHARED WITH WEBSOCKET ENGINE)
 // =========================================================================
 
-app.use("/api/study-game", (_req, res, next) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+app.use("/api/study-game", (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Vary", "Origin");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-  if (_req.method === "OPTIONS") {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
   return next();
@@ -100,6 +108,32 @@ app.post("/api/study-game/decline", (req, res) => {
   const { teacherId = "local", classId = "", studentId = "" } = req.body || {};
   if (!classId || !studentId) return res.status(400).json({ error: "Missing classId or studentId" });
   return res.status(200).json(handleTeacherDeclineStudent(teacherId, classId, studentId));
+});
+
+app.get("/api/study-game/join", (req, res) => {
+  const teacherId = String(req.query.teacherId || "local").trim() || "local";
+  const classId = String(req.query.classId || "").trim();
+  const name = String(req.query.name || "").trim();
+  const id = String(req.query.id || "").trim();
+  const emoji = String(req.query.emoji || "🧑‍🎓").trim() || "🧑‍🎓";
+  const isApproved = req.query.isApproved === "true";
+
+  if (!classId || (!name && !id)) {
+    return res.status(400).json({ error: "Missing classId or student details" });
+  }
+
+  return res.status(200).json(
+    handleStudentJoin(teacherId, classId, {
+      id: id || `student-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: name || "សិស្ស",
+      score: 0,
+      emoji,
+      gender: "ប្រុស",
+      status: "សកម្ម",
+      isApproved,
+      classId,
+    })
+  );
 });
 
 app.post("/api/study-game/join", (req, res) => {

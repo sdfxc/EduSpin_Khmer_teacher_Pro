@@ -12,9 +12,9 @@ import {
   StudyGameServerMessage,
   fetchStudyGameState,
   postStudyGameApi,
-  getPublicAppOrigin,
 } from '../lib/studyGameRealtimeClient';
 import FormulaRenderer from './FormulaRenderer';
+import SovannaphumiLogo from './SovannaphumiLogo';
 import { Student, QuizCard } from '../types';
 import confetti from 'canvas-confetti';
 import { useConfirm } from '../context/ConfirmContext.tsx';
@@ -68,46 +68,46 @@ export default function StudentLobby({
   const [optimisticApprovedIds, setOptimisticApprovedIds] = useState<Record<string, boolean>>({});
   const [optimisticDeclinedIds, setOptimisticDeclinedIds] = useState<Record<string, boolean>>({});
   const [isRefreshingPending, setIsRefreshingPending] = useState(false);
-  const [profileSchoolOverride, setProfileSchoolOverride] = useState<{ schoolName?: string; schoolLogoUrl?: string }>(() => {
+
+  const readStoredTeacherProfile = () => {
+    if (typeof window === 'undefined') return null;
     try {
-      const saved = localStorage.getItem('logged_in_teacher');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return { schoolName: parsed?.schoolName, schoolLogoUrl: parsed?.schoolLogoUrl };
-      }
+      const raw = localStorage.getItem('logged_in_teacher');
+      if (raw) return JSON.parse(raw);
     } catch {}
-    return {};
+    return null;
+  };
+
+  const [liveSchoolName, setLiveSchoolName] = useState<string>(() => {
+    const stored = readStoredTeacherProfile();
+    return (teacher?.schoolName || stored?.schoolName || '').trim();
+  });
+  const [liveSchoolLogoUrl, setLiveSchoolLogoUrl] = useState<string | undefined>(() => {
+    const stored = readStoredTeacherProfile();
+    return teacher?.schoolLogoUrl ?? stored?.schoolLogoUrl;
   });
 
   useEffect(() => {
     const syncTeacherProfile = () => {
-      try {
-        const saved = localStorage.getItem('logged_in_teacher');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          setProfileSchoolOverride({
-            schoolName: parsed?.schoolName,
-            schoolLogoUrl: parsed?.schoolLogoUrl,
-          });
-        }
-      } catch {}
+      const stored = readStoredTeacherProfile();
+      const nextSchoolName = (stored?.schoolName ?? teacher?.schoolName ?? '').trim();
+      const nextSchoolLogo = stored?.schoolLogoUrl ?? teacher?.schoolLogoUrl;
+      setLiveSchoolName(nextSchoolName);
+      setLiveSchoolLogoUrl(nextSchoolLogo);
     };
-    window.addEventListener('teacher-profile-updated', syncTeacherProfile);
+    const propSchoolName = (teacher?.schoolName ?? '').trim();
+    const stored = readStoredTeacherProfile();
+    setLiveSchoolName(propSchoolName || (stored?.schoolName || '').trim());
+    setLiveSchoolLogoUrl(teacher?.schoolLogoUrl ?? stored?.schoolLogoUrl);
     window.addEventListener('teacher-logo-updated', syncTeacherProfile);
+    window.addEventListener('storage', syncTeacherProfile);
     return () => {
-      window.removeEventListener('teacher-profile-updated', syncTeacherProfile);
       window.removeEventListener('teacher-logo-updated', syncTeacherProfile);
+      window.removeEventListener('storage', syncTeacherProfile);
     };
-  }, []);
+  }, [teacher?.schoolName, teacher?.schoolLogoUrl]);
 
-  const effectiveSchoolName =
-    (teacher?.schoolName && String(teacher.schoolName).trim()) ||
-    (profileSchoolOverride.schoolName && String(profileSchoolOverride.schoolName).trim()) ||
-    'ក្រសួងអប់រំ យុវជន និងកីឡា';
-  const effectiveSchoolLogo =
-    (teacher?.schoolLogoUrl && String(teacher.schoolLogoUrl).trim()) ||
-    (profileSchoolOverride.schoolLogoUrl && String(profileSchoolOverride.schoolLogoUrl).trim()) ||
-    '';
+  const resolvedSchoolName = liveSchoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា';
 
   const effectiveTeacherId = teacher?.id || 'local';
   const realtimeClientRef = React.useRef<StudyGameRealtimeClient | null>(null);
@@ -746,18 +746,17 @@ export default function StudentLobby({
     }
   };
 
-  // Dynamic join link for students (automatically uses public Shared App origin so students never need a Google account!)
+  // Dynamic join link for students
   const getBaseOrigin = () => {
     if (selectedDomain === 'vercel') {
       return 'https://khmer-teacher-pro-bql1.vercel.app';
     }
-    return getPublicAppOrigin() || window.location.origin;
+    return window.location.origin;
   };
 
   const baseOrigin = getBaseOrigin();
   const separator = baseOrigin.includes('?') ? '&' : baseOrigin.endsWith('/') ? '' : '/';
-  const schoolQuery = effectiveSchoolName ? `&school=${encodeURIComponent(effectiveSchoolName)}` : '';
-  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${encodeURIComponent(activeClassId)}&teacherId=${encodeURIComponent(effectiveTeacherId)}&roomId=${encodeURIComponent(activeRoomId || 'default')}${schoolQuery}`;
+  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${encodeURIComponent(activeClassId)}&teacherId=${encodeURIComponent(effectiveTeacherId)}&roomId=${encodeURIComponent(activeRoomId || 'default')}`;
 
   const handleCopyLink = async () => {
     try {
@@ -1736,24 +1735,18 @@ export default function StudentLobby({
               <div className="border border-dashed border-amber-300/80 rounded-[1.4rem] p-3 bg-gradient-to-b from-amber-50/40 via-white to-amber-50/30 flex flex-col items-center relative">
                 
                 {/* Educational Header Crest */}
-                <div className="flex items-center justify-center gap-1.5 mb-2 pb-1.5 border-b border-amber-200/70 w-full">
-                  {effectiveSchoolLogo ? (
-                    <img
-                      src={effectiveSchoolLogo}
-                      alt={effectiveSchoolName}
-                      className="w-7 h-7 rounded-full object-contain bg-white p-0.5 border border-amber-200 shadow-xs shrink-0"
-                    />
-                  ) : (
-                    <div className="w-6 h-6 rounded-full bg-gradient-to-br from-indigo-600 to-indigo-800 flex items-center justify-center text-white shadow-xs shrink-0">
-                      <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
-                    </div>
-                  )}
+                <div className="flex items-center justify-center gap-2 mb-2 pb-1.5 border-b border-amber-200/70 w-full">
+                  <SovannaphumiLogo
+                    src={liveSchoolLogoUrl}
+                    alt={resolvedSchoolName}
+                    className="w-7 h-7 rounded-lg"
+                  />
                   <div className="flex flex-col items-center leading-tight min-w-0">
-                    <span className="text-[10.5px] font-black text-slate-800 tracking-tight text-center break-words">
-                      {effectiveSchoolName}
+                    <span className="text-[10.5px] font-black text-slate-800 tracking-tight text-center break-words leading-snug">
+                      {resolvedSchoolName}
                     </span>
-                    <span className="text-[8.5px] font-bold text-indigo-700 tracking-wider flex items-center gap-1">
-                      <BookOpen className="w-2.5 h-2.5 text-amber-600" />
+                    <span className="text-[8.5px] font-bold text-indigo-700 tracking-wider flex items-center gap-1 mt-0.5">
+                      <BookOpen className="w-2.5 h-2.5 text-amber-600 shrink-0" />
                       <span>បន្ទប់សិក្សាឌីជីថល • DIGITAL CLASS</span>
                     </span>
                   </div>
@@ -1776,10 +1769,10 @@ export default function StudentLobby({
                       ស្កេនរូបដើម្បីចូលរួម (SCAN QR)
                     </span>
                   </div>
-                  <span className="text-[8.5px] font-bold text-slate-500 flex items-center gap-1 text-center">
-                    <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
-                    <span>មិនបាច់មានគណនី Google • ស្កេនដាក់ឈ្មោះចូលលេងភ្លាម</span>
-                    <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
+                  <span className="text-[8.5px] font-bold text-slate-500 flex items-center gap-1">
+                    <Sparkles className="w-2.5 h-2.5 text-amber-500" />
+                    <span>បើកកាមេរ៉ាទូរស័ព្ទស្កេនចូលរៀនភ្លាមៗ</span>
+                    <Sparkles className="w-2.5 h-2.5 text-amber-500" />
                   </span>
                 </div>
 

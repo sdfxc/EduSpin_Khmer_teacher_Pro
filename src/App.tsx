@@ -784,7 +784,7 @@ export default function App() {
           const teacherData: TeacherAccount = {
             id: cleanId,
             name: user.displayName || `លោកគ្រូ (${user.email!.split('@')[0]})`,
-            schoolName: prev?.schoolName || 'សាលារៀនសុវណ្ណភូមិ',
+            schoolName: prev?.schoolName || '',
             username: user.email!.split('@')[0],
             email: user.email!,
             avatarUrl: user.photoURL || undefined,
@@ -1025,11 +1025,6 @@ export default function App() {
           if (cloudTeacher) {
             setTeacher(prev => {
               if (!prev) return cloudTeacher;
-              const prevUpdatedAt = Number((prev as any).profileUpdatedAt || 0);
-              const cloudUpdatedAt = Number((cloudTeacher as any).profileUpdatedAt || 0);
-              if (prevUpdatedAt > 0 && prevUpdatedAt > cloudUpdatedAt) {
-                return prev;
-              }
               if (
                 prev.schoolName === cloudTeacher.schoolName && 
                 prev.schoolLogoUrl === cloudTeacher.schoolLogoUrl &&
