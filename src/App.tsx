@@ -1025,8 +1025,14 @@ export default function App() {
           if (cloudTeacher) {
             setTeacher(prev => {
               if (!prev) return cloudTeacher;
+              const prevUpdatedAt = Number((prev as any).profileUpdatedAt || 0);
+              const cloudUpdatedAt = Number((cloudTeacher as any).profileUpdatedAt || 0);
+              if (prevUpdatedAt > 0 && prevUpdatedAt > cloudUpdatedAt) {
+                return prev;
+              }
               if (
                 prev.schoolName === cloudTeacher.schoolName && 
+                prev.schoolLogoUrl === cloudTeacher.schoolLogoUrl &&
                 prev.name === cloudTeacher.name && 
                 prev.avatarUrl === cloudTeacher.avatarUrl && 
                 prev.id === cloudTeacher.id
@@ -4799,13 +4805,9 @@ export default function App() {
                 >
                   <Sparkles className={`w-3.5 h-3.5 ${wheelSubTab === 'games' ? 'text-emerald-500' : 'text-slate-400'}`} />
                   <span>{language === 'km' ? 'មុខងារសប្បាយៗ' : 'Fun Games'}</span>
-                  {pendingStudentsCount > 0 ? (
+                  {pendingStudentsCount > 0 && (
                     <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-500 text-slate-950 animate-bounce">
                       +{pendingStudentsCount}
-                    </span>
-                  ) : (
-                    <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-amber-500 to-rose-500 text-white leading-none shadow-2xs">
-                      HOT
                     </span>
                   )}
                 </button>
@@ -4825,9 +4827,6 @@ export default function App() {
                 >
                   <Dices className={`w-3.5 h-3.5 ${wheelSubTab === 'pickers' ? 'text-purple-500' : 'text-slate-400'}`} />
                   <span>Random Name Pickers!</span>
-                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-purple-500 to-pink-500 text-white leading-none shadow-2xs">
-                    NEW
-                  </span>
                 </button>
 
                 <button
@@ -4845,9 +4844,6 @@ export default function App() {
                 >
                   <Flag className={`w-3.5 h-3.5 ${wheelSubTab === 'races' ? 'text-amber-500' : 'text-slate-400'}`} />
                   <span>{language === 'km' ? 'ប្រណាំងសប្បាយៗ (Races!)' : 'Races!'}</span>
-                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-amber-500 to-rose-500 text-white leading-none shadow-2xs">
-                    RACES
-                  </span>
                 </button>
               </div>
 

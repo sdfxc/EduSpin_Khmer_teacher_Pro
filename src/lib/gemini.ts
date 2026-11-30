@@ -233,6 +233,7 @@ export async function generateQuestions(
   }
 
   // Preprocess PDFs on the client so large textbook PDFs process in seconds instead of hanging
+  let onPreprocessAbort: (() => void) | null = null;
   const preprocessed = await Promise.race([
     preprocessPdfFilesForFastGeneration(reqPdfs, reqImages, lessonText),
     new Promise<never>((_, reject) => {
@@ -240,13 +241,15 @@ export async function generateQuestions(
         reject(new DOMException("Aborted", "AbortError"));
         return;
       }
-      controller.signal.addEventListener(
-        "abort",
-        () => reject(new DOMException("Aborted", "AbortError")),
-        { once: true }
-      );
+      onPreprocessAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      controller.signal.addEventListener("abort", onPreprocessAbort, { once: true });
     })
-  ]);
+  ]).finally(() => {
+    if (onPreprocessAbort) {
+      controller.signal.removeEventListener("abort", onPreprocessAbort);
+      onPreprocessAbort = null;
+    }
+  });
 
   if (controller.signal.aborted) {
     throw new DOMException("Aborted", "AbortError");
@@ -770,6 +773,11 @@ export async function generateLessonArticle(params: GenerateLessonArticleParams)
         teacherName
       })
     });
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || controller.signal.aborted) {
+      throw new Error('ការបង្កើតអត្ថបទមេរៀនចំណាយពេលយូរពេក (Timeout) សូមព្យាយាមម្តងទៀត។');
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }

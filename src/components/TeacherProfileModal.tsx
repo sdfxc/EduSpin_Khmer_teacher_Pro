@@ -217,7 +217,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
     setIsSaving(true);
     setStatusMsg(null);
 
-    const updatedTeacher: TeacherAccount = {
+    const updatedTeacher: TeacherAccount & { profileUpdatedAt?: number } = {
       ...teacher,
       name: name.trim(),
       gender,
@@ -226,6 +226,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       subjects: subjects.trim(),
       avatarUrl: avatarUrl.trim(),
       schoolLogoUrl: schoolLogoUrl.trim(),
+      profileUpdatedAt: Date.now(),
     };
     localStorage.setItem('teacher_gender', gender);
     localStorage.setItem('khmer_teacher_gender', gender);
@@ -236,6 +237,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       localStorage.removeItem('teacher_custom_logo');
       saveTeacherToLocalRegistry(updatedTeacher);
       window.dispatchEvent(new Event('teacher-logo-updated'));
+      window.dispatchEvent(new CustomEvent('teacher-profile-updated', { detail: updatedTeacher }));
 
       // 2. Immediately update parent state so UI reacts instantly
       onUpdateTeacher(updatedTeacher);

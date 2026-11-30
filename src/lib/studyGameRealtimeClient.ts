@@ -1,5 +1,20 @@
 import { Student, QuizCard } from '../types';
 
+/**
+ * Returns the public-accessible origin for student join links & real-time sync.
+ * On AI Studio dev preview (`ais-dev-...run.app`), Google IAP requires a Google account,
+ * whereas the Shared App URL (`ais-pre-...run.app`) is publicly accessible for students
+ * without needing any Google account.
+ */
+export function getPublicAppOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  const origin = window.location.origin;
+  if (/^https:\/\/ais-dev-/i.test(origin)) {
+    return origin.replace(/^https:\/\/ais-dev-/i, 'https://ais-pre-');
+  }
+  return origin;
+}
+
 export interface StudyGameRoomSnapshot {
   teacherId: string;
   classId: string;
@@ -164,7 +179,9 @@ export class StudyGameRealtimeClient {
   }
 
   private buildWsUrl(): string {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const baseOrigin = getPublicAppOrigin() || window.location.origin;
+    const urlObj = new URL(baseOrigin);
+    const protocol = urlObj.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams({
       teacherId: this.opts.teacherId || 'local',
       classId: this.opts.classId,
@@ -173,7 +190,7 @@ export class StudyGameRealtimeClient {
     if (this.opts.studentId) {
       params.set('studentId', this.opts.studentId);
     }
-    return `${protocol}//${window.location.host}/ws/study-game?${params.toString()}`;
+    return `${protocol}//${urlObj.host}/ws/study-game?${params.toString()}`;
   }
 
   private connect() {
@@ -251,47 +268,65 @@ export class StudyGameRealtimeClient {
   }
 }
 
+async function fetchWithOriginFallback<T>(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<T | null> {
+  const publicOrigin = getPublicAppOrigin();
+  const sameOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const candidateBases =
+    publicOrigin && publicOrigin !== sameOrigin
+      ? [publicOrigin, sameOrigin]
+      : [sameOrigin || ''];
+
+  for (const base of candidateBases) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${base}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        return (await res.json()) as T;
+      }
+    } catch {
+      // Try next candidate base
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export async function fetchStudyGameState(
   teacherId: string,
   classId: string
 ): Promise<StudyGameRoomSnapshot | null> {
   if (!classId) return null;
-  try {
-    const params = new URLSearchParams({
-      teacherId: teacherId || 'local',
-      classId,
-    });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`/api/study-game/state?${params.toString()}`, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return (await res.json()) as StudyGameRoomSnapshot;
-  } catch {
-    return null;
-  }
+  const params = new URLSearchParams({
+    teacherId: teacherId || 'local',
+    classId,
+  });
+  return fetchWithOriginFallback<StudyGameRoomSnapshot>(
+    `/api/study-game/state?${params.toString()}`,
+    { cache: 'no-store' },
+    3500
+  );
 }
 
 export async function postStudyGameApi<T = any>(
   endpoint: string,
   body: Record<string, any>
 ): Promise<T | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`/api/study-game/${endpoint}`, {
+  return fetchWithOriginFallback<T>(
+    `/api/study-game/${endpoint}`,
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+    },
+    4000
+  );
 }

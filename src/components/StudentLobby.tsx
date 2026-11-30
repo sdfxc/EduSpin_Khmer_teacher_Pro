@@ -12,6 +12,7 @@ import {
   StudyGameServerMessage,
   fetchStudyGameState,
   postStudyGameApi,
+  getPublicAppOrigin,
 } from '../lib/studyGameRealtimeClient';
 import FormulaRenderer from './FormulaRenderer';
 import { Student, QuizCard } from '../types';
@@ -67,6 +68,46 @@ export default function StudentLobby({
   const [optimisticApprovedIds, setOptimisticApprovedIds] = useState<Record<string, boolean>>({});
   const [optimisticDeclinedIds, setOptimisticDeclinedIds] = useState<Record<string, boolean>>({});
   const [isRefreshingPending, setIsRefreshingPending] = useState(false);
+  const [profileSchoolOverride, setProfileSchoolOverride] = useState<{ schoolName?: string; schoolLogoUrl?: string }>(() => {
+    try {
+      const saved = localStorage.getItem('logged_in_teacher');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return { schoolName: parsed?.schoolName, schoolLogoUrl: parsed?.schoolLogoUrl };
+      }
+    } catch {}
+    return {};
+  });
+
+  useEffect(() => {
+    const syncTeacherProfile = () => {
+      try {
+        const saved = localStorage.getItem('logged_in_teacher');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          setProfileSchoolOverride({
+            schoolName: parsed?.schoolName,
+            schoolLogoUrl: parsed?.schoolLogoUrl,
+          });
+        }
+      } catch {}
+    };
+    window.addEventListener('teacher-profile-updated', syncTeacherProfile);
+    window.addEventListener('teacher-logo-updated', syncTeacherProfile);
+    return () => {
+      window.removeEventListener('teacher-profile-updated', syncTeacherProfile);
+      window.removeEventListener('teacher-logo-updated', syncTeacherProfile);
+    };
+  }, []);
+
+  const effectiveSchoolName =
+    (teacher?.schoolName && String(teacher.schoolName).trim()) ||
+    (profileSchoolOverride.schoolName && String(profileSchoolOverride.schoolName).trim()) ||
+    'ក្រសួងអប់រំ យុវជន និងកីឡា';
+  const effectiveSchoolLogo =
+    (teacher?.schoolLogoUrl && String(teacher.schoolLogoUrl).trim()) ||
+    (profileSchoolOverride.schoolLogoUrl && String(profileSchoolOverride.schoolLogoUrl).trim()) ||
+    '';
 
   const effectiveTeacherId = teacher?.id || 'local';
   const realtimeClientRef = React.useRef<StudyGameRealtimeClient | null>(null);
@@ -577,18 +618,19 @@ export default function StudentLobby({
   // 2. Local countdown timer for teacher's screen
   useEffect(() => {
     if (!activeCardId || activeCardState !== 'answering') return;
-    
-    setLiveLeftTime(25);
-    
+
+    let remaining = 25;
+    setLiveLeftTime(remaining);
+
     const timer = setInterval(() => {
-      setLiveLeftTime(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleRevealAnswer();
-          return 0;
-        }
-        return prev - 1;
-      });
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setLiveLeftTime(0);
+        void handleRevealAnswer();
+      } else {
+        setLiveLeftTime(remaining);
+      }
     }, 1000);
 
     return () => clearInterval(timer);
@@ -704,17 +746,18 @@ export default function StudentLobby({
     }
   };
 
-  // Dynamic join link for students
+  // Dynamic join link for students (automatically uses public Shared App origin so students never need a Google account!)
   const getBaseOrigin = () => {
     if (selectedDomain === 'vercel') {
       return 'https://khmer-teacher-pro-bql1.vercel.app';
     }
-    return window.location.origin;
+    return getPublicAppOrigin() || window.location.origin;
   };
 
   const baseOrigin = getBaseOrigin();
   const separator = baseOrigin.includes('?') ? '&' : baseOrigin.endsWith('/') ? '' : '/';
-  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${encodeURIComponent(activeClassId)}&teacherId=${encodeURIComponent(effectiveTeacherId)}&roomId=${encodeURIComponent(activeRoomId || 'default')}`;
+  const schoolQuery = effectiveSchoolName ? `&school=${encodeURIComponent(effectiveSchoolName)}` : '';
+  const studentJoinLink = `${baseOrigin}${separator}?mode=student&classId=${encodeURIComponent(activeClassId)}&teacherId=${encodeURIComponent(effectiveTeacherId)}&roomId=${encodeURIComponent(activeRoomId || 'default')}${schoolQuery}`;
 
   const handleCopyLink = async () => {
     try {
@@ -1132,9 +1175,9 @@ export default function StudentLobby({
     const isRevealed = activeCardState === 'revealed';
     
     return (
-      <div className="flex-1 flex flex-col p-6 overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#272525] relative transition-colors duration-300">
+      <div className="flex-1 min-h-0 flex flex-col p-4 sm:p-6 overflow-y-auto custom-scrollbar bg-slate-50 dark:bg-[#272525] relative transition-colors duration-300">
         {/* Host Control Deck Header */}
-        <div className="flex flex-col md:flex-row items-center justify-between mb-6 gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="shrink-0 flex flex-col md:flex-row items-center justify-between mb-6 gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1190,7 +1233,7 @@ export default function StudentLobby({
 
         {/* Live Pending Approval Bar (Visible immediately even during an active question!) */}
         {pendingApprovalStudents.length > 0 && (
-          <div className="mb-4 p-3.5 bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-400/60 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-md animate-in fade-in duration-200">
+          <div className="shrink-0 mb-4 p-3.5 bg-amber-50 dark:bg-amber-500/15 border-2 border-amber-400/60 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-md animate-in fade-in duration-200">
             <div className="flex items-center gap-2.5 flex-wrap">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500 text-slate-950 font-black text-xs rounded-full">
                 <span>⏳</span>
@@ -1239,7 +1282,7 @@ export default function StudentLobby({
         )}
 
         {/* Answer Progress Percentage Meter */}
-        <div className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden mb-6">
+        <div className="shrink-0 w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden mb-6">
           <div 
             className="h-full bg-indigo-600 transition-all duration-300"
             style={{ width: `${totalStudentsCount > 0 ? (numberAnswered / totalStudentsCount) * 100 : 0}%` }}
@@ -1247,16 +1290,18 @@ export default function StudentLobby({
         </div>
 
         {/* Big Question Section */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/85 rounded-[2rem] p-8 md:p-12 shadow-sm relative overflow-hidden mb-6 flex flex-col items-center justify-center text-center">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-505 bg-indigo-500/5 rounded-full pointer-events-none -mr-16 -mt-16" />
-          <span className="text-xs uppercase font-black tracking-widest text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-400 px-3.5 py-1.5 rounded-full mb-4">សំណួរលេខ {activeCard.number}</span>
-          <h2 className="text-xl sm:text-3xl font-black text-slate-900 dark:text-white leading-relaxed max-w-3xl break-words whitespace-pre-wrap">
+        <div className="shrink-0 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/85 rounded-[2rem] px-6 py-7 md:px-10 md:py-10 shadow-sm relative mb-6 flex flex-col items-center justify-center text-center">
+          <div className="absolute inset-0 rounded-[2rem] overflow-hidden pointer-events-none">
+            <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 rounded-full -mr-16 -mt-16" />
+          </div>
+          <span className="relative z-10 text-xs uppercase font-black tracking-widest text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-400 px-3.5 py-1.5 rounded-full mb-4">សំណួរលេខ {activeCard.number}</span>
+          <h2 className="relative z-10 text-xl sm:text-2xl lg:text-3xl font-black text-slate-900 dark:text-white leading-[1.65] w-full max-w-5xl break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
             <FormulaRenderer text={currentQuestion.text || ''} />
           </h2>
         </div>
 
         {/* Question Options Displays */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+        <div className="shrink-0 grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
           {currentQuestion.options.map((option, idx) => {
             const letter = String.fromCharCode(65 + idx);
             const isCorrectIndex = idx === currentQuestion.correctIndex;
@@ -1277,9 +1322,9 @@ export default function StudentLobby({
             return (
               <div
                 key={idx}
-                className={`p-5 rounded-2xl border-2 transition-all flex items-center justify-between gap-4 relative overflow-hidden ${cardStyles}`}
+                className={`p-5 rounded-2xl border-2 transition-all flex items-start sm:items-center justify-between gap-4 relative ${cardStyles}`}
               >
-                <div className="flex items-center gap-4 z-10 flex-1 min-w-0">
+                <div className="flex items-start sm:items-center gap-4 z-10 flex-1 min-w-0">
                   <span className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-base shadow-sm shrink-0 ${
                     isRevealed && isCorrectIndex
                       ? 'bg-green-600 text-white animate-bounce'
@@ -1287,7 +1332,7 @@ export default function StudentLobby({
                   }`}>
                     {letter}
                   </span>
-                  <span className="text-sm sm:text-base font-bold break-words whitespace-normal leading-snug max-w-full text-slate-800 dark:text-slate-200">
+                  <span className="text-sm sm:text-base font-bold break-words whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed flex-1 min-w-0 text-slate-800 dark:text-slate-200">
                     <FormulaRenderer text={option} />
                   </span>
                 </div>
@@ -1306,7 +1351,7 @@ export default function StudentLobby({
 
         {/* Live Scorers List (Correct vs Incorrect stats) */}
         {isRevealed && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-1 mb-8 animate-in fade-in duration-300">
+          <div className="shrink-0 grid grid-cols-1 md:grid-cols-2 gap-6 p-1 mb-8 animate-in fade-in duration-300">
             {/* Correct Scopes column */}
             <div className="bg-green-50/20 dark:bg-green-950/5 border border-green-200/30 dark:border-green-900/10 rounded-[2rem] p-6 flex flex-col shadow-none min-h-[150px]">
               <h4 className="text-xs font-black text-green-600 dark:text-green-400 mb-4 flex items-center gap-2 uppercase tracking-wide">
@@ -1360,7 +1405,7 @@ export default function StudentLobby({
         )}
 
         {/* Footer Area Controls Deck */}
-        <div className="mt-auto flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-5 gap-4">
+        <div className="mt-auto shrink-0 flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-5 gap-4">
           <button
             type="button"
             onClick={handleExitGame}
@@ -1692,12 +1737,20 @@ export default function StudentLobby({
                 
                 {/* Educational Header Crest */}
                 <div className="flex items-center justify-center gap-1.5 mb-2 pb-1.5 border-b border-amber-200/70 w-full">
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-indigo-600 to-indigo-800 flex items-center justify-center text-white shadow-xs shrink-0">
-                    <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
-                  </div>
-                  <div className="flex flex-col items-center leading-tight">
-                    <span className="text-[10.5px] font-black text-slate-800 tracking-tight flex items-center gap-1">
-                      <span>{teacher?.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា'}</span>
+                  {effectiveSchoolLogo ? (
+                    <img
+                      src={effectiveSchoolLogo}
+                      alt={effectiveSchoolName}
+                      className="w-7 h-7 rounded-full object-contain bg-white p-0.5 border border-amber-200 shadow-xs shrink-0"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full bg-gradient-to-br from-indigo-600 to-indigo-800 flex items-center justify-center text-white shadow-xs shrink-0">
+                      <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
+                    </div>
+                  )}
+                  <div className="flex flex-col items-center leading-tight min-w-0">
+                    <span className="text-[10.5px] font-black text-slate-800 tracking-tight text-center break-words">
+                      {effectiveSchoolName}
                     </span>
                     <span className="text-[8.5px] font-bold text-indigo-700 tracking-wider flex items-center gap-1">
                       <BookOpen className="w-2.5 h-2.5 text-amber-600" />
@@ -1723,10 +1776,10 @@ export default function StudentLobby({
                       ស្កេនរូបដើម្បីចូលរួម (SCAN QR)
                     </span>
                   </div>
-                  <span className="text-[8.5px] font-bold text-slate-500 flex items-center gap-1">
-                    <Sparkles className="w-2.5 h-2.5 text-amber-500" />
-                    <span>បើកកាមេរ៉ាទូរស័ព្ទស្កេនចូលរៀនភ្លាមៗ</span>
-                    <Sparkles className="w-2.5 h-2.5 text-amber-500" />
+                  <span className="text-[8.5px] font-bold text-slate-500 flex items-center gap-1 text-center">
+                    <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
+                    <span>មិនបាច់មានគណនី Google • ស្កេនដាក់ឈ្មោះចូលលេងភ្លាម</span>
+                    <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
                   </span>
                 </div>
 

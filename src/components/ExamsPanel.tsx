@@ -1355,6 +1355,9 @@ export default function ExamsPanel({
         throw new Error("No questions returned");
       }
     } catch (e: any) {
+      if (e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('abort')) {
+        return;
+      }
       console.error(e);
       appToast(e?.message || 'កំហុសក្នុងការបង្កើតសំណួរ AI! សូមព្យាយាមម្តងទៀត។', 'error');
     } finally {

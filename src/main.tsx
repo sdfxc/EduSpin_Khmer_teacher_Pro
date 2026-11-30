@@ -1,4 +1,5 @@
 import './lib/safeStorage.ts';
+import './lib/suppressQuotaErrors.ts';
 import 'firebase/auth';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';

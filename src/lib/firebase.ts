@@ -108,16 +108,20 @@ export const db = getFirestore(app); /* CRITICAL: The app will break without thi
 // Validate connection on boot as recommended in skill guidelines with non-blocking timeout
 export async function testConnection() {
   if (isQuotaExceeded()) return;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   try {
     const testPromise = getDocFromServer(doc(db, 'test', 'connection'));
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('the client is offline or request timed out')), 3500)
-    );
+    testPromise.catch(() => {});
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timerId = setTimeout(() => reject(new Error('the client is offline or request timed out')), 3500);
+    });
     await Promise.race([testPromise, timeoutPromise]);
   } catch (error) {
     if (error instanceof Error && (error.message.includes('the client is offline') || error.message.includes('timed out') || error.message.includes("didn't respond"))) {
       console.warn('[Firestore] Notice: Operating in offline mode. Client will synchronize when online.');
     }
+  } finally {
+    if (timerId) clearTimeout(timerId);
   }
 }
 if (typeof window !== 'undefined') {

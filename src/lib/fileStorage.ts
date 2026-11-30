@@ -58,10 +58,21 @@ export async function saveFileToStorage(id: string, fileData: string): Promise<b
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.onabort = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
+        tx.onerror = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
         const store = tx.objectStore(STORE_NAME);
         const req = store.put({ id, data: fileData, updatedAt: Date.now() });
         req.onsuccess = () => resolve(true);
-        req.onerror = () => resolve(false);
+        req.onerror = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
       } catch (err) {
         resolve(false);
       }
@@ -90,6 +101,13 @@ export async function getFileFromStorage(id: string): Promise<string | null> {
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readonly');
+        const resolveFromFallback = (e?: Event) => {
+          e?.preventDefault?.();
+          const fromLocal = localStorage.getItem(`ext_file_${id}`);
+          resolve(fromLocal || null);
+        };
+        tx.onabort = resolveFromFallback;
+        tx.onerror = resolveFromFallback;
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(id);
         req.onsuccess = () => {
@@ -97,14 +115,10 @@ export async function getFileFromStorage(id: string): Promise<string | null> {
             memoryStore.set(id, req.result.data);
             resolve(req.result.data);
           } else {
-            const fromLocal = localStorage.getItem(`ext_file_${id}`);
-            resolve(fromLocal || null);
+            resolveFromFallback();
           }
         };
-        req.onerror = () => {
-          const fromLocal = localStorage.getItem(`ext_file_${id}`);
-          resolve(fromLocal || null);
-        };
+        req.onerror = resolveFromFallback;
       } catch (err) {
         resolve(null);
       }
@@ -125,10 +139,21 @@ export async function deleteFileFromStorage(id: string): Promise<boolean> {
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.onabort = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
+        tx.onerror = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
         const store = tx.objectStore(STORE_NAME);
         const req = store.delete(id);
         req.onsuccess = () => resolve(true);
-        req.onerror = () => resolve(false);
+        req.onerror = (e) => {
+          e.preventDefault?.();
+          resolve(false);
+        };
       } catch (err) {
         resolve(false);
       }

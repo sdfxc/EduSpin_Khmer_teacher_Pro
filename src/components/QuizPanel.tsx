@@ -588,7 +588,8 @@ export default function QuizPanel({
   }, [activeRoomId, activeRoom]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    const syncSchoolFromProfile = () => {
+      if (typeof window === 'undefined') return;
       const saved = localStorage.getItem('logged_in_teacher');
       if (saved) {
         try {
@@ -599,7 +600,14 @@ export default function QuizPanel({
           }
         } catch (e) {}
       }
-    }
+    };
+    syncSchoolFromProfile();
+    window.addEventListener('teacher-profile-updated', syncSchoolFromProfile);
+    window.addEventListener('teacher-logo-updated', syncSchoolFromProfile);
+    return () => {
+      window.removeEventListener('teacher-profile-updated', syncSchoolFromProfile);
+      window.removeEventListener('teacher-logo-updated', syncSchoolFromProfile);
+    };
   }, []);
 
   const SovannaphumiLogoSVG = () => (

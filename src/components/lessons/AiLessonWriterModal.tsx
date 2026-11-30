@@ -194,6 +194,10 @@ export default function AiLessonWriterModal({
       setEditSummary(data.summaryContent || '');
       setActiveViewTab('detailed');
     } catch (err: any) {
+      if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort')) {
+        setErrorMsg('ការបង្កើតអត្ថបទមេរៀនត្រូវបានបញ្ឈប់ ឬផុតកំណត់ពេលវេលា។ សូមព្យាយាមម្តងទៀត!');
+        return;
+      }
       console.error('Lesson generation error:', err);
       setErrorMsg(err.message || 'មិនអាចបង្កើតអត្ថបទមេរៀនដោយ AI បានទេ។ សូមពិនិត្យ API Key ឬព្យាយាមម្តងទៀត!');
     } finally {

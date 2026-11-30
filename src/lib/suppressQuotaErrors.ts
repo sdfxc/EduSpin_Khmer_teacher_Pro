@@ -24,10 +24,25 @@ export function isQuotaError(...args: any[]): boolean {
   });
 }
 
+export function isBenignAbortError(...args: any[]): boolean {
+  return args.some((arg) => {
+    if (!arg) return false;
+    if (typeof arg === 'object') {
+      const name = String(arg.name || '');
+      if (name === 'AbortError') return true;
+    }
+    if (typeof arg === 'string') {
+      const trimmed = arg.trim();
+      if (trimmed === 'AbortError' || trimmed.startsWith('AbortError:')) return true;
+    }
+    return false;
+  });
+}
+
 if (typeof window !== 'undefined') {
   // Capture unhandled rejections
   window.addEventListener('unhandledrejection', (event) => {
-    if (isQuotaError(event.reason)) {
+    if (isQuotaError(event.reason) || isBenignAbortError(event.reason)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -35,7 +50,7 @@ if (typeof window !== 'undefined') {
 
   // Capture global errors
   window.addEventListener('error', (event) => {
-    if (isQuotaError(event.error, event.message)) {
+    if (isQuotaError(event.error, event.message) || isBenignAbortError(event.error, event.message)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -44,7 +59,7 @@ if (typeof window !== 'undefined') {
   // Filter console.error
   const originalConsoleError = console.error;
   console.error = function (...args: any[]) {
-    if (isQuotaError(...args)) {
+    if (isQuotaError(...args) || isBenignAbortError(...args)) {
       return; // Silently suppress
     }
     originalConsoleError.apply(console, args);

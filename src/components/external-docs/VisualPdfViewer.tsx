@@ -544,8 +544,8 @@ export default function VisualPdfViewer({
 
         setIsLoading(false);
       } catch (err: any) {
+        if (isCancelled || err?.name === 'AbortError' || err?.name === 'RenderingCancelledException') return;
         console.error('PDF.js loading error:', err);
-        if (isCancelled) return;
         setIsLoading(false);
         setErrorMsg('មិនអាចដំណើរការ Render ឯកសារនេះបានដោយផ្ទាល់។ លោកគ្រូអាចចុចទាញយក (Download) ឬបើកក្នុង Tab ថ្មី។');
       }

@@ -13,7 +13,6 @@ import {
   postStudyGameApi,
 } from '../lib/studyGameRealtimeClient';
 import { Student, QuizCard, Question } from '../types';
-import confetti from 'canvas-confetti';
 import FormulaRenderer from './FormulaRenderer';
 
 export default function StudentPlayView() {
@@ -76,39 +75,26 @@ export default function StudentPlayView() {
 
   const emojisList = ["🧑‍🎓", "🦊", "🦁", "🐼", "🐨", "🦄", "👑", "🚀", "⚡", "🔥", "⚽", "⭐", "🎉", "👾", "🤖", "🐻", "🐝", "🐙", "💎", "🎯"];
 
-  // Chime Sound synthesizers
-  const playChime = (correct: boolean) => {
+  // Neutral submission confirmation tone (same for right or wrong so nearby students cannot tell)
+  const playChime = (_neutral?: boolean) => {
     try {
       const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioContext) return;
       const ctx = new AudioContext();
       const now = ctx.currentTime;
-      
+
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
       gain.connect(ctx.destination);
-      
-      if (correct) {
-        // High melody chord
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, now); // C5
-        osc.frequency.setValueAtTime(659.25, now + 0.1); // E5
-        osc.frequency.setValueAtTime(783.99, now + 0.2); // G5
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
-        osc.start(now);
-        osc.stop(now + 0.5);
-      } else {
-        // Buzz sound
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(150, now);
-        osc.frequency.exponentialRampToValueAtTime(80, now + 0.3);
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-        osc.start(now);
-        osc.stop(now + 0.35);
-      }
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.setValueAtTime(620, now + 0.08);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
     } catch (err) {
       console.warn('Audio blocked');
     }
@@ -510,23 +496,26 @@ export default function StudentPlayView() {
   }, [activeCardId, chapters, activeRoomId, classId, classCards, directActiveCard]);
 
   // 4. Timer Countdown effect
+  const hasCurrentQuestion = Boolean(currentQuestion);
   useEffect(() => {
-    if (!currentQuestion || answeredState !== null) return;
+    if (!activeCardId || !hasCurrentQuestion || answeredState !== null) return;
+
+    let remaining = 25;
+    setLocalTimeLeft(remaining);
 
     const timer = setInterval(() => {
-      setLocalTimeLeft(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          // Handle timeout!
-          handleTimeout();
-          return 0;
-        }
-        return prev - 1;
-      });
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setLocalTimeLeft(0);
+        void handleTimeout();
+      } else {
+        setLocalTimeLeft(remaining);
+      }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [currentQuestion, answeredState]);
+  }, [activeCardId, hasCurrentQuestion, answeredState]);
 
   // 5. Watch for teacher-triggered activeCardState === 'revealed' to force timeout/submission
   useEffect(() => {
@@ -589,19 +578,12 @@ export default function StudentPlayView() {
       calculatedPoints = 50 + Math.round((localTimeLeft / 25) * 50);
       setPointsEarned(calculatedPoints);
       setAnsweredState('correct');
-      playChime(true);
-      
-      // Local burst
-      confetti({
-        particleCount: 80,
-        spread: 60,
-        origin: { y: 0.85 }
-      });
     } else {
       setPointsEarned(0);
       setAnsweredState('wrong');
-      playChime(false);
     }
+    // Single neutral tap confirmation sound (no right/wrong sound or confetti leak)
+    playChime();
 
     const answerPayload = {
       state: isCorrect ? 'correct' : 'wrong',
@@ -757,12 +739,11 @@ export default function StudentPlayView() {
     .sort((a,b) => b.score - a.score)
     .findIndex(s => s.id === studentId) + 1;
 
-  // Find classmates' response results for active card
-  const approvedStudents = allStudents.filter(s => s.isApproved !== false);
-  const answeredStudents = approvedStudents.filter(s => s.currentAnswerCardId === activeCardId);
-  const correctStudents = answeredStudents.filter(s => s.currentAnswerIsCorrect === true);
-  const wrongStudents = answeredStudents.filter(s => s.currentAnswerIsCorrect === false || s.currentAnswerIndex === -1);
-  const pendingStudents = approvedStudents.filter(s => s.currentAnswerCardId !== activeCardId);
+  // Hide current-question score jump on the student device so nearby students cannot peek
+  const displayedScore =
+    currentQuestion && answeredState !== null
+      ? Math.max(0, (joinedStudent?.score || 0) - pointsEarned)
+      : (joinedStudent?.score || 0);
 
   if (!classId || !teacherId) {
     return (
@@ -974,22 +955,22 @@ export default function StudentPlayView() {
             <h4 className="text-[11px] sm:text-xs font-black text-white leading-none">{joinedStudent.name}</h4>
             <p className="text-[9px] sm:text-[10px] font-black text-slate-400 mt-1 uppercase flex items-center gap-1 sm:gap-1.5">
               <span>{allStudents.length} នាក់ក្នុងថ្នាក់</span>
-              {currentRank > 0 && <span>• លេខ {currentRank}</span>}
+              {!currentQuestion && currentRank > 0 && <span>• លេខ {currentRank}</span>}
             </p>
           </div>
         </div>
 
         <div className="bg-slate-900 border border-slate-800 text-amber-400 px-2.5 py-0.5 sm:px-3 sm:py-1 bg-gradient-to-r from-amber-500/5 to-amber-500/15 rounded-full flex items-center gap-1">
-          <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-bounce" />
-          <span className="text-[9px] sm:text-[10px] font-black font-mono leading-none">{joinedStudent.score || 0} ពិន្ទុ</span>
+          <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+          <span className="text-[9px] sm:text-[10px] font-black font-mono leading-none">{displayedScore} ពិន្ទុ</span>
         </div>
       </header>
 
       {/* Core Play Area */}
-      <main className="flex-1 p-3.5 sm:p-6 flex flex-col justify-center items-center relative z-10 overflow-y-auto">
+      <main className="flex-1 min-h-0 p-3.5 sm:p-6 flex flex-col items-center relative z-10 overflow-y-auto">
         {!currentQuestion ? (
           /* Waiting Screen Workspace */
-          <div className="text-center p-4 sm:p-8 space-y-4 sm:space-y-6 max-w-sm">
+          <div className="my-auto text-center p-4 sm:p-8 space-y-4 sm:space-y-6 max-w-sm">
             <div className="relative">
               <div className="w-16 h-16 sm:w-20 sm:h-20 bg-indigo-600/10 border-2 border-indigo-500/20 rounded-2xl sm:rounded-[2rem] flex items-center justify-center text-indigo-400 mx-auto animate-pulse">
                 <RefreshCw className="w-6 h-6 sm:w-8 sm:h-8 animate-spin-slow" />
@@ -1018,102 +999,39 @@ export default function StudentPlayView() {
             </div>
           </div>
         ) : answeredState !== null ? (
-          /* Answer Feedback Screen Workspace */
-          <div className="text-center p-4 sm:p-8 max-w-sm bg-slate-900/35 border border-slate-800 rounded-2xl sm:rounded-[2.5rem] space-y-4 sm:space-y-6">
+          /* Neutral Answer Submitted Screen (Never reveals right/wrong or correct answer to prevent peeking) */
+          <div className="my-auto w-full text-center p-5 sm:p-8 max-w-sm bg-slate-900/45 border border-slate-800 rounded-2xl sm:rounded-[2.5rem] space-y-5 shadow-xl">
             <div className="space-y-3">
-              {answeredState === 'correct' ? (
+              {answeredState === 'timeout' ? (
                 <>
-                  <div className="w-12 h-12 sm:w-16 sm:h-16 bg-emerald-500/10 border border-emerald-500/20 rounded-xl sm:rounded-2xl flex items-center justify-center text-emerald-400 mx-auto">
-                    <CheckCircle2 className="w-8 h-8 sm:w-10 sm:h-10 animate-bounce" />
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 bg-amber-500/10 border border-amber-500/25 rounded-2xl flex items-center justify-center text-amber-400 mx-auto">
+                    <Timer className="w-8 h-8 sm:w-9 sm:h-9" />
                   </div>
-                  <h3 className="text-lg sm:text-2xl font-black text-emerald-400">ចម្លើយរបស់អ្នកត្រឹមត្រូវ</h3>
-                  <div className="inline-flex items-center gap-1.5 py-1 px-3.5 bg-emerald-500/15 text-emerald-300 border border-emerald-500/20 rounded-full text-xs font-bold shadow-xs">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                    <span>អបអរសាទរអ្នកទទួលបាន {pointsEarned} ពិន្ទុ</span>
-                  </div>
-                </>
-              ) : answeredState === 'wrong' ? (
-                <>
-                  <div className="w-12 h-12 sm:w-16 sm:h-16 bg-red-500/10 border border-red-500/20 rounded-xl sm:rounded-2xl flex items-center justify-center text-red-400 mx-auto">
-                    <XCircle className="w-8 h-8 sm:w-10 sm:h-10" />
-                  </div>
-                  <h3 className="text-lg sm:text-xl font-black text-red-400">😢 មិនត្រឹមត្រូវទេ!</h3>
-                  <p className="text-[11px] sm:text-xs text-slate-400">កុំបារម្ភ! ព្យាយាមម្ដងទៀតនៅសំណួរបន្ទាប់។</p>
+                  <h3 className="text-lg sm:text-xl font-black text-amber-400">⏳ អស់រយៈពេលឆ្លើយ!</h3>
+                  <p className="text-xs text-slate-400 leading-relaxed font-semibold">
+                    សំណួរផុតកំណត់រយៈពេល ២៥ វិនាទី។ សូមរៀបចំខ្លួនសម្រាប់សំណួរបន្ទាប់។
+                  </p>
                 </>
               ) : (
                 <>
-                  <div className="w-12 h-12 sm:w-16 sm:h-16 bg-orange-500/10 border border-orange-500/20 rounded-xl sm:rounded-2xl flex items-center justify-center text-orange-400 mx-auto">
-                    <Timer className="w-8 h-8 sm:w-10 sm:h-10" />
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 bg-indigo-500/15 border border-indigo-500/30 rounded-2xl flex items-center justify-center text-indigo-400 mx-auto">
+                    <CheckCircle2 className="w-8 h-8 sm:w-9 sm:h-9" />
                   </div>
-                  <h3 className="text-lg sm:text-xl font-black text-orange-400">⏳ អស់រយៈពេលឆ្លើយ!</h3>
-                  <p className="text-[11px] sm:text-xs text-slate-400">សំណួរផុតកំណត់រយៈពេល ២៥វិនាទី។</p>
+                  <h3 className="text-lg sm:text-2xl font-black text-white">បានផ្ញើចម្លើយរួចរាល់!</h3>
+                  <p className="text-xs text-slate-400 leading-relaxed font-semibold">
+                    ចម្លើយរបស់អ្នកត្រូវបានកត់ត្រាទុកដោយសុវត្ថិភាព។ សូមរង់ចាំមើលលទ្ធផលនៅលើអេក្រង់លោកគ្រូ-អ្នកគ្រូ!
+                  </p>
                 </>
               )}
             </div>
 
-            <div className="p-3 sm:p-4 bg-slate-950/60 rounded-xl sm:rounded-2xl text-left text-[11px] sm:text-xs border border-slate-900/80">
-              <h5 className="font-bold text-slate-400 mb-1">ចម្លើយត្រឹមត្រូវគឺ៖</h5>
-              <p className="text-slate-200 font-black">
-                <FormulaRenderer text={currentQuestion.options[currentQuestion.correctIndex] || ''} />
-              </p>
-            </div>
-
-            {/* Show other students' results on mobile too! */}
-            <div className="text-left space-y-2.5 p-3 sm:p-4 bg-slate-950/40 rounded-xl sm:rounded-2xl border border-slate-900 text-[10px] sm:text-xs">
-              <div>
-                <p className="text-[9px] sm:text-[10px] font-black text-emerald-400 uppercase tracking-wide flex items-center gap-1 mb-1">
-                  <span className="w-1 h-1 sm:w-1.5 sm:h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  សិស្សឆ្លើយត្រូវ ({correctStudents.length} នាក់)
-                </p>
-                {correctStudents.length > 0 ? (
-                  <div className="flex flex-wrap gap-1 max-h-[60px] sm:max-h-[80px] overflow-y-auto custom-scrollbar">
-                    {correctStudents.map(s => (
-                      <span key={s.id} className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-emerald-500/10 text-emerald-300 rounded-full text-[9px] sm:text-[10px] font-bold border border-emerald-500/15">
-                        <span>{s.emoji || "🧑‍🎓"}</span>
-                        <span className="truncate max-w-[65px] sm:max-w-[70px]">{s.name}</span>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[9px] sm:text-[10px] text-slate-500 italic">គ្មានសិស្សឆ្លើយត្រូវទេ 😔</p>
-                )}
-              </div>
-
-              <div className="border-t border-slate-900/80 my-1.5 sm:my-2" />
-
-              <div>
-                <p className="text-[9px] sm:text-[10px] font-black text-red-400 uppercase tracking-wide flex items-center gap-1 mb-1">
-                  <span className="w-1 h-1 sm:w-1.5 sm:h-1.5 rounded-full bg-red-400 animate-pulse" />
-                  សិស្សឆ្លើយខុស / មិនឆ្លើយ ({wrongStudents.length + pendingStudents.length} នាក់)
-                </p>
-                {wrongStudents.length > 0 || pendingStudents.length > 0 ? (
-                  <div className="flex flex-wrap gap-1 max-h-[60px] sm:max-h-[80px] overflow-y-auto custom-scrollbar">
-                    {wrongStudents.map(s => (
-                      <span key={s.id} className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-red-500/10 text-red-300 rounded-full text-[9px] sm:text-[10px] font-bold border border-red-500/15">
-                        <span>{s.emoji || "🧑‍🎓"}</span>
-                        <span className="truncate max-w-[65px] sm:max-w-[70px]">{s.name}</span>
-                      </span>
-                    ))}
-                    {pendingStudents.map(s => (
-                      <span key={s.id} className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-slate-500/10 text-slate-400 rounded-full text-[9px] sm:text-[10px] font-bold border border-slate-800">
-                        <span>{s.emoji || "🧑‍🎓"}</span>
-                        <span className="truncate max-w-[65px] sm:max-w-[70px]">{s.name}</span>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[9px] sm:text-[10px] text-slate-500 italic">គ្មានសិស្សណាឆ្លើយខុសទេ! 🎉</p>
-                )}
-              </div>
-            </div>
-
-            <div className="text-center text-[9px] sm:text-[10px] text-slate-500 animate-pulse font-bold">
-              កំពុងរង់ចាំលោកគ្រូ-អ្នកគ្រូបើកសំនួរបន្ទាប់...
+            <div className="pt-3 border-t border-slate-800/80 text-center text-[10px] sm:text-xs text-indigo-300/80 animate-pulse font-bold">
+              កំពុងរង់ចាំលោកគ្រូ-អ្នកគ្រូបើកសំណួរបន្ទាប់...
             </div>
           </div>
         ) : (
           /* Active Question Workspace for Student answering */
-          <div className="w-full max-w-sm flex flex-col justify-start gap-2.5 sm:gap-4">
+          <div className="my-auto w-full max-w-md flex flex-col justify-start gap-2.5 sm:gap-4">
             {/* Question status header */}
             <div className="flex items-center justify-between mb-0.5 sm:mb-1 shrink-0">
               <span className="text-[9px] sm:text-[10px] font-black uppercase text-indigo-400 bg-indigo-500/10 border border-indigo-500/10 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full flex items-center gap-1">
@@ -1133,8 +1051,8 @@ export default function StudentPlayView() {
             </div>
 
             {/* Question description card */}
-            <div className="bg-slate-900/40 border border-slate-800/80 p-3.5 sm:p-6 rounded-2xl sm:rounded-[2rem] flex flex-col items-center justify-center text-center shadow-lg min-h-[75px] sm:min-h-[120px] max-h-[140px] overflow-y-auto">
-              <h2 className="text-xs sm:text-sm md:text-base font-bold text-white leading-relaxed break-words w-full">
+            <div className="shrink-0 w-full bg-slate-900/40 border border-slate-800/80 px-4 py-4 sm:p-6 rounded-2xl sm:rounded-[2rem] flex flex-col items-center justify-center text-center shadow-lg min-h-[75px] sm:min-h-[110px]">
+              <h2 className="text-xs sm:text-sm md:text-base font-bold text-white leading-[1.65] break-words whitespace-pre-wrap [overflow-wrap:anywhere] w-full">
                 <FormulaRenderer text={currentQuestion.text || ''} />
               </h2>
             </div>
@@ -1155,12 +1073,12 @@ export default function StudentPlayView() {
                   <button
                     key={i}
                     onClick={() => handleSelectOption(i)}
-                    className={`w-full p-2.5 sm:p-4 rounded-xl sm:rounded-2xl flex items-center gap-2 sm:gap-3 text-left transition-all text-white cursor-pointer select-none border-none shadow-md ${activeColor}`}
+                    className={`w-full p-2.5 sm:p-4 rounded-xl sm:rounded-2xl flex items-start sm:items-center gap-2 sm:gap-3 text-left transition-all text-white cursor-pointer select-none border-none shadow-md ${activeColor}`}
                   >
-                    <span className="w-5.5 h-5.5 sm:w-7 sm:h-7 rounded-md sm:rounded-xl bg-black/20 flex items-center justify-center font-black text-[9px] sm:text-xs shrink-0 select-none">
+                    <span className="w-5.5 h-5.5 sm:w-7 sm:h-7 rounded-md sm:rounded-xl bg-black/20 flex items-center justify-center font-black text-[9px] sm:text-xs shrink-0 select-none mt-0.5 sm:mt-0">
                       {optPrefix}
                     </span>
-                    <span className="text-[10px] sm:text-xs font-bold select-none leading-snug break-words whitespace-normal flex-1">
+                    <span className="text-[11px] sm:text-xs font-bold select-none leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere] flex-1 min-w-0">
                       <FormulaRenderer text={opt || ''} />
                     </span>
                   </button>

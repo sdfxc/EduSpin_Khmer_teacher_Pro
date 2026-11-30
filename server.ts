@@ -55,6 +55,16 @@ app.post("/api/generate-lesson-article", async (req, res) => {
 // STUDY GAME REAL-TIME HTTP REST ENDPOINTS (SHARED WITH WEBSOCKET ENGINE)
 // =========================================================================
 
+app.use("/api/study-game", (_req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  if (_req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  return next();
+});
+
 app.get("/api/study-game/state", (req, res) => {
   const teacherId = String(req.query.teacherId || "local");
   const classId = String(req.query.classId || "");
