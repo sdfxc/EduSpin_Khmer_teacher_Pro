@@ -1,0 +1,382 @@
+import { TeacherAccount } from "../types";
+import {
+  CloudWorkspacePayload,
+  cloudLoadLatestWorkspace,
+  getCloudSessionToken,
+  getLastKnownCloudVersion,
+  getSyncClientId,
+  isApplyingRemoteSync,
+  isSyncedWorkspaceStorageKey,
+  setLastKnownCloudVersion,
+} from "./cloudflareAccountClient";
+
+export interface RealtimeAccountSyncCallbacks {
+  onWorkspaceUpdated: (workspace: CloudWorkspacePayload) => void;
+  onProfileUpdated: (account: TeacherAccount) => void;
+  onLocalStorageMutated?: (key: string) => void;
+}
+
+function detectDeviceLabel(): string {
+  if (typeof navigator === "undefined") return "web";
+  const ua = navigator.userAgent || "";
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "ipad";
+  if (/iPhone/i.test(ua)) return "iphone";
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? "android-phone" : "android-tablet";
+  return "desktop";
+}
+
+function buildAccountSyncWsUrl(token: string | null): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams();
+  if (token) params.set("token", token);
+  params.set("clientId", getSyncClientId());
+  params.set("device", detectDeviceLabel());
+  const lastVer = getLastKnownCloudVersion();
+  if (lastVer > 0) params.set("lastVersion", String(lastVer));
+  return `${protocol}//${window.location.host}/ws/account-sync?${params.toString()}`;
+}
+
+let storageHookInstalled = false;
+const storageMutationListeners = new Set<(key: string) => void>();
+
+/**
+ * Installs a lightweight, loop-safe localStorage observer so edits made inside
+ * sub-panels (Exams, Lesson Plans, Attendance, Smart Notes, Groups) are detected
+ * and pushed to other devices within ~350ms without duplicating code in every panel.
+ */
+function ensureLocalStorageMutationHook() {
+  if (typeof window === "undefined" || storageHookInstalled) return;
+  storageHookInstalled = true;
+
+  try {
+    const proto = Storage.prototype;
+    const origSetItem = proto.setItem;
+    const origRemoveItem = proto.removeItem;
+
+    proto.setItem = function patchedSetItem(this: Storage, key: string, value: string) {
+      const prev = this === window.localStorage ? this.getItem(key) : null;
+      origSetItem.call(this, key, value);
+      if (
+        this === window.localStorage &&
+        !isApplyingRemoteSync() &&
+        prev !== String(value) &&
+        isSyncedWorkspaceStorageKey(key)
+      ) {
+        storageMutationListeners.forEach((cb) => {
+          try {
+            cb(key);
+          } catch {}
+        });
+      }
+    };
+
+    proto.removeItem = function patchedRemoveItem(this: Storage, key: string) {
+      const existed = this === window.localStorage ? this.getItem(key) !== null : false;
+      origRemoveItem.call(this, key);
+      if (
+        this === window.localStorage &&
+        !isApplyingRemoteSync() &&
+        existed &&
+        isSyncedWorkspaceStorageKey(key)
+      ) {
+        storageMutationListeners.forEach((cb) => {
+          try {
+            cb(key);
+          } catch {}
+        });
+      }
+    };
+  } catch {
+    // Non-fatal on restricted environments
+  }
+}
+
+export interface RealtimeAccountSyncHandle {
+  requestLatestNow: (force?: boolean) => void;
+  notifySameBrowserTabs: (workspace: CloudWorkspacePayload) => void;
+  disconnect: () => void;
+}
+
+/**
+ * Opens a resilient real-time WebSocket connection to /ws/account-sync for the signed-in teacher.
+ * Automatically handles iOS/iPadOS/Android background resume, network reconnects, same-browser
+ * multi-tab BroadcastChannel sync, and HTTP fallback polling when WebSockets are unavailable.
+ */
+export function connectRealtimeAccountSync(
+  accountId: string,
+  callbacks: RealtimeAccountSyncCallbacks
+): RealtimeAccountSyncHandle {
+  if (typeof window === "undefined" || !accountId) {
+    return {
+      requestLatestNow: () => {},
+      notifySameBrowserTabs: () => {},
+      disconnect: () => {},
+    };
+  }
+
+  ensureLocalStorageMutationHook();
+
+  let disposed = false;
+  let ws: WebSocket | null = null;
+  let wsConnected = false;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+  let fallbackPollTimer: number | null = null;
+  let reconnectAttempts = 0;
+
+  const clientId = getSyncClientId();
+  let bc: BroadcastChannel | null = null;
+
+  const handleIncomingWorkspace = (workspace: CloudWorkspacePayload | null | undefined) => {
+    if (!workspace || disposed) return;
+    const incomingVersion = typeof workspace.version === "number" ? workspace.version : 0;
+    if (incomingVersion > 0 && incomingVersion <= getLastKnownCloudVersion()) {
+      return;
+    }
+    if (incomingVersion > 0) {
+      setLastKnownCloudVersion(incomingVersion);
+    }
+    callbacks.onWorkspaceUpdated(workspace);
+  };
+
+  // Fast same-browser multi-tab sync (< 10ms)
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      bc = new BroadcastChannel(`eduspin_account_sync_${accountId.toLowerCase()}`);
+      bc.onmessage = (ev) => {
+        if (disposed || !ev?.data) return;
+        if (ev.data.originClientId === clientId) return;
+        if (ev.data.type === "workspace:updated" && ev.data.workspace) {
+          handleIncomingWorkspace(ev.data.workspace);
+        } else if (ev.data.type === "profile:updated" && ev.data.account) {
+          callbacks.onProfileUpdated(ev.data.account);
+        }
+      };
+    } catch {
+      bc = null;
+    }
+  }
+
+  const onStorageMutated = (key: string) => {
+    if (!disposed) {
+      callbacks.onLocalStorageMutated?.(key);
+    }
+  };
+  storageMutationListeners.add(onStorageMutated);
+
+  const clearTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const fetchLatestOverHttp = async () => {
+    if (disposed || document.visibilityState === "hidden") return;
+    const res = await cloudLoadLatestWorkspace(accountId);
+    if (!disposed && res.ok && res.workspace) {
+      handleIncomingWorkspace(res.workspace);
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed) return;
+    if (reconnectTimer !== null) return;
+    const delayMs = Math.min(8000, 600 * Math.pow(1.7, reconnectAttempts));
+    reconnectAttempts = Math.min(reconnectAttempts + 1, 8);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      openSocket();
+    }, delayMs);
+  };
+
+  const openSocket = () => {
+    if (disposed) return;
+    clearTimers();
+
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      } catch {}
+      ws = null;
+    }
+
+    const token = getCloudSessionToken();
+    try {
+      const socket = new WebSocket(buildAccountSyncWsUrl(token));
+      ws = socket;
+
+      socket.onopen = () => {
+        if (disposed) {
+          try {
+            socket.close();
+          } catch {}
+          return;
+        }
+        wsConnected = true;
+        reconnectAttempts = 0;
+
+        // Keep mobile Safari/Chrome connection alive every 20s
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ type: "ping" }));
+            } catch {}
+          }
+        }, 20000);
+      };
+
+      socket.onmessage = (event) => {
+        if (disposed) return;
+        let msg: any;
+        try {
+          msg = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg.type !== "string") return;
+
+        if (msg.type === "workspace:updated" && msg.workspace) {
+          if (msg.originClientId && msg.originClientId === clientId) return;
+          handleIncomingWorkspace(msg.workspace);
+        } else if (msg.type === "profile:updated" && msg.account) {
+          if (msg.originClientId && msg.originClientId === clientId) return;
+          callbacks.onProfileUpdated(msg.account);
+        } else if (msg.type === "sync:connected") {
+          if (typeof msg.latestVersion === "number" && msg.latestVersion > getLastKnownCloudVersion()) {
+            try {
+              socket.send(
+                JSON.stringify({
+                  type: "workspace:request_latest",
+                  lastVersion: getLastKnownCloudVersion(),
+                })
+              );
+            } catch {}
+          }
+        }
+      };
+
+      socket.onclose = (ev) => {
+        wsConnected = false;
+        clearTimers();
+        // If rejected as unauthorized (1008), wait slightly longer for session refresh
+        if (!disposed) {
+          if (ev.code === 1008) {
+            reconnectAttempts = Math.max(reconnectAttempts, 4);
+          }
+          scheduleReconnect();
+        }
+      };
+
+      socket.onerror = () => {
+        wsConnected = false;
+      };
+    } catch {
+      wsConnected = false;
+      scheduleReconnect();
+    }
+  };
+
+  const requestLatestNow = (force = false) => {
+    if (disposed) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "workspace:request_latest",
+            lastVersion: force ? 0 : getLastKnownCloudVersion(),
+            force,
+          })
+        );
+        return;
+      } catch {}
+    }
+    fetchLatestOverHttp().catch(() => {});
+  };
+
+  // Mobile/iOS/Android wake-up & network recovery handlers
+  const handleWakeUp = () => {
+    if (disposed || document.visibilityState === "hidden") return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      reconnectAttempts = 0;
+      openSocket();
+    } else {
+      requestLatestNow(false);
+    }
+  };
+
+  const handleOnline = () => {
+    if (disposed) return;
+    reconnectAttempts = 0;
+    openSocket();
+    fetchLatestOverHttp().catch(() => {});
+  };
+
+  document.addEventListener("visibilitychange", handleWakeUp);
+  window.addEventListener("focus", handleWakeUp);
+  window.addEventListener("pageshow", handleWakeUp);
+  window.addEventListener("online", handleOnline);
+
+  // Fallback HTTP check ONLY while WebSocket is disconnected (e.g., strict mobile proxies)
+  fallbackPollTimer = window.setInterval(() => {
+    if (!disposed && !wsConnected && document.visibilityState === "visible" && navigator.onLine !== false) {
+      fetchLatestOverHttp().catch(() => {});
+    }
+  }, 4500);
+
+  openSocket();
+
+  return {
+    requestLatestNow,
+    notifySameBrowserTabs: (workspace: CloudWorkspacePayload) => {
+      if (bc && workspace) {
+        try {
+          bc.postMessage({
+            type: "workspace:updated",
+            originClientId: clientId,
+            workspace,
+          });
+        } catch {}
+      }
+    },
+    disconnect: () => {
+      disposed = true;
+      clearTimers();
+      if (fallbackPollTimer !== null) {
+        window.clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+      }
+      storageMutationListeners.delete(onStorageMutated);
+      document.removeEventListener("visibilitychange", handleWakeUp);
+      window.removeEventListener("focus", handleWakeUp);
+      window.removeEventListener("pageshow", handleWakeUp);
+      window.removeEventListener("online", handleOnline);
+      if (ws) {
+        try {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onclose = null;
+          ws.onerror = null;
+          ws.close();
+        } catch {}
+        ws = null;
+      }
+      if (bc) {
+        try {
+          bc.close();
+        } catch {}
+        bc = null;
+      }
+    },
+  };
+}

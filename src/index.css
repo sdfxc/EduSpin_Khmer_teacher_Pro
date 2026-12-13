@@ -19,6 +19,8 @@
     width: 100%;
     max-width: 100%;
     overflow-x: hidden;
+    -webkit-text-size-adjust: 100%;
+    touch-action: manipulation;
   }
   html, body, button, input, select, textarea, optgroup, option {
     font-family: var(--app-font-family, 'Times New Roman', 'Time New Romand', Times, 'Tinos', 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', serif);
@@ -28,7 +30,27 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
   }
+
+  /* Prevent iOS Safari & Android Chrome auto-zoom when tapping form fields */
+  @media (max-width: 768px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Kantumruy Pro weight variants (Regular 400, Medium 500, Bold 700) apply cleanly to Khmer variable glyphs while leaving Times New Roman English/numbers/math untouched */
@@ -365,6 +387,32 @@ sup {
   src: local('Times New Roman'), local('Times'), local('Tinos');
   unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
+}
+
+/* Kantumruy Pro (Strictly Latin & Latin-ext subsets so English uses Kantumruy Pro while Khmer stays Battambang) */
+@font-face {
+  font-family: 'Kantumruy Pro Latin';
+  font-style: normal;
+  font-weight: 300 700;
+  src: url('https://fonts.gstatic.com/s/kantumruypro/v12/1q2AY5aECkp34vEBSPFOmJxwlE3Be72g.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Kantumruy Pro Latin';
+  font-style: normal;
+  font-weight: 300 700;
+  src: url('https://fonts.gstatic.com/s/kantumruypro/v12/1q2AY5aECkp34vEBSPFOmJxwlEPBew.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  font-display: swap;
+}
+
+.auth-form-kantumruy-latin,
+.auth-form-kantumruy-latin button,
+.auth-form-kantumruy-latin input,
+.auth-form-kantumruy-latin select,
+.auth-form-kantumruy-latin textarea {
+  font-family: 'Kantumruy Pro Latin', 'Battambang', 'Khmer OS Battambang', sans-serif;
 }
 
 /* Math and Physics Fonts */

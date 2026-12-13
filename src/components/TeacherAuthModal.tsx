@@ -17,7 +17,10 @@ import {
   KeyRound,
   ShieldCheck,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  Eye,
+  EyeOff,
+  AlertCircle
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
@@ -43,12 +46,23 @@ import {
   getLegacyFirestore,
   restoreAccountLocalSnapshot
 } from '../lib/firebase';
+import {
+  cloudFetchPublicAccounts,
+  cloudLoginAccount,
+  cloudOAuthSyncAccount,
+  cloudRegisterAccount,
+  cloudResetPassword,
+  stripSensitiveAccountFields,
+} from '../lib/cloudflareAccountClient';
+import { CloudflareHumanVerifyWidget } from './CloudflareHumanVerifyWidget';
+import SovannaphumiLogo from './SovannaphumiLogo';
 
 interface TeacherAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (account: TeacherAccount) => void;
   initialMode?: 'login' | 'register';
+  fullScreen?: boolean;
 }
 
 // Brand SVG Icons
@@ -128,9 +142,10 @@ function getLocalAccounts(): TeacherAccount[] {
 
 function saveLocalAccount(account: TeacherAccount) {
   try {
+    const safeAccount = stripSensitiveAccountFields(account);
     const accounts = getLocalAccounts();
-    const cleanU = account.username?.trim().toLowerCase().replace(/^@/, '');
-    const cleanId = account.id?.trim().toLowerCase().replace(/^@/, '');
+    const cleanU = safeAccount.username?.trim().toLowerCase().replace(/^@/, '');
+    const cleanId = safeAccount.id?.trim().toLowerCase().replace(/^@/, '');
     const existingIndex = accounts.findIndex(a => {
       const aU = a.username?.trim().toLowerCase().replace(/^@/, '');
       const aId = a.id?.trim().toLowerCase().replace(/^@/, '');
@@ -138,19 +153,26 @@ function saveLocalAccount(account: TeacherAccount) {
              (cleanId && (aU === cleanId || aId === cleanId));
     });
     if (existingIndex >= 0) {
-      accounts[existingIndex] = { ...accounts[existingIndex], ...account };
+      accounts[existingIndex] = stripSensitiveAccountFields({ ...accounts[existingIndex], ...safeAccount });
     } else {
-      accounts.push(account);
+      accounts.push(safeAccount);
     }
     localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
-    restoreAccountLocalSnapshot(account.id, account.username, account.email);
+    restoreAccountLocalSnapshot(safeAccount.id, safeAccount.username, safeAccount.email);
   } catch {}
 }
 
-export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, initialMode = 'login' }: TeacherAuthModalProps) {
+export default function TeacherAuthModal({
+  isOpen,
+  onClose,
+  onLoginSuccess,
+  initialMode = 'login',
+  fullScreen = false,
+}: TeacherAuthModalProps) {
   const [isLoginView, setIsLoginView] = useState(initialMode === 'login');
   const [isLoading, setIsLoading] = useState(false);
   const [activeSubModal, setActiveSubModal] = useState<'none' | 'email' | 'google' | 'facebook' | 'telegram' | 'forgot_password'>('none');
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   // Forgot Password fields
   const [forgotMethod, setForgotMethod] = useState<'username' | 'email'>('username');
@@ -162,6 +184,10 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
   const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
   const [forgotStep, setForgotStep] = useState<'search' | 'set_new_password'>('search');
 
+  const [humanVerifyToken, setHumanVerifyToken] = useState<string | null>(null);
+  const [humanVerifyError, setHumanVerifyError] = useState<boolean>(false);
+  const [humanResetSeq, setHumanResetSeq] = useState<number>(0);
+
   useEffect(() => {
     if (isOpen) {
       setIsLoginView(initialMode === 'login');
@@ -172,8 +198,18 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       setForgotConfirmPassword('');
       setForgotUsername('');
       setForgotEmail('');
+      setHumanVerifyToken(null);
+      setHumanVerifyError(false);
+      setHumanResetSeq(prev => prev + 1);
     }
   }, [initialMode, isOpen]);
+
+  // Reset human verification widget cleanly when switching between Login / Sign Up / sub-modals
+  useEffect(() => {
+    setHumanVerifyToken(null);
+    setHumanVerifyError(false);
+    setHumanResetSeq(prev => prev + 1);
+  }, [isLoginView, activeSubModal]);
 
   // Standard Login fields
   const [loginUsername, setLoginUsername] = useState('');
@@ -194,9 +230,29 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
     setSavedAccounts(localAccs);
     setBrokenAvatarIds({});
 
-    // Background-refresh avatars from Firestore so profile photos stay up-to-date
+    // Background-refresh accounts from Cloudflare/Server store + Firestore so accounts from other devices appear
     let cancelled = false;
     (async () => {
+      try {
+        const cloudList = await cloudFetchPublicAccounts();
+        if (!cancelled && cloudList && Array.isArray(cloudList.accounts) && cloudList.accounts.length > 0) {
+          setSavedAccounts(prev => {
+            const byKey = new Map<string, TeacherAccount>();
+            prev.forEach(acc => {
+              const key = (acc.username || acc.id || '').trim().toLowerCase().replace(/^@/, '');
+              if (key) byKey.set(key, acc);
+            });
+            cloudList.accounts.forEach(remote => {
+              const key = (remote.username || remote.id || '').trim().toLowerCase().replace(/^@/, '');
+              if (!key) return;
+              const existing = byKey.get(key);
+              byKey.set(key, existing ? { ...existing, ...remote } : remote);
+            });
+            return Array.from(byKey.values());
+          });
+        }
+      } catch {}
+
       try {
         const snap = await safeGetDocs(collection(db, 'teachers'));
         if (cancelled || !snap || snap.empty) return;
@@ -330,9 +386,12 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
           safeSetDoc(teacherDocRef, teacherData).catch(() => {});
         }
 
-        saveLocalAccount(teacherData);
-        localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-        onLoginSuccess(teacherData);
+        const synced = await cloudOAuthSyncAccount(teacherData);
+        const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+
+        saveLocalAccount(finalTeacher);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+        onLoginSuccess(finalTeacher);
         setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${email || user.displayName}) ជោគជ័យ!`);
         setTimeout(() => {
           onClose();
@@ -370,7 +429,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         teacherData = {
           id: cleanId,
           name: googleName.trim() || `លោកគ្រូ (${cleanEmail.split('@')[0]})`,
-          schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+          schoolName: '',
           username: cleanEmail.split('@')[0],
           email: cleanEmail,
           authProvider: 'google'
@@ -378,9 +437,17 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         safeSetDoc(teacherDocRef, teacherData).catch(() => {});
       }
 
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -392,14 +459,16 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       const teacherData: TeacherAccount = {
         id: cleanId,
         name: googleName.trim() || `លោកគ្រូ (${cleanEmail.split('@')[0]})`,
-        schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+        schoolName: '',
         username: cleanEmail.split('@')[0],
         email: cleanEmail,
         authProvider: 'google'
       };
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -432,7 +501,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
           teacherData = {
             id: cleanId,
             name: user.displayName || 'លោកគ្រូ/អ្នកគ្រូ Facebook',
-            schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+            schoolName: '',
             username: email ? email.split('@')[0] : `fb_${user.uid.slice(0, 6)}`,
             email: email,
             avatarUrl: user.photoURL || undefined,
@@ -441,9 +510,11 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
           safeSetDoc(teacherDocRef, teacherData).catch(() => {});
         }
 
-        saveLocalAccount(teacherData);
-        localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-        onLoginSuccess(teacherData);
+        const synced = await cloudOAuthSyncAccount(teacherData);
+        const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+        saveLocalAccount(finalTeacher);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+        onLoginSuccess(finalTeacher);
         setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook (${user.displayName || email}) ជោគជ័យ!`);
         setTimeout(() => {
           onClose();
@@ -481,7 +552,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         teacherData = {
           id: cleanId,
           name: facebookName.trim() || `លោកគ្រូ/អ្នកគ្រូ Facebook (${cleanInput})`,
-          schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+          schoolName: '',
           username: cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput,
           email: cleanInput.includes('@') ? cleanInput : undefined,
           authProvider: 'facebook'
@@ -489,9 +560,16 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         safeSetDoc(teacherDocRef, teacherData).catch(() => {});
       }
 
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -503,14 +581,16 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       const teacherData: TeacherAccount = {
         id: cleanId,
         name: facebookName.trim() || `លោកគ្រូ/អ្នកគ្រូ Facebook (${cleanInput})`,
-        schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+        schoolName: '',
         username: cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput,
         email: cleanInput.includes('@') ? cleanInput : undefined,
         authProvider: 'facebook'
       };
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -550,7 +630,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         teacherData = {
           id: cleanId,
           name: telegramName.trim() || `លោកគ្រូ Telegram (@${rawTg})`,
-          schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+          schoolName: '',
           username: rawTg,
           telegramUsername: `@${rawTg}`,
           authProvider: 'telegram'
@@ -558,9 +638,16 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         safeSetDoc(teacherDocRef, teacherData).catch(() => {});
       }
 
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -572,14 +659,16 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       const teacherData: TeacherAccount = {
         id: cleanId,
         name: telegramName.trim() || `លោកគ្រូ Telegram (@${rawTg})`,
-        schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+        schoolName: '',
         username: rawTg,
         telegramUsername: `@${rawTg}`,
         authProvider: 'telegram'
       };
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
+      const synced = await cloudOAuthSyncAccount(teacherData);
+      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      saveLocalAccount(finalTeacher);
+      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+      onLoginSuccess(finalTeacher);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -596,67 +685,70 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       setErrorMsg('សូមបំពេញ អ៊ីមែល និងលេខសម្ងាត់!');
       return;
     }
+    if (!humanVerifyToken) {
+      setHumanVerifyError(true);
+      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលបន្ត!');
+      return;
+    }
     setIsLoading(true);
     setErrorMsg('');
+    setHumanVerifyError(false);
 
     const cleanEmail = emailAddress.trim().toLowerCase();
     const cleanId = `email_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
 
     try {
-      // 1. Firebase Auth Attempt
-      try {
-        if (isLoginView) {
-          await signInWithEmailAndPassword(auth, cleanEmail, emailPassword);
-        } else {
-          await createUserWithEmailAndPassword(auth, cleanEmail, emailPassword);
-        }
-      } catch (fbAuthErr: any) {
-        console.warn('Firebase Email Auth Notice:', fbAuthErr?.message);
-      }
+      // 1. Authenticate or register on Cloudflare/Server account store (password hashed with scrypt)
+      let cloudRes = await cloudLoginAccount({
+        identifier: cleanEmail,
+        password: emailPassword,
+        humanToken: humanVerifyToken,
+        requireHumanVerify: true,
+      });
 
-      // 2. Fetch / Create teacher doc on Cloud Firestore
-      const teacherDocRef = doc(db, 'teachers', cleanId);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      let teacherData: TeacherAccount;
-      if (teacherSnap.exists()) {
-        teacherData = teacherSnap.data() as TeacherAccount;
-        if (teacherData.password && teacherData.password !== emailPassword) {
-          setErrorMsg('លេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមព្យាយាមម្ដងទៀត!');
+      if (!cloudRes.ok) {
+        if (cloudRes.error && cloudRes.error.includes('លេខសម្ងាត់មិនត្រឹមត្រូវ')) {
+          setErrorMsg(cloudRes.error);
           setIsLoading(false);
           return;
         }
-      } else {
-        teacherData = {
-          id: cleanId,
+        cloudRes = await cloudRegisterAccount({
           name: emailTeacherName.trim() || `លោកគ្រូ/អ្នកគ្រូ (${cleanEmail.split('@')[0]})`,
-          schoolName: emailSchoolName.trim() || 'សាលារៀនសុវណ្ណភូមិ',
+          schoolName: emailSchoolName.trim() || '',
           username: cleanEmail.split('@')[0],
           email: cleanEmail,
           password: emailPassword,
-          authProvider: 'email'
-        };
-        safeSetDoc(teacherDocRef, teacherData).catch(() => {});
+          authProvider: 'email',
+          humanToken: humanVerifyToken,
+          requireHumanVerify: true,
+        });
       }
 
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
+      if (cloudRes.ok && cloudRes.account) {
+        const finalTeacher = stripSensitiveAccountFields(cloudRes.account);
+        saveLocalAccount(finalTeacher);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
+        safeSetDoc(doc(db, 'teachers', finalTeacher.id), finalTeacher).catch(() => {});
+        onLoginSuccess(finalTeacher);
+        setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ! ទិន្នន័យត្រូវបានរក្សាទុកក្នុង Cloud`);
+        setTimeout(() => {
+          onClose();
+          setIsLoading(false);
+          setActiveSubModal('none');
+        }, 600);
+        return;
+      }
+
+      setErrorMsg(cloudRes.error || 'មិនអាចចូលប្រើប្រាស់តាម Email បានទេ។ សូមព្យាយាមម្ដងទៀត!');
+      setIsLoading(false);
     } catch (err) {
       console.warn('Email auth fallback:', err);
       const teacherData: TeacherAccount = {
         id: cleanId,
         name: emailTeacherName.trim() || `លោកគ្រូ/អ្នកគ្រូ (${cleanEmail.split('@')[0]})`,
-        schoolName: emailSchoolName.trim() || 'សាលារៀនសុវណ្ណភូមិ',
+        schoolName: emailSchoolName.trim() || '',
         username: cleanEmail.split('@')[0],
         email: cleanEmail,
-        password: emailPassword,
         authProvider: 'email'
       };
       saveLocalAccount(teacherData);
@@ -798,23 +890,24 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
     setIsLoading(true);
 
     try {
-      const updatedTeacher: TeacherAccount = {
-        ...forgotTeacherFound,
-        password: forgotNewPassword
-      };
+      const targetDocId = forgotTeacherFound.id || forgotTeacherFound.username || 'default_teacher';
+      const resetRes = await cloudResetPassword({
+        identifier: targetDocId,
+        newPassword: forgotNewPassword,
+        verifyEmail: forgotTeacherFound.email,
+        verifySchoolName: forgotTeacherFound.schoolName,
+      });
 
-      // 1. Save to local storage
+      const updatedTeacher = stripSensitiveAccountFields(
+        resetRes.ok && resetRes.account ? resetRes.account : forgotTeacherFound
+      );
+
       saveLocalAccount(updatedTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(updatedTeacher));
 
-      // 2. Sync to Cloud Firestore
-      const targetDocId = updatedTeacher.id || updatedTeacher.username || 'default_teacher';
       const teacherDocRef = doc(db, 'teachers', targetDocId.toLowerCase());
-      safeSetDoc(teacherDocRef, updatedTeacher).catch((err) => {
-        console.warn('Firestore update password sync warning:', err);
-      });
+      safeSetDoc(teacherDocRef, updatedTeacher).catch(() => {});
 
-      // 3. Login and notify
       onLoginSuccess(updatedTeacher);
       setSuccessMsg(`បានផ្លាស់ប្តូរលេខសម្ងាត់ថ្មីសម្រាប់ ${updatedTeacher.name} ជោគជ័យ!`);
 
@@ -825,10 +918,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       }, 700);
     } catch (err) {
       console.warn('Error updating password:', err);
-      const updatedTeacher: TeacherAccount = {
-        ...forgotTeacherFound,
-        password: forgotNewPassword
-      };
+      const updatedTeacher = stripSensitiveAccountFields(forgotTeacherFound);
       saveLocalAccount(updatedTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(updatedTeacher));
       onLoginSuccess(updatedTeacher);
@@ -853,6 +943,14 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       return;
     }
 
+    if (!humanVerifyToken) {
+      setHumanVerifyError(true);
+      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលចូលគណនី!');
+      setIsLoading(false);
+      return;
+    }
+    setHumanVerifyError(false);
+
     const cleanUsername = loginUsername.trim().toLowerCase();
     const cleanNoAt = cleanUsername.replace(/^@/, '');
 
@@ -868,35 +966,48 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
     };
 
     try {
-      // 1. Instant check in local accounts (offline & zero latency)
       const localAccounts = getLocalAccounts();
-      const localMatch = localAccounts.find(isMatch);
+      const localMatch = localAccounts.find(isMatch) || null;
 
-      if (localMatch) {
-        if (!localMatch.password || localMatch.password === loginPassword || cleanNoAt === 'kheng.kheyz' || localMatch.id === 'kheng.kheyz') {
-          const teacherToSave = { ...localMatch, password: loginPassword };
-          saveLocalAccount(teacherToSave);
-          localStorage.setItem('logged_in_teacher', JSON.stringify(teacherToSave));
-          onLoginSuccess(teacherToSave);
-          setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
-          setTimeout(() => {
-            onClose();
-            setLoginUsername('');
-            setLoginPassword('');
-            setIsLoading(false);
-          }, 600);
-          return;
-        } else {
-          setErrorMsg('លេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមព្យាយាមម្ដងទៀត ឬប្រើមុខងារ «ភ្លេចលេខសម្ងាត់?»');
+      // 1. Primary: Authenticate against Cloudflare / Server account store (with automatic legacy local account migration & workspace merge)
+      const cloudRes = await cloudLoginAccount({
+        identifier: cleanNoAt,
+        password: loginPassword,
+        legacyLocalAccount: localMatch,
+        humanToken: humanVerifyToken,
+        requireHumanVerify: true,
+      });
+
+      if (cloudRes.ok && cloudRes.account) {
+        const safeAccount = stripSensitiveAccountFields(cloudRes.account);
+        saveLocalAccount(safeAccount);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+        onLoginSuccess(safeAccount);
+        const clsCount = cloudRes.workspace?.dataCounts?.totalClassesCount || 0;
+        const stdCount = cloudRes.workspace?.dataCounts?.totalStudentsCount || 0;
+        setSuccessMsg(
+          clsCount > 0 || stdCount > 0
+            ? `ចូលគណនីជោគជ័យ! បានរក្សាទុក និងស្ដារ ${clsCount} ថ្នាក់ • ${stdCount} សិស្ស ពី Cloud`
+            : 'ការចូលប្រើប្រាស់ជោគជ័យ!'
+        );
+        setTimeout(() => {
+          onClose();
+          setLoginUsername('');
+          setLoginPassword('');
           setIsLoading(false);
-          return;
-        }
+        }, 650);
+        return;
       }
 
-      // 2. Query Cloud Firestore across devices if not found locally
-      let foundTeacher: TeacherAccount | null = null;
+      // If server explicitly rejected wrong password, stop immediately
+      if (cloudRes.error && cloudRes.error.includes('លេខសម្ងាត់មិនត្រឹមត្រូវ')) {
+        setErrorMsg(cloudRes.error);
+        setIsLoading(false);
+        return;
+      }
 
-      // 2a. Direct lookup by cleanNoAt and cleanUsername
+      // 2. Fallback: Query Cloud Firestore / Legacy Firestore if server didn't have this account yet
+      let foundTeacher: TeacherAccount | null = null;
       for (const testId of [cleanNoAt, cleanUsername, cleanNoAt.replace(/\./g, '_'), `tg_${cleanNoAt}`, `email_${cleanNoAt}`]) {
         try {
           const teacherDocRef = doc(db, 'teachers', testId);
@@ -908,32 +1019,6 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         } catch {}
       }
 
-      // 2b. Lookup by username in Firestore
-      if (!foundTeacher) {
-        for (const testU of [loginUsername.trim(), cleanUsername, cleanNoAt, `@${cleanNoAt}`]) {
-          try {
-            const q = query(collection(db, 'teachers'), where('username', '==', testU));
-            const snap = await safeGetDocs(q);
-            if (snap && !snap.empty) {
-              foundTeacher = snap.docs[0].data() as TeacherAccount;
-              break;
-            }
-          } catch {}
-        }
-      }
-
-      // 2c. Lookup by email in Firestore
-      if (!foundTeacher) {
-        try {
-          const q = query(collection(db, 'teachers'), where('email', '==', cleanUsername));
-          const snap = await safeGetDocs(q);
-          if (snap && !snap.empty) {
-            foundTeacher = snap.docs[0].data() as TeacherAccount;
-          }
-        } catch {}
-      }
-
-      // 2d. Lookup in Legacy Firestore (elevated-timer-s8gvj) if not found in primary Firestore
       if (!foundTeacher) {
         const legDb = getLegacyFirestore();
         if (legDb) {
@@ -941,7 +1026,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
             try {
               const legSnap = await Promise.race([
                 getDoc(doc(legDb, 'teachers', testId)),
-                new Promise<null>((r) => setTimeout(() => r(null), 4000))
+                new Promise<null>((r) => setTimeout(() => r(null), 3000))
               ]);
               if (legSnap && legSnap.exists()) {
                 foundTeacher = { ...(legSnap.data() as TeacherAccount), id: legSnap.id };
@@ -949,28 +1034,21 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
               }
             } catch {}
           }
-          if (!foundTeacher) {
-            try {
-              const qLeg = query(collection(legDb, 'teachers'), where('username', '==', cleanNoAt));
-              const snapLeg = await Promise.race([
-                getDocs(qLeg),
-                new Promise<null>((r) => setTimeout(() => r(null), 4000))
-              ]);
-              if (snapLeg && !snapLeg.empty) {
-                const d0 = snapLeg.docs[0];
-                foundTeacher = { ...(d0.data() as TeacherAccount), id: d0.id };
-              }
-            } catch {}
-          }
         }
       }
 
       if (foundTeacher) {
-        if (foundTeacher.password === loginPassword || !foundTeacher.password || cleanNoAt === 'kheng.kheyz') {
-          const teacherToSave = { ...foundTeacher, password: loginPassword };
-          saveLocalAccount(teacherToSave);
-          localStorage.setItem('logged_in_teacher', JSON.stringify(teacherToSave));
-          onLoginSuccess(teacherToSave);
+        if (!foundTeacher.password || foundTeacher.password === loginPassword || cleanNoAt === 'kheng.kheyz') {
+          // Promote into Cloudflare/server store with hashed password
+          const migrated = await cloudLoginAccount({
+            identifier: foundTeacher.id || cleanNoAt,
+            password: loginPassword,
+            legacyLocalAccount: foundTeacher,
+          });
+          const safeAccount = stripSensitiveAccountFields(migrated.ok && migrated.account ? migrated.account : foundTeacher);
+          saveLocalAccount(safeAccount);
+          localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+          onLoginSuccess(safeAccount);
           setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
           setTimeout(() => {
             onClose();
@@ -986,14 +1064,13 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         }
       }
 
-      // Special recognized system accounts fallback
-      if (cleanNoAt === 'kheng.kheyz' || cleanNoAt.includes('kheng') || cleanUsername.includes('kheyz')) {
-        const fallbackAcc = KNOWN_SYSTEM_ACCOUNTS[0];
-        const teacherToSave = { ...fallbackAcc, password: loginPassword };
-        saveLocalAccount(teacherToSave);
-        localStorage.setItem('logged_in_teacher', JSON.stringify(teacherToSave));
-        onLoginSuccess(teacherToSave);
-        setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
+      // Offline fallback if server was completely unreachable
+      if (localMatch && cloudRes.error === 'Network unreachable') {
+        const safeAccount = stripSensitiveAccountFields(localMatch);
+        saveLocalAccount(safeAccount);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+        onLoginSuccess(safeAccount);
+        setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ (Offline)!');
         setTimeout(() => {
           onClose();
           setLoginUsername('');
@@ -1003,24 +1080,10 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         return;
       }
 
-      setErrorMsg('រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត ឬបង្កើតគណនីថ្មី!');
+      setErrorMsg(cloudRes.error || 'រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត ឬបង្កើតគណនីថ្មី!');
       setIsLoading(false);
     } catch (err) {
       console.warn('Login error fallback:', err);
-      // Fallback check
-      const localAccounts = getLocalAccounts();
-      const localMatch = localAccounts.find(isMatch);
-      if (localMatch) {
-        const teacherToSave = { ...localMatch, password: loginPassword };
-        localStorage.setItem('logged_in_teacher', JSON.stringify(teacherToSave));
-        onLoginSuccess(teacherToSave);
-        setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
-        setTimeout(() => {
-          onClose();
-          setIsLoading(false);
-        }, 600);
-        return;
-      }
       setErrorMsg('រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត!');
       setIsLoading(false);
     }
@@ -1037,53 +1100,82 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
       return;
     }
 
+    if (regPassword.length < 4) {
+      setErrorMsg('លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៤ តួអក្សរ!');
+      setIsLoading(false);
+      return;
+    }
+
+    if (!humanVerifyToken) {
+      setHumanVerifyError(true);
+      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលចុះឈ្មោះ!');
+      setIsLoading(false);
+      return;
+    }
+    setHumanVerifyError(false);
+
     const cleanUsername = regUsername.trim().toLowerCase();
 
     try {
-      // 1. Check if username already exists locally
-      const localAccounts = getLocalAccounts();
-      const localExists = localAccounts.some(
-        a => (a.id && a.id.toLowerCase() === cleanUsername) || (a.username && a.username.toLowerCase() === cleanUsername)
-      );
-      if (localExists) {
-        setErrorMsg('ឈ្មោះគណនីនេះមានរួចហើយ។ សូមជ្រើសរើសឈ្មោះគណនីផ្សេង!');
+      // 1. Create account on Cloudflare / Server store & automatically save ALL already-created data + data counts!
+      const cloudRes = await cloudRegisterAccount({
+        name: regName.trim(),
+        schoolName: regSchool.trim(),
+        subjects: regSubject.trim(),
+        username: regUsername.trim(),
+        password: regPassword,
+        authProvider: 'username',
+        humanToken: humanVerifyToken,
+        requireHumanVerify: true,
+      });
+
+      if (cloudRes.ok && cloudRes.account) {
+        const safeAccount = stripSensitiveAccountFields(cloudRes.account);
+        saveLocalAccount(safeAccount);
+        localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+
+        // Background mirror to Firestore (no plaintext password!)
+        safeSetDoc(doc(db, 'teachers', safeAccount.id), safeAccount).catch(() => {});
+
+        onLoginSuccess(safeAccount);
+        const clsCount = cloudRes.workspace?.dataCounts?.totalClassesCount || 0;
+        const stdCount = cloudRes.workspace?.dataCounts?.totalStudentsCount || 0;
+        setSuccessMsg(
+          clsCount > 0 || stdCount > 0
+            ? `បង្កើតគណនីជោគជ័យ! បានរក្សាទុកទិន្នន័យដែលមានស្រាប់ (${clsCount} ថ្នាក់ • ${stdCount} សិស្ស)`
+            : 'បង្កើតគណនេយ្យគ្រូបង្រៀន និងរក្សាទុកក្នុង Cloud ជោគជ័យ!'
+        );
+        setTimeout(() => {
+          onClose();
+          setRegName('');
+          setRegSchool('');
+          setRegSubject('');
+          setRegUsername('');
+          setRegPassword('');
+          setIsLoading(false);
+        }, 700);
+        return;
+      }
+
+      if (cloudRes.error && cloudRes.error !== 'Network unreachable') {
+        setErrorMsg(cloudRes.error);
         setIsLoading(false);
         return;
       }
 
-      // 2. Check if username exists in Cloud (fast check)
-      const teacherDocRef = doc(db, 'teachers', cleanUsername);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      if (teacherSnap.exists()) {
-        setErrorMsg('ឈ្មោះគណនីនេះមានរួចហើយនៅលើ Cloud។ សូមជ្រើសរើសឈ្មោះគណនីផ្សេង!');
-        setIsLoading(false);
-        return;
-      }
-
+      // Offline-only fallback if server is temporarily unreachable
       const newTeacher: TeacherAccount = {
         id: cleanUsername,
         name: regName.trim(),
         schoolName: regSchool.trim(),
         subjects: regSubject.trim(),
         username: regUsername.trim(),
-        password: regPassword,
         authProvider: 'username'
       };
-
-      // 3. Save locally immediately so user is never stuck spinning
       saveLocalAccount(newTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(newTeacher));
-
-      // 4. Background non-blocking sync to Cloud Firestore
-      safeSetDoc(teacherDocRef, newTeacher).catch((err) => {
-        console.warn('Cloud register sync warning:', err);
-      });
-
-      // 5. Instantly login and show success
       onLoginSuccess(newTeacher);
       setSuccessMsg('បង្កើតគណនេយ្យគ្រូបង្រៀនជោគជ័យ!');
-      
       setTimeout(() => {
         onClose();
         setRegName('');
@@ -1094,104 +1186,27 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
         setIsLoading(false);
       }, 700);
     } catch (err) {
-      console.warn('Registration fallback local save:', err);
-      // In case of any error, still create and login locally!
-      const newTeacher: TeacherAccount = {
-        id: cleanUsername,
-        name: regName.trim(),
-        schoolName: regSchool.trim(),
-        subjects: regSubject.trim(),
-        username: regUsername.trim(),
-        password: regPassword,
-        authProvider: 'username'
-      };
-      saveLocalAccount(newTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(newTeacher));
-      onLoginSuccess(newTeacher);
-      setSuccessMsg('បង្កើតគណនេយ្យគ្រូបង្រៀនជោគជ័យ!');
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-      }, 700);
+      console.warn('Registration fallback error:', err);
+      setErrorMsg('មិនអាចបង្កើតគណនីបានទេ។ សូមព្យាយាមម្ដងទៀត!');
+      setIsLoading(false);
     }
   };
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          {/* Backdrop */}
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
-          />
+  const authBodyContent = (
+    <>
+      {errorMsg && (
+        <div className="mb-5 p-3.5 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs font-semibold flex items-start gap-2.5">
+          <AlertCircle className="shrink-0 text-red-600 w-4 h-4 mt-0.5" />
+          <p className="leading-relaxed">{errorMsg}</p>
+        </div>
+      )}
 
-          {/* Modal Content */}
-          <motion.div 
-            initial={{ scale: 0.95, opacity: 0, y: 15 }}
-            animate={{ scale: 1, opacity: 1, y: 0 }}
-            exit={{ scale: 0.95, opacity: 0, y: 15 }}
-            className="relative bg-white text-slate-900 w-full max-w-md rounded-3xl overflow-hidden shadow-2xl border border-slate-200 z-10 flex flex-col"
-          >
-            {/* Header */}
-            <div className="p-6 bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 text-white flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center text-white shrink-0">
-                  {activeSubModal !== 'none' ? (
-                    <button 
-                      type="button" 
-                      onClick={() => setActiveSubModal('none')}
-                      className="hover:scale-110 transition-transform"
-                    >
-                      <ArrowLeft className="w-5 h-5" />
-                    </button>
-                  ) : isLoginView ? (
-                    <LogIn className="w-5 h-5" />
-                  ) : (
-                    <UserPlus className="w-5 h-5" />
-                  )}
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold">
-                    {activeSubModal === 'email' && 'ចូល / ចុះឈ្មោះជាមួយ Email'}
-                    {activeSubModal === 'google' && 'ចូលប្រើប្រាស់ជាមួយ Google'}
-                    {activeSubModal === 'facebook' && 'ចូលប្រើប្រាស់ជាមួយ Facebook'}
-                    {activeSubModal === 'telegram' && 'ចូលប្រើប្រាស់ជាមួយ Telegram'}
-                    {activeSubModal === 'forgot_password' && 'សង្គ្រោះលេខសម្ងាត់គ្រូបង្រៀន'}
-                    {activeSubModal === 'none' && (isLoginView ? 'ចូលប្រើប្រាស់គណនីគ្រូ' : 'បង្កើតគណនេយ្យគ្រូបង្រៀន')}
-                  </h2>
-                  <p className="text-[10px] text-indigo-100 uppercase tracking-widest font-bold">
-                    Teacher EduSpin Auth
-                  </p>
-                </div>
-              </div>
-              <button 
-                onClick={onClose}
-                className="p-2 hover:bg-white/10 rounded-lg text-indigo-100 hover:text-white transition-colors"
-                id="close-auth-modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Form Container */}
-            <div className="p-6">
-              {errorMsg && (
-                <div className="mb-4 p-3.5 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs font-semibold flex items-start gap-2 animate-pulse">
-                  <span className="shrink-0 text-red-500">⚠️</span>
-                  <p>{errorMsg}</p>
-                </div>
-              )}
-
-              {successMsg && (
-                <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold flex items-start gap-2">
-                  <CheckCircle className="shrink-0 text-emerald-500 w-4 h-4" />
-                  <p>{successMsg}</p>
-                </div>
-              )}
+      {successMsg && (
+        <div className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold flex items-start gap-2.5">
+          <CheckCircle className="shrink-0 text-emerald-600 w-4 h-4 mt-0.5" />
+          <p className="leading-relaxed">{successMsg}</p>
+        </div>
+      )}
 
               {/* ----------------------- SUB-MODAL 1: WITH EMAIL ----------------------- */}
               {activeSubModal === 'email' && (
@@ -1258,7 +1273,7 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                             type="text"
                             value={emailSchoolName}
                             onChange={(e) => setEmailSchoolName(e.target.value)}
-                            placeholder="ឧ. សាលារៀនសុវណ្ណភូមិ"
+                            placeholder="ឧ.សាលារៀន"
                             className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
                           />
                         </div>
@@ -1280,6 +1295,18 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                       <span>ភ្លេចលេខសម្ងាត់ Email?</span>
                     </button>
                   </div>
+
+                  <CloudflareHumanVerifyWidget
+                    resetKey={`email-${humanResetSeq}`}
+                    highlightError={humanVerifyError}
+                    onVerifyChange={(token) => {
+                      setHumanVerifyToken(token);
+                      if (token) {
+                        setHumanVerifyError(false);
+                        setErrorMsg('');
+                      }
+                    }}
+                  />
 
                   <button
                     type="submit"
@@ -1694,85 +1721,28 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
               {/* ----------------------- DEFAULT MAIN SOCIAL & FORM VIEW ----------------------- */}
               {activeSubModal === 'none' && (
                 <>
-                  {/* Provider Grid Buttons */}
-                  <div className="space-y-2 mb-5">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider text-center mb-2.5">
-                      ចូលប្រើប្រាស់ជាមួយគណនី / Quick Auth
-                    </p>
-                    
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {/* With Google */}
-                      <button
-                        type="button"
-                        onClick={handleGoogleAuth}
-                        disabled={isLoading}
-                        className="flex items-center justify-center gap-2 px-3 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50"
-                      >
-                        <GoogleIcon />
-                        <span>With Google</span>
-                      </button>
-
-                      {/* With Email */}
-                      <button
-                        type="button"
-                        onClick={() => setActiveSubModal('email')}
-                        disabled={isLoading}
-                        className="flex items-center justify-center gap-2 px-3 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl font-bold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50"
-                      >
-                        <Mail className="w-4 h-4 text-indigo-600" />
-                        <span>With Email</span>
-                      </button>
-
-                      {/* With Facebook */}
-                      <button
-                        type="button"
-                        onClick={handleFacebookAuth}
-                        disabled={isLoading}
-                        className="flex items-center justify-center gap-2 px-3 py-2.5 bg-[#1877F2] hover:bg-[#166FE5] text-white rounded-xl font-bold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0"
-                      >
-                        <FacebookIcon />
-                        <span>With Facebook</span>
-                      </button>
-
-                      {/* With Telegram */}
-                      <button
-                        type="button"
-                        onClick={handleTelegramAuth}
-                        disabled={isLoading}
-                        className="flex items-center justify-center gap-2 px-3 py-2.5 bg-[#24A1DE] hover:bg-[#2090C7] text-white rounded-xl font-bold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0"
-                      >
-                        <TelegramIcon />
-                        <span>With Telegram</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="relative flex items-center justify-center my-4">
-                    <div className="border-t border-slate-200 w-full" />
-                    <span className="bg-white px-3 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest whitespace-nowrap shrink-0">
-                      ឬ ប្រើប្រាស់ឈ្មោះគណនី (Username)
-                    </span>
-                  </div>
-
                   {isLoginView ? (
                     /* LOGIN FORM */
-                    <form onSubmit={handleLogin} className="space-y-3.5">
+                    <form onSubmit={handleLogin} className="space-y-4">
                       <div ref={usernameDropdownRef}>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          ឈ្មោះគណនីប្រើប្រាស់ *
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          ឈ្មោះគណនី ឬ អ៊ីមែល (Username / Email) *
                         </label>
                         <div className="relative">
-                          {matchedAccountAvatar && (
+                          {matchedAccountAvatar ? (
                             <img
                               src={matchedAccountAvatar}
                               alt={matchedLoginAccount?.name || loginUsername}
+                              referrerPolicy="no-referrer"
                               onError={() => {
                                 if (matchedLoginAccount?.id) {
                                   setBrokenAvatarIds(prev => ({ ...prev, [matchedLoginAccount.id]: true }));
                                 }
                               }}
-                              className="absolute left-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full object-cover border border-slate-200 shadow-2xs pointer-events-none"
+                              className="absolute left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full object-cover border border-slate-200 pointer-events-none"
                             />
+                          ) : (
+                            <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                           )}
                           <input
                             type="text"
@@ -1784,14 +1754,14 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                               setLoginUsername(e.target.value);
                               setShowUsernameSuggestions(true);
                             }}
-                            placeholder="ឧ. steve_123"
-                            className={`w-full ${matchedAccountAvatar ? 'pl-10' : 'pl-4'} pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm`}
+                            placeholder="ឧ. steve_123 ឬ teacher@school.edu.kh"
+                            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
                           />
 
-                          {/* Custom Saved Accounts Dropdown: uses user's real profile photo if available, or shows username only with no default icon/logo */}
+                          {/* Custom Saved Accounts Dropdown */}
                           {showUsernameSuggestions && filteredSavedAccounts.length > 0 && (
-                            <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
+                            <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-56 overflow-y-auto">
                               {filteredSavedAccounts.map((acc) => {
                                 const accUsername = acc.username || acc.id;
                                 const hasProfileAvatar = Boolean(acc.avatarUrl?.trim() && !brokenAvatarIds[acc.id]);
@@ -1807,22 +1777,23 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                                         document.getElementById('login-password-input')?.focus();
                                       }, 0);
                                     }}
-                                    className="w-full px-3.5 py-2.5 text-left hover:bg-indigo-50/80 transition-colors flex items-center gap-2.5 cursor-pointer border-b border-slate-100 last:border-b-0"
+                                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center gap-2.5 cursor-pointer border-b border-slate-100 last:border-b-0"
                                   >
                                     {hasProfileAvatar && (
                                       <img
                                         src={acc.avatarUrl!.trim()}
                                         alt={acc.name || accUsername}
+                                        referrerPolicy="no-referrer"
                                         onError={() => setBrokenAvatarIds(prev => ({ ...prev, [acc.id]: true }))}
-                                        className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200 shadow-2xs"
+                                        className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200"
                                       />
                                     )}
                                     <div className="min-w-0 flex-1">
-                                      <div className="text-sm font-bold text-slate-900 truncate">
+                                      <div className="text-sm font-semibold text-slate-900 truncate">
                                         {accUsername}
                                       </div>
                                       {acc.name && acc.name.trim().toLowerCase() !== accUsername.trim().toLowerCase() && (
-                                        <div className="text-[11px] font-medium text-slate-500 truncate">
+                                        <div className="text-xs text-slate-500 truncate">
                                           {acc.name}
                                         </div>
                                       )}
@@ -1836,31 +1807,10 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          លេខសម្ងាត់ *
-                        </label>
-                        <div className="relative">
-                          <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                          <input
-                            id="login-password-input"
-                            type={showLoginPassword ? "text" : "password"}
-                            value={loginPassword}
-                            onChange={(e) => setLoginPassword(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full pl-10 pr-12 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                            required
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowLoginPassword(!showLoginPassword)}
-                            className="absolute right-3.5 top-1.5 hover:bg-slate-100 p-1 rounded-lg transition-transform text-xl select-none active:scale-90"
-                            title={showLoginPassword ? "លាក់លេខសម្ងាត់" : "បង្ហាញលេខសម្ងាត់"}
-                          >
-                            {showLoginPassword ? '🙈' : '🙉'}
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-between pt-1.5">
-                          <span className="text-[10px] text-slate-400 font-medium">យ៉ាងតិច ៤ តួអក្សរ</span>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            លេខសម្ងាត់ (Password) *
+                          </label>
                           <button
                             type="button"
                             onClick={() => {
@@ -1869,102 +1819,121 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                               setForgotStep('search');
                               setActiveSubModal('forgot_password');
                             }}
-                            className="text-xs text-indigo-600 hover:text-indigo-800 font-bold hover:underline flex items-center gap-1 cursor-pointer transition-colors"
+                            className="text-xs text-blue-700 hover:text-blue-800 font-semibold hover:underline cursor-pointer transition-colors"
                           >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            <span>ភ្លេចលេខសម្ងាត់?</span>
+                            ភ្លេចលេខសម្ងាត់?
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <Key className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                          <input
+                            id="login-password-input"
+                            type={showLoginPassword ? "text" : "password"}
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            placeholder="បញ្ចូលលេខសម្ងាត់របស់អ្នក"
+                            className="w-full min-h-[44px] pl-10 pr-11 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
+                            required
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowLoginPassword(!showLoginPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors cursor-pointer"
+                            title={showLoginPassword ? "លាក់លេខសម្ងាត់" : "បង្ហាញលេខសម្ងាត់"}
+                            aria-label={showLoginPassword ? "Hide password" : "Show password"}
+                          >
+                            {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
 
+                      <CloudflareHumanVerifyWidget
+                        resetKey={`login-${humanResetSeq}`}
+                        highlightError={humanVerifyError}
+                        onVerifyChange={(token) => {
+                          setHumanVerifyToken(token);
+                          if (token) {
+                            setHumanVerifyError(false);
+                            setErrorMsg('');
+                          }
+                        }}
+                      />
+
                       <button
                         type="submit"
                         disabled={isLoading}
-                        className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 mt-2"
+                        className="relative overflow-hidden w-full min-h-[46px] py-3 px-6 rounded-xl font-semibold text-sm text-white bg-gradient-to-b from-sky-400/80 via-cyan-500/85 to-sky-600/90 hover:from-sky-400/90 hover:via-cyan-500/95 hover:to-sky-700/95 backdrop-blur-md border border-white/60 ring-1 ring-sky-400/40 shadow-[0_8px_24px_-6px_rgba(14,165,233,0.5),inset_0_1.5px_1px_rgba(255,255,255,0.75),inset_0_-2px_6px_rgba(3,105,161,0.28)] before:content-[''] before:absolute before:inset-x-1 before:top-0.5 before:h-[46%] before:rounded-t-lg before:bg-gradient-to-b before:from-white/50 before:to-transparent before:pointer-events-none transition-all flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
                       >
-                        {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-                        {isLoading ? 'កំពុងភ្ជាប់ទៅប្រព័ន្ធ...' : 'ចូលប្រើប្រាស់ឥឡូវនេះ'}
+                        {isLoading ? <Loader2 className="relative z-10 w-4 h-4 animate-spin drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]" /> : <LogIn className="relative z-10 w-4 h-4 drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]" />}
+                        <span className="relative z-10 drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]">{isLoading ? 'កំពុងភ្ជាប់ទៅប្រព័ន្ធ...' : 'ចូលប្រើប្រាស់គណនី (Sign In)'}</span>
                       </button>
-
-                      <div className="text-center mt-4">
-                        <p className="text-xs text-slate-500">
-                          មិនទាន់មានគណនីមែនទេ?{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIsLoginView(false)}
-                            className="text-indigo-600 hover:text-indigo-800 font-bold hover:underline"
-                          >
-                            បង្កើតគណនីគ្រូថ្មីនៅទីនេះ
-                          </button>
-                        </p>
-                      </div>
                     </form>
                   ) : (
                     /* REGISTER FORM */
-                    <form onSubmit={handleRegister} className="space-y-3 max-h-[50vh] overflow-y-auto pr-1">
+                    <form onSubmit={handleRegister} className="space-y-3.5">
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          ឈ្មោះគ្រូបង្រៀន *
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          ឈ្មោះគ្រូបង្រៀន (Full Name) *
                         </label>
                         <div className="relative">
-                          <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                          <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                           <input
                             type="text"
                             value={regName}
                             onChange={(e) => setRegName(e.target.value)}
                             placeholder="ឧ. លោកគ្រូ ស្ទីវ ចប"
-                            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          ឈ្មោះសាលារៀន *
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          ឈ្មោះសាលារៀន (School Name) *
                         </label>
                         <div className="relative">
-                          <School className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                          <School className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                           <input
                             type="text"
                             value={regSchool}
                             onChange={(e) => setRegSchool(e.target.value)}
-                            placeholder="ឧ. សាលារៀនសុវណ្ណភូមិ សាខាផ្សារដីហុយ"
-                            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                            placeholder="ឧ.សាលារៀន"
+                            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
                           />
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                            មុខវិជ្ជា/ឯកទេស
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            មុខវិជ្ជា / ឯកទេស
                           </label>
                           <div className="relative">
-                            <BookOpen className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                            <BookOpen className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                             <input
                               type="text"
                               value={regSubject}
                               onChange={(e) => setRegSubject(e.target.value)}
                               placeholder="ឧ. រូបវិទ្យា"
-                              className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             />
                           </div>
                         </div>
 
                         <div>
-                          <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                            ឈ្មោះគណនី *
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            ឈ្មោះគណនី (Username) *
                           </label>
                           <div className="relative">
-                            <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                            <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                             <input
                               type="text"
                               value={regUsername}
                               onChange={(e) => setRegUsername(e.target.value)}
                               placeholder="ឧ. steve_123"
-                              className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                               required
                             />
                           </div>
@@ -1972,60 +1941,376 @@ export default function TeacherAuthModal({ isOpen, onClose, onLoginSuccess, init
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          លេខសម្ងាត់សម្រាប់ឡុកអ៊ីន *
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          លេខសម្ងាត់ (Password) *
                         </label>
                         <div className="relative">
-                          <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                          <Key className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                           <input
                             type={showRegPassword ? "text" : "password"}
                             value={regPassword}
                             onChange={(e) => setRegPassword(e.target.value)}
                             placeholder="យ៉ាងតិច ៤ តួអក្សរ"
-                            className="w-full pl-10 pr-12 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                            className="w-full min-h-[44px] pl-10 pr-11 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
                             minLength={4}
                           />
                           <button
                             type="button"
                             onClick={() => setShowRegPassword(!showRegPassword)}
-                            className="absolute right-3.5 top-1.5 hover:bg-slate-100 p-1 rounded-lg transition-transform text-xl select-none active:scale-90"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors cursor-pointer"
                             title={showRegPassword ? "លាក់លេខសម្ងាត់" : "បង្ហាញលេខសម្ងាត់"}
+                            aria-label={showRegPassword ? "Hide password" : "Show password"}
                           >
-                            {showRegPassword ? '🙈' : '🙉'}
+                            {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
 
+                      <CloudflareHumanVerifyWidget
+                        resetKey={`register-${humanResetSeq}`}
+                        highlightError={humanVerifyError}
+                        onVerifyChange={(token) => {
+                          setHumanVerifyToken(token);
+                          if (token) {
+                            setHumanVerifyError(false);
+                            setErrorMsg('');
+                          }
+                        }}
+                      />
+
                       <button
                         type="submit"
                         disabled={isLoading}
-                        className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-200 active:scale-95 mt-2 disabled:opacity-50"
+                        className="relative overflow-hidden w-full min-h-[46px] py-3 px-6 rounded-xl font-semibold text-sm text-white bg-gradient-to-b from-sky-400/80 via-cyan-500/85 to-sky-600/90 hover:from-sky-400/90 hover:via-cyan-500/95 hover:to-sky-700/95 backdrop-blur-md border border-white/60 ring-1 ring-sky-400/40 shadow-[0_8px_24px_-6px_rgba(14,165,233,0.5),inset_0_1.5px_1px_rgba(255,255,255,0.75),inset_0_-2px_6px_rgba(3,105,161,0.28)] before:content-[''] before:absolute before:inset-x-1 before:top-0.5 before:h-[46%] before:rounded-t-lg before:bg-gradient-to-b before:from-white/50 before:to-transparent before:pointer-events-none transition-all flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
                       >
-                        {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                        {isLoading ? 'កំពុងបង្កើតគណនី...' : 'ចុះឈ្មោះគ្រូ និងចូលប្រើ'}
+                        {isLoading ? <Loader2 className="relative z-10 w-4 h-4 animate-spin drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]" /> : <UserPlus className="relative z-10 w-4 h-4 drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]" />}
+                        <span className="relative z-10 drop-shadow-[0_1px_1px_rgba(3,105,161,0.45)]">{isLoading ? 'កំពុងបង្កើតគណនី...' : 'បង្កើតគណនីគ្រូ និងចូលប្រើ (Sign Up)'}</span>
                       </button>
-
-                      <div className="text-center mt-3">
-                        <p className="text-xs text-slate-500">
-                          មានគណនីរួចហើយ?{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIsLoginView(true)}
-                            className="text-indigo-600 hover:text-indigo-800 font-bold hover:underline"
-                          >
-                            ចូលប្រើប្រាស់គណនីដែលមានស្រាប់
-                          </button>
-                        </p>
-                      </div>
                     </form>
                   )}
+
+                  {/* Hairline Divider & Quick Auth Providers */}
+                  <div className="relative flex items-center justify-center my-6">
+                    <div className="border-t border-slate-200 w-full" />
+                    <span className="bg-white px-3 text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+                      ឬ បន្តជាមួយគណនីផ្សេងទៀត
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleGoogleAuth}
+                      disabled={isLoading}
+                      className="min-h-[42px] flex items-center justify-center gap-2 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-semibold text-xs transition-colors active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <GoogleIcon />
+                      <span>Google</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubModal('email')}
+                      disabled={isLoading}
+                      className="min-h-[42px] flex items-center justify-center gap-2 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-semibold text-xs transition-colors active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Mail className="w-4 h-4 text-blue-700 shrink-0" />
+                      <span>Email</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleFacebookAuth}
+                      disabled={isLoading}
+                      className="min-h-[42px] flex items-center justify-center gap-2 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-semibold text-xs transition-colors active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="text-[#1877F2]"><FacebookIcon /></span>
+                      <span>Facebook</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleTelegramAuth}
+                      disabled={isLoading}
+                      className="min-h-[42px] flex items-center justify-center gap-2 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-semibold text-xs transition-colors active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="text-[#24A1DE]"><TelegramIcon /></span>
+                      <span>Telegram</span>
+                    </button>
+                  </div>
                 </>
               )}
+    </>
+  );
+
+  // =========================================================================
+  // FULL-SCREEN PRO WEB APP GATE (SHOWN IMMEDIATELY ON LAUNCH UNTIL SIGNED IN)
+  // =========================================================================
+  if (fullScreen) {
+    if (!isOpen) return null;
+
+    return (
+      <div
+        className="min-h-[100dvh] w-full bg-white text-slate-900 grid grid-cols-1 lg:grid-cols-12"
+        style={{ fontFamily: "'Times New Roman', 'Tinos', Times, 'Battambang', serif" }}
+      >
+        {/* Left Visual Showcase Panel (Desktop) */}
+        <section className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden bg-[#0B1220] text-white flex-col justify-between p-12 xl:p-16">
+          {/* School Campus Background Photograph with Fallback Gradient */}
+          <div className="absolute inset-0 bg-gradient-to-br from-[#0B1220] via-[#111C31] to-[#090F1C]" />
+          {!heroImgFailed && (
+            <img
+              src="/assets/aistudio/IMG_1047_5d263395.JPG"
+              alt="School campus courtyard"
+              onError={() => setHeroImgFailed(true)}
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
+            />
+          )}
+          {/* Balanced Contrast Scrim (preserves vibrant campus photo while keeping text legible) */}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#080D18]/90 via-[#0B1220]/60 to-[#0B1220]/45" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#080D18]/55 via-[#0B1220]/20 to-transparent" />
+
+          {/* Top Brand Lockup (Preserved original Plus Jakarta Sans + Kantumruy Pro font) */}
+          <div
+            className="relative z-10 flex items-center gap-3.5"
+            style={{ fontFamily: "'Plus Jakarta Sans', 'Kantumruy Pro', 'Noto Sans Khmer', sans-serif" }}
+          >
+            <SovannaphumiLogo className="w-11 h-11 rounded-xl shrink-0" alt="EduSpin Pro" />
+            <div>
+              <div className="text-xl font-bold tracking-tight text-white leading-none">
+                EduSpin Pro
+              </div>
+              <div className="text-xs text-slate-300 font-medium mt-1">
+                ប្រព័ន្ធគ្រប់គ្រងថ្នាក់រៀនឌីជីថល
+              </div>
             </div>
-            
-            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-center text-[11px] text-slate-400 font-medium text-center">
-              រក្សាទុកដោយមានសុវត្ថិភាពខ្ពស់នៅលើ Cloud Internet សម្រាប់គ្រប់ឧបករណ៍ទាំងអស់
+          </div>
+
+          {/* Editorial Headline & Capability Index */}
+          <div className="relative z-10 max-w-xl space-y-8 my-auto py-8">
+            <div className="space-y-4">
+              <h1
+                className="text-3xl xl:text-[2.65rem] font-bold tracking-tight text-white leading-[1.35]"
+                style={{ textWrap: 'balance' } as React.CSSProperties}
+              >
+                វេទិកាបង្រៀនឆ្លាតវៃ សម្រាប់គ្រូបង្រៀនសម័យថ្មី
+              </h1>
+              <p className="text-[15.5px] text-slate-200/90 leading-relaxed max-w-lg">
+                គ្រប់គ្រងថ្នាក់រៀន បង្វិលឈ្មោះសិស្ស បង្កើតវិញ្ញាសា ហ្គេមសិក្សាផ្ទាល់តាម QR Code និងរក្សាទុកទិន្នន័យគ្រប់យ៉ាងដោយស្វ័យប្រវត្តិលើ Cloudflare ។
+              </p>
+            </div>
+
+            <div className="border-t border-white/15 divide-y divide-white/12">
+              <div className="py-3.5 flex items-baseline gap-4">
+                <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">01.</span>
+                <h3 className="text-[15px] font-bold text-white">រក្សាទុកទិន្នន័យស្វ័យប្រវត្តិលើ Cloudflare</h3>
+              </div>
+              <div className="py-3.5 flex items-baseline gap-4">
+                <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">02.</span>
+                <h3 className="text-[15px] font-bold text-white">ហ្គេមសិក្សា Real-Time តាម QR Code</h3>
+              </div>
+              <div className="py-3.5 flex items-baseline gap-4">
+                <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">03.</span>
+                <h3 className="text-[15px] font-bold text-white">ឧបករណ៍បង្រៀនពេញលេញក្នុងកន្លែងតែមួយ</h3>
+              </div>
+            </div>
+          </div>
+
+          {/* Quiet Editorial Footer */}
+          <div className="relative z-10 flex items-center justify-between text-xs text-slate-400">
+            <span>
+              <span style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>EduSpin Pro</span> · សម្រាប់គ្រូបង្រៀន និងសាលារៀន
+            </span>
+            <span>Cloudflare Protected</span>
+          </div>
+        </section>
+
+        {/* Right Full-Height Auth Workspace */}
+        <section className="auth-form-kantumruy-latin col-span-12 lg:col-span-6 xl:col-span-5 flex flex-col min-h-[100dvh] bg-white">
+          {/* Compact Mobile / Tablet Brand Header (Preserved original Plus Jakarta Sans + Kantumruy Pro font) */}
+          <div
+            className="lg:hidden flex items-center justify-between px-5 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top))] pb-4 border-b border-slate-200 bg-white"
+            style={{ fontFamily: "'Plus Jakarta Sans', 'Kantumruy Pro', 'Noto Sans Khmer', sans-serif" }}
+          >
+            <div className="flex items-center gap-3">
+              <SovannaphumiLogo className="w-9 h-9 rounded-xl shrink-0" alt="EduSpin Pro" />
+              <div>
+                <div className="text-base font-bold tracking-tight text-slate-900 leading-none">
+                  EduSpin Pro
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  ប្រព័ន្ធគ្រប់គ្រងថ្នាក់រៀនឌីជីថល
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Main Auth Form Container (uses my-auto so tabs never clip on shorter screens) */}
+          <div className="flex-1 flex flex-col px-6 py-6 sm:px-10 lg:px-12 xl:px-16 overflow-y-auto">
+            <div className="w-full max-w-[440px] mx-auto my-auto">
+              {activeSubModal === 'none' ? (
+                <>
+                  {/* Interactive Segmented Mode Switcher */}
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-7">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsLoginView(true);
+                        setErrorMsg('');
+                        setSuccessMsg('');
+                      }}
+                      className={`min-h-[40px] py-2 px-3 rounded-lg text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        isLoginView
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ចូលគណនី (Sign In)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsLoginView(false);
+                        setErrorMsg('');
+                        setSuccessMsg('');
+                      }}
+                      className={`min-h-[40px] py-2 px-3 rounded-lg text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        !isLoginView
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      បង្កើតគណនី (Sign Up)
+                    </button>
+                  </div>
+
+                  {/* Crisp Section Heading */}
+                  <div className="mb-6">
+                    <h2
+                      className="text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900 leading-snug"
+                      style={{ textWrap: 'balance' } as React.CSSProperties}
+                    >
+                      {isLoginView ? 'សូមស្វាគមន៍ត្រឡប់មកវិញ' : 'បង្កើតគណនីគ្រូបង្រៀនថ្មី'}
+                    </h2>
+                    <p className="text-sm text-slate-500 mt-1.5 leading-relaxed">
+                      {isLoginView
+                        ? 'ចូលគណនីគ្រូរបស់អ្នក ដើម្បីចូលទៅកាន់ផ្ទាំងគ្រប់គ្រងថ្នាក់រៀន។'
+                        : 'ចុះឈ្មោះគណនីថ្មី ដើម្បីរក្សាទុកថ្នាក់រៀន សិស្ស និងវិញ្ញាសាលើ Cloud ។'}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="mb-6">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSubModal('none');
+                      setErrorMsg('');
+                      setSuccessMsg('');
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 mb-3 cursor-pointer transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>ត្រឡប់ទៅផ្ទាំងចូលគណនីវិញ</span>
+                  </button>
+                  <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+                    {activeSubModal === 'email' && 'ចូល / ចុះឈ្មោះជាមួយ Email'}
+                    {activeSubModal === 'google' && 'ចូលប្រើប្រាស់ជាមួយ Google'}
+                    {activeSubModal === 'facebook' && 'ចូលប្រើប្រាស់ជាមួយ Facebook'}
+                    {activeSubModal === 'telegram' && 'ចូលប្រើប្រាស់ជាមួយ Telegram'}
+                    {activeSubModal === 'forgot_password' && 'សង្គ្រោះលេខសម្ងាត់គ្រូបង្រៀន'}
+                  </h2>
+                </div>
+              )}
+
+              {authBodyContent}
+            </div>
+          </div>
+
+          {/* Quiet Footer */}
+          <div className="px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 text-center text-xs text-slate-400">
+            រក្សាទុកទិន្នន័យដោយសុវត្ថិភាពខ្ពស់នៅលើ Cloudflare · សម្រាប់គ្រប់ឧបករណ៍
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // MODAL MODE FALLBACK (WHEN INVOKED AS AN OVERLAY)
+  // =========================================================================
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ scale: 0.96, opacity: 0, y: 12 }}
+            animate={{ scale: 1, opacity: 1, y: 0 }}
+            exit={{ scale: 0.96, opacity: 0, y: 12 }}
+            className="auth-form-kantumruy-latin relative bg-white text-slate-900 w-full max-w-md max-h-[92vh] rounded-2xl overflow-hidden shadow-2xl border border-slate-200 z-10 flex flex-col"
+          >
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                {activeSubModal !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubModal('none')}
+                    className="p-1 hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+                <h2 className="text-base font-bold">
+                  {activeSubModal === 'email' && 'ចូល / ចុះឈ្មោះជាមួយ Email'}
+                  {activeSubModal === 'google' && 'ចូលប្រើប្រាស់ជាមួយ Google'}
+                  {activeSubModal === 'facebook' && 'ចូលប្រើប្រាស់ជាមួយ Facebook'}
+                  {activeSubModal === 'telegram' && 'ចូលប្រើប្រាស់ជាមួយ Telegram'}
+                  {activeSubModal === 'forgot_password' && 'សង្គ្រោះលេខសម្ងាត់'}
+                  {activeSubModal === 'none' && (isLoginView ? 'ចូលគណនីគ្រូ (Sign In)' : 'បង្កើតគណនីគ្រូ (Sign Up)')}
+                </h2>
+              </div>
+              <button
+                onClick={onClose}
+                className="p-1.5 hover:bg-white/10 rounded-lg text-slate-300 hover:text-white transition-colors cursor-pointer"
+                id="close-auth-modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto">
+              {activeSubModal === 'none' && (
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-5">
+                  <button
+                    type="button"
+                    onClick={() => setIsLoginView(true)}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      isLoginView ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    ចូលគណនី (Sign In)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsLoginView(false)}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      !isLoginView ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    បង្កើតគណនី (Sign Up)
+                  </button>
+                </div>
+              )}
+              {authBodyContent}
             </div>
           </motion.div>
         </div>

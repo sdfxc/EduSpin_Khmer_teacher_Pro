@@ -25,6 +25,22 @@ import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizC
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded, isDemoClassObject, isDemoStudentObject, saveAccountLocalSnapshot, restoreAccountLocalSnapshot, migrateLegacyTeacherDataIfNeeded } from './lib/firebase';
+import {
+  applyCloudWorkspaceToLocal,
+  applyRemoteWorkspaceAuthoritative,
+  cloudLogoutSession,
+  cloudOAuthSyncAccount,
+  cloudRestoreSession,
+  cloudSaveWorkspace,
+  getCloudSessionToken,
+  isApplyingRemoteSync,
+  stripSensitiveAccountFields,
+  syncAlreadySignedUpAccountsToCloud,
+} from './lib/cloudflareAccountClient';
+import {
+  connectRealtimeAccountSync,
+  RealtimeAccountSyncHandle,
+} from './lib/realtimeAccountSync';
 import { getDeletedClassIds, markClassAsDeleted, unmarkClassAsDeleted, getDeletedStudentIds } from './lib/deletionRegistry';
 import StudentPlayView from './components/StudentPlayView';
 import StudentLobby from './components/StudentLobby';
@@ -1178,6 +1194,320 @@ export default function App() {
     return () => {
       if (typeof unsubTeacher === 'function') unsubTeacher();
       if (typeof unsubClasses === 'function') unsubClasses();
+    };
+  }, [teacher?.id]);
+
+  // Ref holding the latest live classroom state for non-blocking cloud sync and tab-close flush
+  const latestCloudStateRef = useRef<{
+    classes: ClassInfo[];
+    activeClassId: string;
+    students: Student[];
+    subjects: QuizSubject[];
+    chapters: QuizChapter[];
+    cards: QuizCard[];
+    pickedIds: string[];
+    manualCalledIds: string[];
+  }>({
+    classes: [],
+    activeClassId: '',
+    students: [],
+    subjects: [],
+    chapters: [],
+    cards: [],
+    pickedIds: [],
+    manualCalledIds: [],
+  });
+  latestCloudStateRef.current = {
+    classes,
+    activeClassId,
+    students,
+    subjects,
+    chapters,
+    cards,
+    pickedIds,
+    manualCalledIds,
+  };
+
+  // Helper to apply merged classes from cloud/local into React state immediately
+  const applyMergedClassesToState = useCallback((accountId: string, mergedClasses: ClassInfo[]) => {
+    if (!mergedClasses || mergedClasses.length === 0) return;
+    const deletedSet = getDeletedClassIds(accountId);
+    const cleaned = sortClasses(
+      mergedClasses.filter(c => c && c.id && !isDemoClassObject(c) && !deletedSet.has(c.id))
+    );
+    if (cleaned.length === 0) return;
+    setClasses(prev => {
+      const map = new Map<string, ClassInfo>();
+      prev.filter(c => c && c.id && !isDemoClassObject(c) && !deletedSet.has(c.id)).forEach(c => map.set(c.id, c));
+      cleaned.forEach(c => map.set(c.id, c));
+      const mergedList = sortClasses(Array.from(map.values()));
+      localStorage.setItem(`khmer_teacher_classes_${accountId}`, JSON.stringify(mergedList));
+      return mergedList;
+    });
+    setActiveClassId(curr => {
+      if (curr && cleaned.some(c => c.id === curr)) return curr;
+      const lastActive = localStorage.getItem(`khmer_teacher_active_class_id_${accountId}`);
+      if (lastActive && cleaned.some(c => c.id === lastActive)) return lastActive;
+      return cleaned[0].id;
+    });
+  }, []);
+
+  const [cloudSessionReadySeq, setCloudSessionReadySeq] = useState(0);
+  const [remoteSyncSubPanelRev, setRemoteSyncSubPanelRev] = useState(0);
+  const suppressNextAutoSaveRef = useRef(false);
+  const realtimeSyncHandleRef = useRef<RealtimeAccountSyncHandle | null>(null);
+  const storageSyncTimerRef = useRef<number | null>(null);
+
+  // Helper: apply an authoritative remote workspace update into live React state without echoing back
+  const applyRemoteWorkspaceToLiveState = useCallback((account: TeacherAccount, workspace: any) => {
+    if (!account?.id || !workspace || isRestoringBackupRef.current) return;
+    suppressNextAutoSaveRef.current = true;
+    const { classes: remoteClasses, subPanelTouched } = applyRemoteWorkspaceAuthoritative(account, workspace);
+
+    if (workspace.teacherProfile && typeof workspace.teacherProfile === 'object') {
+      const safeRemoteProfile = stripSensitiveAccountFields(workspace.teacherProfile);
+      setTeacher((prev) => {
+        if (!prev || prev.id !== account.id) return prev;
+        const merged = { ...prev, ...safeRemoteProfile };
+        try {
+          localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
+        } catch {}
+        return merged;
+      });
+    }
+
+    const currentActiveId = latestCloudStateRef.current.activeClassId;
+    let targetClassId = currentActiveId;
+
+    if (Array.isArray(remoteClasses) && remoteClasses.length > 0) {
+      setClasses(remoteClasses);
+      if (!currentActiveId || !remoteClasses.some((c) => c.id === currentActiveId)) {
+        targetClassId = remoteClasses[0].id;
+        setActiveClassId(targetClassId);
+      }
+    }
+
+    const dump = workspace.storageDump && typeof workspace.storageDump === 'object' ? workspace.storageDump : {};
+    if (targetClassId) {
+      if (Array.isArray(dump[`students_class_${targetClassId}`])) {
+        setStudents(dump[`students_class_${targetClassId}`]);
+      }
+      if (Array.isArray(dump[`subjects_class_${targetClassId}`])) {
+        setSubjects(dump[`subjects_class_${targetClassId}`]);
+      }
+      if (Array.isArray(dump[`chapters_class_${targetClassId}`])) {
+        setChapters(dump[`chapters_class_${targetClassId}`]);
+      }
+      if (Array.isArray(dump[`quiz_cards_class_${targetClassId}`])) {
+        setCards(dump[`quiz_cards_class_${targetClassId}`]);
+      }
+      if (Array.isArray(dump[`picked_students_class_${targetClassId}`])) {
+        setPickedIds(dump[`picked_students_class_${targetClassId}`]);
+      }
+      if (Array.isArray(dump[`manual_called_students_class_${targetClassId}`])) {
+        setManualCalledIds(dump[`manual_called_students_class_${targetClassId}`]);
+      }
+    }
+
+    if (subPanelTouched) {
+      setRemoteSyncSubPanelRev((prev) => prev + 1);
+    }
+
+    window.setTimeout(() => {
+      suppressNextAutoSaveRef.current = false;
+    }, 650);
+  }, []);
+
+  // Boot effect: preserve all already-signed-up local accounts into Cloudflare/server & restore active server session
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await syncAlreadySignedUpAccountsToCloud();
+      if (cancelled) return;
+      const sessionRes = await cloudRestoreSession();
+      if (cancelled || !sessionRes.ok || !sessionRes.account) return;
+
+      const safeAccount = stripSensitiveAccountFields(sessionRes.account);
+      const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
+      setTeacher(prev => {
+        if (!prev) {
+          localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+          return safeAccount;
+        }
+        if (prev.id === safeAccount.id) {
+          const mergedProfile = { ...prev, ...safeAccount };
+          localStorage.setItem('logged_in_teacher', JSON.stringify(mergedProfile));
+          return mergedProfile;
+        }
+        return prev;
+      });
+      if (mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+        applyMergedClassesToState(safeAccount.id, mergedClasses);
+      }
+      setCloudSessionReadySeq((s) => s + 1);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyMergedClassesToState]);
+
+  // Signed-in teacher sync: ensures accounts already signed in immediately sync & save all already-created data + counts
+  useEffect(() => {
+    if (!teacher?.id) return;
+    let cancelled = false;
+    const currentTeacher = stripSensitiveAccountFields(teacher);
+
+    (async () => {
+      // First claim any pre-login / guest classes into this teacher's account
+      const claimRes = applyCloudWorkspaceToLocal(currentTeacher, undefined);
+      if (!cancelled && claimRes.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+        applyMergedClassesToState(currentTeacher.id, claimRes.mergedClasses);
+      }
+
+      if (!getCloudSessionToken()) {
+        // Attempt silent session restore first
+        const sessionRes = await cloudRestoreSession();
+        if (cancelled) return;
+        if (sessionRes.ok && sessionRes.account?.id === currentTeacher.id) {
+          if (sessionRes.workspace) {
+            const restored = applyCloudWorkspaceToLocal(currentTeacher, sessionRes.workspace);
+            if (!cancelled && restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+              applyMergedClassesToState(currentTeacher.id, restored.mergedClasses);
+            }
+          }
+          // Immediately push any newer already-created local data + counts to cloud
+          await cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current);
+          if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+          return;
+        }
+
+        // For already-signed-in OAuth or previously local-only accounts without a cloud token yet, sync them now
+        const syncRes = await cloudOAuthSyncAccount(currentTeacher, latestCloudStateRef.current);
+        if (!cancelled && syncRes.ok && syncRes.workspace) {
+          const restored = applyCloudWorkspaceToLocal(currentTeacher, syncRes.workspace);
+          if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+            applyMergedClassesToState(currentTeacher.id, restored.mergedClasses);
+          }
+        }
+        if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+      } else {
+        // Already authenticated in memory — push latest data & counts immediately
+        await cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current);
+        if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [teacher?.id, applyMergedClassesToState]);
+
+  // Live Multi-Device Real-Time WebSocket Sync (PC, Laptop, iPad, iPhone, Android)
+  useEffect(() => {
+    if (!teacher?.id) {
+      realtimeSyncHandleRef.current?.disconnect();
+      realtimeSyncHandleRef.current = null;
+      return;
+    }
+
+    const currentTeacher = stripSensitiveAccountFields(teacher);
+    const handle = connectRealtimeAccountSync(currentTeacher.id, {
+      onWorkspaceUpdated: (workspace) => {
+        applyRemoteWorkspaceToLiveState(currentTeacher, workspace);
+      },
+      onProfileUpdated: (remoteAccount) => {
+        const safeRemote = stripSensitiveAccountFields(remoteAccount);
+        setTeacher((prev) => {
+          if (!prev || prev.id !== currentTeacher.id) return prev;
+          const merged = { ...prev, ...safeRemote };
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      },
+      onLocalStorageMutated: () => {
+        if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+        if (storageSyncTimerRef.current !== null) {
+          window.clearTimeout(storageSyncTimerRef.current);
+        }
+        storageSyncTimerRef.current = window.setTimeout(() => {
+          storageSyncTimerRef.current = null;
+          if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+          cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current)
+            .then((res) => {
+              if (res.ok && res.workspace) {
+                realtimeSyncHandleRef.current?.notifySameBrowserTabs(res.workspace);
+              }
+            })
+            .catch(() => {});
+        }, 400);
+      },
+    });
+
+    realtimeSyncHandleRef.current = handle;
+
+    return () => {
+      if (storageSyncTimerRef.current !== null) {
+        window.clearTimeout(storageSyncTimerRef.current);
+        storageSyncTimerRef.current = null;
+      }
+      handle.disconnect();
+      if (realtimeSyncHandleRef.current === handle) {
+        realtimeSyncHandleRef.current = null;
+      }
+    };
+  }, [teacher?.id, cloudSessionReadySeq, applyRemoteWorkspaceToLiveState]);
+
+  // Fast real-time debounced auto-save (350ms) of all data & counts so other devices update nearly instantaneously
+  useEffect(() => {
+    if (!teacher?.id || isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) {
+      return;
+    }
+    const currentTeacher = stripSensitiveAccountFields(teacher);
+    const timer = window.setTimeout(() => {
+      if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+      saveAccountLocalSnapshot(currentTeacher.id, currentTeacher.username, currentTeacher.email);
+      cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current)
+        .then((res) => {
+          if (res.ok && res.workspace) {
+            realtimeSyncHandleRef.current?.notifySameBrowserTabs(res.workspace);
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    teacher?.id,
+    classes,
+    activeClassId,
+    students,
+    subjects,
+    chapters,
+    cards,
+    pickedIds,
+    manualCalledIds,
+  ]);
+
+  // Flush save on page hide / tab close so no recent edits are lost
+  useEffect(() => {
+    if (!teacher?.id) return;
+    const currentTeacher = stripSensitiveAccountFields(teacher);
+    const flushNow = () => {
+      if (isRestoringBackupRef.current || isApplyingRemoteSync()) return;
+      saveAccountLocalSnapshot(currentTeacher.id, currentTeacher.username, currentTeacher.email);
+      cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current, { keepalive: true }).catch(() => {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [teacher?.id]);
 
@@ -2415,6 +2745,7 @@ export default function App() {
 
       if (teacher) {
         saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+        cloudSaveWorkspace(stripSensitiveAccountFields(teacher)).catch(() => {});
       }
 
       // 8. Replace cloud Firestore data for logged-in teacher
@@ -3880,9 +4211,17 @@ export default function App() {
     setIsLogoutModalOpen(false);
     setIsProfileModalOpen(false);
 
-    // Save complete per-account localStorage snapshot before logging out so this account's data is permanently remembered!
+    // Save complete per-account snapshot & flush to Cloudflare/server BEFORE clearing session so zero data is lost
     if (teacher) {
       saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+      const safeTeacher = stripSensitiveAccountFields(teacher);
+      cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current, { keepalive: true })
+        .catch(() => {})
+        .finally(() => {
+          cloudLogoutSession().catch(() => {});
+        });
+    } else {
+      cloudLogoutSession().catch(() => {});
     }
 
     // Clear logged in teacher session token and guest cache (DO NOT wipe khmer_teacher_classes_${teacher.id} or students_class_*!)
@@ -3949,10 +4288,30 @@ export default function App() {
     }
   };
 
+  if (!teacher) {
+    return (
+      <TeacherAuthModal
+        isOpen={true}
+        fullScreen={true}
+        onClose={() => {}}
+        onLoginSuccess={(acc) => {
+          const safeAcc = stripSensitiveAccountFields(acc);
+          restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
+          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
+          if (mergedClasses.length > 0) {
+            applyMergedClassesToState(safeAcc.id, mergedClasses);
+          }
+          setTeacher(safeAcc);
+        }}
+        initialMode={authModalMode}
+      />
+    );
+  }
+
   return (
-    <div className={`flex flex-col h-screen w-full max-w-full overflow-x-hidden ${isDarkMode ? 'bg-[#272525] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
+    <div className={`flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden pb-[env(safe-area-inset-bottom)] ${isDarkMode ? 'bg-[#272525] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
       {/* Header */}
-      <header className={`h-18 sm:h-20 flex items-center justify-between px-3 sm:px-6 lg:px-8 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
+      <header className={`min-h-[4.5rem] sm:min-h-[5rem] pt-[env(safe-area-inset-top)] flex items-center justify-between px-3 sm:px-6 lg:px-8 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
         isDarkMode ? 'bg-[#272525] border-[#333333]' : 'bg-gradient-to-r from-sky-50/70 via-white to-purple-50/70 border-slate-200/80 shadow-xs'
       }`}>
         {/* Brand & School Logo */}
@@ -5237,7 +5596,7 @@ export default function App() {
         )}
 
         {activeTab === 'lessons' && (
-          <div className="flex-1 h-full overflow-hidden">
+          <div key={`lessons-${activeClassId || 'general'}-${remoteSyncSubPanelRev}`} className="flex-1 h-full overflow-hidden">
             <LessonsPanel
               activeClassId={activeClassId || ''}
               activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
@@ -5248,7 +5607,7 @@ export default function App() {
         )}
 
         {activeTab === 'exams-room' && (
-          <div className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
+          <div key={`exams-${activeClassId || 'general'}-${remoteSyncSubPanelRev}`} className={`flex-1 h-full overflow-y-auto ${isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'}`}>
             <ExamsPanel
               activeClassId={activeClassId || ''}
               activeClassName={activeClass?.name || 'ថ្នាក់រៀន'}
@@ -5265,7 +5624,7 @@ export default function App() {
         )}
 
         {activeTab === 'smart-notes' && (
-          <div className="flex-1 h-full overflow-hidden">
+          <div key={`notes-${remoteSyncSubPanelRev}`} className="flex-1 h-full overflow-hidden">
             <SmartNotesApp isDarkMode={isDarkMode} />
           </div>
         )}
@@ -5283,8 +5642,13 @@ export default function App() {
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         onLoginSuccess={(acc) => {
-          restoreAccountLocalSnapshot(acc.id, acc.username, acc.email);
-          setTeacher(acc);
+          const safeAcc = stripSensitiveAccountFields(acc);
+          restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
+          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
+          if (mergedClasses.length > 0) {
+            applyMergedClassesToState(safeAcc.id, mergedClasses);
+          }
+          setTeacher(safeAcc);
         }}
         initialMode={authModalMode}
       />

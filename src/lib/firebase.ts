@@ -465,7 +465,20 @@ export function saveAccountLocalSnapshot(teacherId: string, username?: string, e
     }
 
     const perClassData: Record<string, Record<string, string>> = {};
-    const classPrefixes = ['students_class_', 'quiz_cards_class_', 'subjects_class_', 'chapters_class_'];
+    const classPrefixes = [
+      'students_class_',
+      'quiz_cards_class_',
+      'subjects_class_',
+      'chapters_class_',
+      'picked_students_class_',
+      'manual_called_students_class_',
+      'active_subject_id_',
+      'active_room_id_',
+      'smart_notes_',
+      'groupsData_',
+      'edu_spin_attendance_',
+      'khmer_exams_',
+    ];
 
     parsedClasses.forEach(cls => {
       if (!cls?.id) return;

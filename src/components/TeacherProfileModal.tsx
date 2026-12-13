@@ -18,11 +18,20 @@ import {
   LogOut,
   ClipboardPaste,
   Image as ImageIcon,
-  RotateCcw
+  RotateCcw,
+  Cloud,
+  RefreshCw
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, safeSetDoc, saveTeacherToLocalRegistry } from '../lib/firebase';
+import {
+  cloudSaveTeacherProfile,
+  cloudSaveWorkspace,
+  collectFullLocalWorkspace,
+  getLastCloudSyncStatus,
+  SavedAccountDataCounts,
+} from '../lib/cloudflareAccountClient';
 import { compressAndResizeImage } from '../lib/imageUtils';
 import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, NO_SCHOOL_LOGO, isLegacySchoolLogoUrl } from '../lib/driveUtils';
 import { useImageDropAndPaste } from '../lib/useImageDropAndPaste';
@@ -66,6 +75,12 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
   const [linkInput, setLinkInput] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [savedCounts, setSavedCounts] = useState<SavedAccountDataCounts>(() => {
+    const cached = getLastCloudSyncStatus()?.dataCounts;
+    if (cached) return cached;
+    return collectFullLocalWorkspace(teacher, undefined, true).dataCounts;
+  });
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Sync state whenever the profile modal opens so teachers always see the latest saved logo & details
@@ -81,8 +96,65 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       setStatusMsg(null);
       setLinkInput('');
       setIsSaving(false);
+      try {
+        const latestLocal = collectFullLocalWorkspace(teacher, undefined, true).dataCounts;
+        const lastSynced = getLastCloudSyncStatus()?.dataCounts;
+        if (lastSynced) {
+          setSavedCounts({
+            totalClassesCount: Math.max(latestLocal.totalClassesCount, lastSynced.totalClassesCount),
+            totalStudentsCount: Math.max(latestLocal.totalStudentsCount, lastSynced.totalStudentsCount),
+            totalQuestionsCount: Math.max(latestLocal.totalQuestionsCount, lastSynced.totalQuestionsCount),
+            totalSubjectsCount: Math.max(latestLocal.totalSubjectsCount, lastSynced.totalSubjectsCount),
+            totalChaptersCount: Math.max(latestLocal.totalChaptersCount, lastSynced.totalChaptersCount),
+            totalExamsCount: Math.max(latestLocal.totalExamsCount, lastSynced.totalExamsCount),
+            totalLessonPlansCount: Math.max(latestLocal.totalLessonPlansCount, lastSynced.totalLessonPlansCount),
+            totalSmartNotesCount: Math.max(latestLocal.totalSmartNotesCount, lastSynced.totalSmartNotesCount),
+            totalAttendanceRecordsCount: Math.max(latestLocal.totalAttendanceRecordsCount, lastSynced.totalAttendanceRecordsCount),
+            totalStorageKeysCount: Math.max(latestLocal.totalStorageKeysCount, lastSynced.totalStorageKeysCount),
+          });
+        } else {
+          setSavedCounts(latestLocal);
+        }
+      } catch {}
     }
   }, [isOpen, teacher]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onSynced = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.dataCounts) {
+        setSavedCounts(detail.dataCounts);
+      }
+    };
+    window.addEventListener('cloud-account-synced', onSynced);
+    return () => window.removeEventListener('cloud-account-synced', onSynced);
+  }, [isOpen]);
+
+  const handleManualCloudSync = async () => {
+    if (isSyncingCloud) return;
+    setIsSyncingCloud(true);
+    try {
+      const res = await cloudSaveWorkspace(teacher);
+      const counts = res.dataCounts || collectFullLocalWorkspace(teacher, undefined, true).dataCounts;
+      setSavedCounts(counts);
+      setStatusMsg({
+        type: 'success',
+        text: language === 'km'
+          ? `បានរក្សាទុកទិន្នន័យគណនីទាំងអស់ (${counts.totalClassesCount} ថ្នាក់, ${counts.totalStudentsCount} សិស្ស, ${counts.totalQuestionsCount} សំណួរ) ជោគជ័យ!`
+          : `Saved all account data (${counts.totalClassesCount} classes, ${counts.totalStudentsCount} students, ${counts.totalQuestionsCount} questions)!`,
+      });
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: language === 'km'
+          ? 'មិនអាចភ្ជាប់ Cloud Sync បានទេនៅពេលនេះ។ ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍។'
+          : 'Could not reach cloud sync right now. Data remains saved locally.',
+      });
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
 
   // Keep a ref to the active tab so the drop/paste callback always targets the current tab
   const activeTabRef = useRef<'avatar' | 'schoolLogo'>('avatar');
@@ -242,7 +314,13 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       // 2. Immediately update parent state so UI reacts instantly
       onUpdateTeacher(updatedTeacher);
 
-      // 3. Sync to Firestore in background without blocking UI
+      // 3. Persist profile + full workspace to Cloudflare / Server account store
+      cloudSaveTeacherProfile(updatedTeacher).catch(() => {});
+      cloudSaveWorkspace(updatedTeacher).then((res) => {
+        if (res.ok && res.dataCounts) setSavedCounts(res.dataCounts);
+      }).catch(() => {});
+
+      // 4. Sync to Firestore in background without blocking UI
       if (teacher.id) {
         const teacherDocRef = doc(db, 'teachers', teacher.id);
         safeSetDoc(teacherDocRef, updatedTeacher, { merge: true }).catch(err => {
@@ -708,6 +786,51 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800 dark:text-white"
                       placeholder={language === 'km' ? 'បញ្ចូលឈ្មោះសាលារៀន...' : 'Enter school name...'}
                     />
+                  </div>
+                </div>
+              </div>
+
+              {/* Saved Account Data Counts & One-Click Cloud Sync */}
+              <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-indigo-800 dark:text-indigo-200">
+                    <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span>
+                      {language === 'km'
+                        ? 'ទិន្នន័យគណនីដែលបានរក្សាទុក (Cloud Account Data)'
+                        : 'Saved Cloud Account Data'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleManualCloudSync}
+                    disabled={isSyncingCloud}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-all disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                    <span>{language === 'km' ? 'រក្សាទុកឥឡូវ' : 'Sync Now'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center">
+                  <div className="bg-white/90 dark:bg-slate-900/80 rounded-xl py-1.5 px-2 border border-indigo-100 dark:border-slate-800">
+                    <div className="text-sm font-black text-indigo-600 dark:text-indigo-400">{savedCounts.totalClassesCount}</div>
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{language === 'km' ? 'ថ្នាក់រៀន' : 'Classes'}</div>
+                  </div>
+                  <div className="bg-white/90 dark:bg-slate-900/80 rounded-xl py-1.5 px-2 border border-indigo-100 dark:border-slate-800">
+                    <div className="text-sm font-black text-emerald-600 dark:text-emerald-400">{savedCounts.totalStudentsCount}</div>
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{language === 'km' ? 'សិស្ស' : 'Students'}</div>
+                  </div>
+                  <div className="bg-white/90 dark:bg-slate-900/80 rounded-xl py-1.5 px-2 border border-indigo-100 dark:border-slate-800">
+                    <div className="text-sm font-black text-amber-600 dark:text-amber-400">{savedCounts.totalQuestionsCount}</div>
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{language === 'km' ? 'សំណួរ' : 'Questions'}</div>
+                  </div>
+                  <div className="bg-white/90 dark:bg-slate-900/80 rounded-xl py-1.5 px-2 border border-indigo-100 dark:border-slate-800">
+                    <div className="text-sm font-black text-purple-600 dark:text-purple-400">{savedCounts.totalExamsCount}</div>
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{language === 'km' ? 'វិញ្ញាសា' : 'Exams'}</div>
+                  </div>
+                  <div className="bg-white/90 dark:bg-slate-900/80 rounded-xl py-1.5 px-2 border border-indigo-100 dark:border-slate-800">
+                    <div className="text-sm font-black text-sky-600 dark:text-sky-400">{savedCounts.totalLessonPlansCount}</div>
+                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{language === 'km' ? 'មេរៀន' : 'Lessons'}</div>
                   </div>
                 </div>
               </div>

@@ -790,7 +790,7 @@ export default function StudentPlayView() {
 
   if (!classId || !teacherId) {
     return (
-      <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col items-center justify-center p-6 text-center select-none">
+      <div className="min-h-[100dvh] bg-slate-900 text-slate-100 flex flex-col items-center justify-center p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-center select-none">
         <Smartphone className="w-16 h-16 text-red-400 mb-4 animate-bounce" />
         <h3 className="text-xl font-black text-white">តំណភ្ជាប់មិនត្រឹមត្រូវ (Invalid Join link)</h3>
         <p className="text-xs text-slate-400 max-w-sm mt-2 font-semibold">
@@ -803,7 +803,7 @@ export default function StudentPlayView() {
   // Registration/Sign-up View
   if (!studentId || !joinedStudent) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col p-6 items-center justify-center relative select-none">
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] items-center justify-center relative select-none">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(99,102,241,0.06)_0%,transparent_100%)] pointer-events-none" />
         
         <form onSubmit={handleRegister} className="w-full max-w-sm bg-slate-900/40 border border-slate-800/80 p-8 rounded-[2.5rem] shadow-2xl relative z-10 space-y-6">
@@ -875,7 +875,7 @@ export default function StudentPlayView() {
   // Waiting for Approval state
   if (studentId && joinedStudent && joinedStudent.isApproved === false) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col p-6 items-center justify-center relative select-none">
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] items-center justify-center relative select-none">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(99,102,241,0.06)_0%,transparent_100%)] pointer-events-none" />
         
         <div className="w-full max-w-sm bg-slate-900/40 border border-slate-800/80 p-8 rounded-[2.5rem] shadow-2xl relative z-10 space-y-6 text-center">

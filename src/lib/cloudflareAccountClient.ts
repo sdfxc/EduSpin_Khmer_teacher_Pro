@@ -1,0 +1,1029 @@
+import { ClassInfo, QuizCard, QuizChapter, QuizSubject, Student, TeacherAccount } from "../types";
+import { getDeletedClassIds, getDeletedStudentIds } from "./deletionRegistry";
+import { isDemoClassObject, isDemoStudentObject, LOCAL_ACCOUNTS_KEY } from "./firebase";
+import { calculateSystemStats } from "./systemStats";
+
+export interface SavedAccountDataCounts {
+  totalClassesCount: number;
+  totalStudentsCount: number;
+  totalQuestionsCount: number;
+  totalSubjectsCount: number;
+  totalChaptersCount: number;
+  totalExamsCount: number;
+  totalLessonPlansCount: number;
+  totalSmartNotesCount: number;
+  totalAttendanceRecordsCount: number;
+  totalStorageKeysCount: number;
+}
+
+export interface CloudWorkspacePayload {
+  accountId: string;
+  teacherProfile: TeacherAccount;
+  classes: ClassInfo[];
+  storageDump: Record<string, any>;
+  dataCounts: SavedAccountDataCounts;
+  updatedAt?: string;
+  version?: number;
+}
+
+export interface CloudAuthResult {
+  ok: boolean;
+  account?: TeacherAccount;
+  token?: string;
+  workspace?: CloudWorkspacePayload | null;
+  storageBackend?: string;
+  totalAccountsCount?: number;
+  requiresPassword?: boolean;
+  error?: string;
+}
+
+export interface CloudSyncStatusSnapshot {
+  syncedAt: string | null;
+  storageBackend: string;
+  dataCounts: SavedAccountDataCounts;
+  totalAccountsCount?: number;
+}
+
+// =========================================================================
+// IN-MEMORY SESSION TOKEN (NEVER STORED IN localStorage OR sessionStorage)
+// =========================================================================
+
+let memoryBearerToken: string | null = null;
+let lastSyncStatus: CloudSyncStatusSnapshot | null = null;
+let lastKnownCloudVersion = 0;
+let remoteSyncApplyingDepth = 0;
+
+const SYNC_CLIENT_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? `dev_${crypto.randomUUID().slice(0, 12)}`
+    : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+
+export function getSyncClientId(): string {
+  return SYNC_CLIENT_ID;
+}
+
+export function getLastKnownCloudVersion(): number {
+  return lastKnownCloudVersion;
+}
+
+export function setLastKnownCloudVersion(version: number | undefined | null) {
+  if (typeof version === "number" && version > lastKnownCloudVersion) {
+    lastKnownCloudVersion = version;
+  }
+}
+
+export function isApplyingRemoteSync(): boolean {
+  return remoteSyncApplyingDepth > 0;
+}
+
+export function withRemoteSyncGuard<T>(fn: () => T): T {
+  remoteSyncApplyingDepth += 1;
+  try {
+    return fn();
+  } finally {
+    remoteSyncApplyingDepth = Math.max(0, remoteSyncApplyingDepth - 1);
+  }
+}
+
+export function setCloudSessionToken(token: string | null) {
+  memoryBearerToken = token || null;
+}
+
+export function getCloudSessionToken(): string | null {
+  return memoryBearerToken;
+}
+
+export function clearCloudSessionToken() {
+  memoryBearerToken = null;
+  lastKnownCloudVersion = 0;
+}
+
+export function getLastCloudSyncStatus(): CloudSyncStatusSnapshot | null {
+  return lastSyncStatus;
+}
+
+function updateLastSyncStatus(status: CloudSyncStatusSnapshot) {
+  lastSyncStatus = status;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("cloud-account-synced", { detail: status }));
+  }
+}
+
+export function stripSensitiveAccountFields(account: TeacherAccount): TeacherAccount {
+  const { password: _omitted, ...safe } = account as TeacherAccount & { password?: string };
+  return safe;
+}
+
+// =========================================================================
+// FULL LOCAL WORKSPACE COLLECTION (CAPTURES ALREADY-CREATED & SIGNED-IN DATA)
+// =========================================================================
+
+const PER_CLASS_KEY_PREFIXES = [
+  "students_class_",
+  "quiz_cards_class_",
+  "subjects_class_",
+  "chapters_class_",
+  "picked_students_class_",
+  "manual_called_students_class_",
+  "active_subject_id_",
+  "active_room_id_",
+  "smart_notes_",
+  "groupsData_",
+  "edu_spin_attendance_",
+  "khmer_exams_",
+  "khmer_lesson_materials_",
+  "attendance_class_counts_",
+  "attendance_custom_subject_",
+  "study_time_",
+];
+
+const GLOBAL_DATA_KEYS = [
+  "khmer_teacher_exams",
+  "khmer_teacher_lesson_plans_v1",
+  "khmer_teacher_ai_lessons_v1",
+  "teacher_gender",
+  "khmer_teacher_gender",
+  "teacher_custom_logo",
+];
+
+export function isSyncedWorkspaceStorageKey(key: string): boolean {
+  if (!key) return false;
+  if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) return false;
+  if (GLOBAL_DATA_KEYS.includes(key)) return true;
+  if (key.startsWith("edu_spin_")) return true;
+  if (key.startsWith("khmer_teacher_classes_")) return true;
+  if (key.startsWith("khmer_teacher_deleted_classes_")) return true;
+  return PER_CLASS_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+function safeParseJson(raw: string | null): any {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Collects ALL already-created classes, students, questions, subjects, chapters, exams,
+ * lesson plans, smart notes, attendance, groups, and accurate data counts from both
+ * live React state and browser localStorage (including guest/pre-signup data).
+ */
+export function collectFullLocalWorkspace(
+  teacher: TeacherAccount | null,
+  liveState?: {
+    classes?: ClassInfo[];
+    activeClassId?: string;
+    students?: Student[];
+    subjects?: QuizSubject[];
+    cards?: QuizCard[];
+    chapters?: QuizChapter[];
+    pickedIds?: string[];
+    manualCalledIds?: string[];
+  },
+  includeGuestData = true
+): {
+  classes: ClassInfo[];
+  storageDump: Record<string, any>;
+  dataCounts: SavedAccountDataCounts;
+} {
+  if (typeof window === "undefined") {
+    return {
+      classes: [],
+      storageDump: {},
+      dataCounts: {
+        totalClassesCount: 0,
+        totalStudentsCount: 0,
+        totalQuestionsCount: 0,
+        totalSubjectsCount: 0,
+        totalChaptersCount: 0,
+        totalExamsCount: 0,
+        totalLessonPlansCount: 0,
+        totalSmartNotesCount: 0,
+        totalAttendanceRecordsCount: 0,
+        totalStorageKeysCount: 0,
+      },
+    };
+  }
+
+  const teacherId = teacher?.id || "";
+  const teacherUsername = teacher?.username || "";
+  const deletedClassIds = getDeletedClassIds(teacherId || undefined);
+  const deletedStudentIds = getDeletedStudentIds();
+
+  // 1. Gather ALL real classes (live state + teacher keys + guest/already-created keys)
+  const classMap = new Map<string, ClassInfo>();
+  const addClasses = (arr: any) => {
+    if (!Array.isArray(arr)) return;
+    for (const c of arr) {
+      if (
+        c &&
+        c.id &&
+        String(c.name || "").trim() !== "" &&
+        !c.isDeleted &&
+        !deletedClassIds.has(String(c.id)) &&
+        !isDemoClassObject(c)
+      ) {
+        const id = String(c.id);
+        const prev = classMap.get(id);
+        classMap.set(id, {
+          id,
+          name: String(c.name).trim(),
+          order: typeof c.order === "number" ? c.order : prev?.order ?? classMap.size,
+          isPinned: c.isPinned !== undefined ? !!c.isPinned : prev?.isPinned ?? true,
+        });
+      }
+    }
+  };
+
+  if (teacherId) {
+    addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacherId}`)));
+  }
+  if (teacherUsername && teacherUsername !== teacherId) {
+    addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacherUsername}`)));
+  }
+  if (includeGuestData) {
+    addClasses(safeParseJson(localStorage.getItem("khmer_teacher_classes")));
+    addClasses(safeParseJson(localStorage.getItem("khmer_guest_classes_v2")));
+  }
+  // Live React state wins for most recent edits/ordering
+  if (liveState?.classes) {
+    addClasses(liveState.classes);
+  }
+
+  const realClasses = Array.from(classMap.values()).sort((a, b) => {
+    if (a.isPinned && !b.isPinned) return -1;
+    if (!a.isPinned && b.isPinned) return 1;
+    return a.order - b.order;
+  });
+
+  // 2. Collect ALL relevant localStorage keys for these classes + global teacher data
+  const storageDump: Record<string, any> = {};
+  const realClassIdSet = new Set(realClasses.map((c) => c.id));
+
+  if (teacherId) {
+    storageDump[`khmer_teacher_classes_${teacherId}`] = realClasses;
+    const activeCls =
+      liveState?.activeClassId ||
+      localStorage.getItem(`khmer_teacher_active_class_id_${teacherId}`) ||
+      localStorage.getItem("khmer_teacher_active_class_id") ||
+      "";
+    if (activeCls) {
+      storageDump[`khmer_teacher_active_class_id_${teacherId}`] = activeCls;
+    }
+    const delClassesArr = Array.from(deletedClassIds);
+    if (delClassesArr.length > 0) {
+      storageDump[`khmer_teacher_deleted_classes_${teacherId}`] = delClassesArr;
+    }
+  }
+
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+
+    // Never include sensitive session or raw password registries in workspace dump
+    if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
+
+    const matchedPrefix = PER_CLASS_KEY_PREFIXES.find((p) => key.startsWith(p));
+    if (matchedPrefix) {
+      const suffixClassId = key.slice(matchedPrefix.length);
+      if (deletedClassIds.has(suffixClassId) || isDemoClassObject({ id: suffixClassId })) continue;
+      // Include if it belongs to one of the real classes OR if it's a non-class edu_spin_* key
+      if (realClassIdSet.size === 0 || realClassIdSet.has(suffixClassId) || includeGuestData) {
+        const parsed = safeParseJson(localStorage.getItem(key));
+        if (parsed !== null) {
+          if (key.startsWith("students_class_") && Array.isArray(parsed)) {
+            storageDump[key] = parsed.filter(
+              (s: any) => s && s.id && !isDemoStudentObject(s) && !deletedStudentIds.has(String(s.id))
+            );
+          } else {
+            storageDump[key] = parsed;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (GLOBAL_DATA_KEYS.includes(key) || key.startsWith("edu_spin_")) {
+      const parsed = safeParseJson(localStorage.getItem(key));
+      if (parsed !== null) {
+        storageDump[key] = parsed;
+      }
+    }
+  }
+
+  // Overlay freshest live React state for activeClassId so unsaved state is never missed
+  if (liveState?.activeClassId && realClassIdSet.has(liveState.activeClassId)) {
+    const cid = liveState.activeClassId;
+    if (Array.isArray(liveState.students)) {
+      storageDump[`students_class_${cid}`] = liveState.students.filter(
+        (s) => s && s.id && !isDemoStudentObject(s) && !deletedStudentIds.has(String(s.id))
+      );
+    }
+    if (Array.isArray(liveState.subjects)) {
+      storageDump[`subjects_class_${cid}`] = liveState.subjects;
+    }
+    if (Array.isArray(liveState.cards)) {
+      storageDump[`quiz_cards_class_${cid}`] = liveState.cards;
+    }
+    if (Array.isArray(liveState.chapters)) {
+      storageDump[`chapters_class_${cid}`] = liveState.chapters;
+    }
+    if (Array.isArray(liveState.pickedIds)) {
+      storageDump[`picked_students_class_${cid}`] = liveState.pickedIds;
+    }
+    if (Array.isArray(liveState.manualCalledIds)) {
+      storageDump[`manual_called_students_class_${cid}`] = liveState.manualCalledIds;
+    }
+  }
+
+  // 3. Compute accurate comprehensive counts
+  const stats = calculateSystemStats({
+    classes: realClasses,
+    activeClassId: liveState?.activeClassId || "",
+    activeStudents: liveState?.students || [],
+    activeSubjects: liveState?.subjects || [],
+    activeCards: liveState?.cards || [],
+    activeChapters: liveState?.chapters || [],
+    teacher,
+  });
+
+  let totalExamsCount = 0;
+  let totalLessonPlansCount = 0;
+  let totalSmartNotesCount = 0;
+  let totalAttendanceRecordsCount = 0;
+
+  for (const [k, v] of Object.entries(storageDump)) {
+    if ((k === "khmer_teacher_exams" || k.startsWith("khmer_exams_")) && Array.isArray(v)) {
+      totalExamsCount += v.length;
+    } else if (
+      (k === "khmer_teacher_lesson_plans_v1" || k === "khmer_teacher_ai_lessons_v1") &&
+      Array.isArray(v)
+    ) {
+      totalLessonPlansCount += v.length;
+    } else if (k.startsWith("smart_notes_") && Array.isArray(v)) {
+      totalSmartNotesCount += v.length;
+    } else if (k.startsWith("edu_spin_attendance_") && v && typeof v === "object") {
+      totalAttendanceRecordsCount += Object.keys(v).length;
+    }
+  }
+
+  const dataCounts: SavedAccountDataCounts = {
+    totalClassesCount: stats.totalClassesCount,
+    totalStudentsCount: stats.totalStudentsCount,
+    totalQuestionsCount: stats.totalQuestionsCount,
+    totalSubjectsCount: stats.totalSubjectsCount,
+    totalChaptersCount: stats.totalChaptersCount,
+    totalExamsCount,
+    totalLessonPlansCount,
+    totalSmartNotesCount,
+    totalAttendanceRecordsCount,
+    totalStorageKeysCount: Object.keys(storageDump).length,
+  };
+
+  return { classes: realClasses, storageDump, dataCounts };
+}
+
+/**
+ * Smart-merges a saved cloud workspace into localStorage without losing any newer local work,
+ * preserving avatars and highest scores, and claiming pre-login classes cleanly.
+ */
+export function applyCloudWorkspaceToLocal(
+  teacher: TeacherAccount,
+  workspace: CloudWorkspacePayload | null | undefined
+): { mergedClasses: ClassInfo[]; restoredKeysCount: number } {
+  if (typeof window === "undefined" || !teacher?.id) {
+    return { mergedClasses: [], restoredKeysCount: 0 };
+  }
+
+  const deletedClassIds = getDeletedClassIds(teacher.id);
+  const deletedStudentIds = getDeletedStudentIds();
+  let restoredKeysCount = 0;
+
+  // 1. Merge classes: Cloud classes + Existing local classes (including guest classes created before sign-in!)
+  const classMap = new Map<string, ClassInfo>();
+  const addClasses = (arr: any) => {
+    if (!Array.isArray(arr)) return;
+    for (const c of arr) {
+      if (
+        c &&
+        c.id &&
+        String(c.name || "").trim() !== "" &&
+        !c.isDeleted &&
+        !deletedClassIds.has(String(c.id)) &&
+        !isDemoClassObject(c)
+      ) {
+        const id = String(c.id);
+        classMap.set(id, {
+          id,
+          name: String(c.name).trim(),
+          order: typeof c.order === "number" ? c.order : classMap.size,
+          isPinned: c.isPinned !== false,
+        });
+      }
+    }
+  };
+
+  if (workspace?.classes) addClasses(workspace.classes);
+  addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacher.id}`)));
+  if (teacher.username) {
+    addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacher.username}`)));
+  }
+  // Claim any classes already created while signed out
+  addClasses(safeParseJson(localStorage.getItem("khmer_guest_classes_v2")));
+  addClasses(safeParseJson(localStorage.getItem("khmer_teacher_classes")));
+
+  const mergedClasses = Array.from(classMap.values()).sort((a, b) => {
+    if (a.isPinned && !b.isPinned) return -1;
+    if (!a.isPinned && b.isPinned) return 1;
+    return a.order - b.order;
+  });
+
+  if (mergedClasses.length > 0) {
+    localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(mergedClasses));
+    if (teacher.username) {
+      localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(mergedClasses));
+    }
+    // Clear guest class cache once claimed into the signed-in account
+    localStorage.removeItem("khmer_guest_classes_v2");
+  }
+
+  // 2. Smart-merge storageDump keys
+  const dump = workspace?.storageDump;
+  if (dump && typeof dump === "object") {
+    for (const [key, cloudVal] of Object.entries(dump)) {
+      if (cloudVal === undefined || cloudVal === null) continue;
+      if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
+      if (key.startsWith("khmer_teacher_classes")) continue; // Already merged above
+
+      try {
+        const existingRaw = localStorage.getItem(key);
+        const existingVal = safeParseJson(existingRaw);
+
+        // Smart-merge student lists by ID preserving avatars and highest score
+        if (key.startsWith("students_class_") && Array.isArray(cloudVal)) {
+          const map = new Map<string, any>();
+          for (const s of cloudVal) {
+            if (s && s.id && !isDemoStudentObject(s) && !deletedStudentIds.has(String(s.id))) {
+              map.set(String(s.id), s);
+            }
+          }
+          if (Array.isArray(existingVal)) {
+            for (const loc of existingVal) {
+              if (!loc || !loc.id || isDemoStudentObject(loc) || deletedStudentIds.has(String(loc.id))) continue;
+              const prev = map.get(String(loc.id));
+              if (!prev) {
+                map.set(String(loc.id), loc);
+              } else {
+                map.set(String(loc.id), {
+                  ...prev,
+                  ...loc,
+                  avatarUrl: loc.avatarUrl || prev.avatarUrl,
+                  score: Math.max(Number(prev.score || 0), Number(loc.score || 0)),
+                });
+              }
+            }
+          }
+          localStorage.setItem(key, JSON.stringify(Array.from(map.values())));
+          restoredKeysCount += 1;
+          continue;
+        }
+
+        // Smart-merge arrays of entities with `id` (exams, lessons, subjects, cards, notes)
+        if (Array.isArray(cloudVal) && Array.isArray(existingVal) && existingVal.length > 0) {
+          const hasIds =
+            cloudVal.every((x) => x && typeof x === "object" && "id" in x) &&
+            existingVal.every((x) => x && typeof x === "object" && "id" in x);
+          if (hasIds) {
+            const byId = new Map<string, any>();
+            cloudVal.forEach((item) => byId.set(String(item.id), item));
+            existingVal.forEach((item) => byId.set(String(item.id), item));
+            localStorage.setItem(key, JSON.stringify(Array.from(byId.values())));
+            restoredKeysCount += 1;
+            continue;
+          }
+        }
+
+        // If local doesn't have this key yet (or is empty), restore from cloud
+        const localIsEmpty =
+          !existingRaw ||
+          existingRaw === "[]" ||
+          existingRaw === "{}" ||
+          (Array.isArray(existingVal) && existingVal.length === 0);
+
+        if (localIsEmpty) {
+          localStorage.setItem(key, typeof cloudVal === "string" ? cloudVal : JSON.stringify(cloudVal));
+          restoredKeysCount += 1;
+        }
+      } catch {}
+    }
+  }
+
+  return { mergedClasses, restoredKeysCount };
+}
+
+/**
+ * Authoritatively applies a live remote workspace update pushed from another device
+ * (PC, laptop, iPad, iPhone, Android) without triggering echo loops back to the server.
+ */
+export function applyRemoteWorkspaceAuthoritative(
+  teacher: TeacherAccount,
+  workspace: CloudWorkspacePayload
+): {
+  classes: ClassInfo[];
+  subPanelTouched: boolean;
+} {
+  if (typeof window === "undefined" || !teacher?.id || !workspace) {
+    return { classes: [], subPanelTouched: false };
+  }
+
+  let subPanelTouched = false;
+  let updatedClasses: ClassInfo[] = [];
+
+  withRemoteSyncGuard(() => {
+    setLastKnownCloudVersion(workspace.version);
+
+    const dump = workspace.storageDump && typeof workspace.storageDump === "object" ? workspace.storageDump : {};
+
+    // 1. Apply remote deleted class IDs if present
+    const remoteDeletedClassesKey = `khmer_teacher_deleted_classes_${teacher.id}`;
+    const remoteDeletedSet = new Set<string>(
+      Array.isArray(dump[remoteDeletedClassesKey])
+        ? dump[remoteDeletedClassesKey].map((x: any) => String(x))
+        : []
+    );
+    if (remoteDeletedSet.size > 0) {
+      try {
+        localStorage.setItem(remoteDeletedClassesKey, JSON.stringify(Array.from(remoteDeletedSet)));
+      } catch {}
+    }
+
+    // 2. Authoritative class list from remote device
+    if (Array.isArray(workspace.classes)) {
+      updatedClasses = workspace.classes
+        .filter((c) => c && c.id && String(c.name || "").trim() !== "" && !isDemoClassObject(c) && !remoteDeletedSet.has(String(c.id)))
+        .map((c, idx) => ({
+          id: String(c.id),
+          name: String(c.name).trim(),
+          order: typeof c.order === "number" ? c.order : idx,
+          isPinned: c.isPinned !== false,
+        }))
+        .sort((a, b) => {
+          if (a.isPinned && !b.isPinned) return -1;
+          if (!a.isPinned && b.isPinned) return 1;
+          return a.order - b.order;
+        });
+
+      try {
+        localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(updatedClasses));
+        if (teacher.username) {
+          localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(updatedClasses));
+        }
+      } catch {}
+    }
+
+    // 3. Authoritatively apply all synced storageDump keys from the remote device
+    const SUB_PANEL_PREFIXES = [
+      "khmer_exams_",
+      "khmer_lesson_materials_",
+      "khmer_teacher_exams",
+      "khmer_teacher_lesson_plans_v1",
+      "khmer_teacher_ai_lessons_v1",
+      "smart_notes_",
+      "groupsData_",
+      "edu_spin_attendance_",
+      "attendance_class_counts_",
+      "attendance_custom_subject_",
+      "study_time_",
+      "teacher_custom_logo",
+    ];
+
+    for (const [key, remoteVal] of Object.entries(dump)) {
+      if (remoteVal === undefined || remoteVal === null) continue;
+      if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
+      if (key.startsWith("khmer_teacher_classes_")) continue;
+      if (key.startsWith("khmer_teacher_active_class_id_")) continue; // Keep each device's own selected class tab if valid
+
+      try {
+        const serialized = typeof remoteVal === "string" ? remoteVal : JSON.stringify(remoteVal);
+        const prevRaw = localStorage.getItem(key);
+        if (prevRaw !== serialized) {
+          localStorage.setItem(key, serialized);
+          if (SUB_PANEL_PREFIXES.some((p) => key === p || key.startsWith(p))) {
+            subPanelTouched = true;
+          }
+        }
+      } catch {}
+    }
+
+    if (workspace.dataCounts) {
+      updateLastSyncStatus({
+        syncedAt: workspace.updatedAt || new Date().toISOString(),
+        storageBackend: lastSyncStatus?.storageBackend || "cloudflare-d1",
+        dataCounts: workspace.dataCounts,
+        totalAccountsCount: lastSyncStatus?.totalAccountsCount,
+      });
+    }
+  });
+
+  return { classes: updatedClasses, subPanelTouched };
+}
+
+// =========================================================================
+// HTTP CLIENT HELPERS (SAME-ORIGIN, BEARER AUTH + CSRF HEADER)
+// =========================================================================
+
+async function cloudFetchJson<T>(
+  url: string,
+  options: { method?: "GET" | "POST"; body?: any; timeoutMs?: number; keepalive?: boolean } = {}
+): Promise<{ status: number; data: T | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 8000);
+  try {
+    const headers: Record<string, string> = {
+      "X-Requested-With": "EduSpinPro",
+      "X-Client-Id": SYNC_CLIENT_ID,
+    };
+    if (memoryBearerToken) {
+      headers["Authorization"] = `Bearer ${memoryBearerToken}`;
+    }
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    const res = await fetch(url, {
+      method: options.method || "GET",
+      headers,
+      credentials: "include",
+      cache: "no-store",
+      keepalive: options.keepalive,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("application/json") ? ((await res.json()) as T) : null;
+    return { status: res.status, data };
+  } catch {
+    return { status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function cloudRegisterAccount(params: {
+  name: string;
+  schoolName: string;
+  subjects?: string;
+  username: string;
+  email?: string;
+  password: string;
+  authProvider?: TeacherAccount["authProvider"];
+  humanToken?: string | null;
+  requireHumanVerify?: boolean;
+}): Promise<CloudAuthResult> {
+  const initialWorkspace = collectFullLocalWorkspace(
+    {
+      id: params.username.trim().toLowerCase(),
+      name: params.name.trim(),
+      schoolName: params.schoolName.trim(),
+      username: params.username.trim(),
+      email: params.email,
+      authProvider: params.authProvider || "username",
+    },
+    undefined,
+    true
+  );
+
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/register", {
+    method: "POST",
+    body: {
+      ...params,
+      humanToken: params.humanToken || undefined,
+      requireHumanVerify: Boolean(params.requireHumanVerify),
+      initialWorkspace,
+    },
+  });
+
+  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    setCloudSessionToken(data.token);
+    if (data.workspace) {
+      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      updateLastSyncStatus({
+        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
+        storageBackend: data.storageBackend || "local-cloud-server",
+        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        totalAccountsCount: data.totalAccountsCount,
+      });
+    }
+    return {
+      ok: true,
+      account: data.account,
+      token: data.token,
+      workspace: data.workspace,
+      storageBackend: data.storageBackend,
+      totalAccountsCount: data.totalAccountsCount,
+    };
+  }
+
+  return {
+    ok: false,
+    error: data?.error || (status === 0 ? "Network unreachable" : "Registration failed"),
+  };
+}
+
+export async function cloudLoginAccount(params: {
+  identifier: string;
+  password: string;
+  legacyLocalAccount?: TeacherAccount | null;
+  humanToken?: string | null;
+  requireHumanVerify?: boolean;
+}): Promise<CloudAuthResult> {
+  const initialWorkspace = collectFullLocalWorkspace(params.legacyLocalAccount || null, undefined, true);
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/login", {
+    method: "POST",
+    body: {
+      identifier: params.identifier,
+      password: params.password,
+      legacyLocalAccount: params.legacyLocalAccount || undefined,
+      humanToken: params.humanToken || undefined,
+      requireHumanVerify: Boolean(params.requireHumanVerify),
+      initialWorkspace,
+    },
+  });
+
+  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    setCloudSessionToken(data.token);
+    if (data.workspace) {
+      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      updateLastSyncStatus({
+        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
+        storageBackend: data.storageBackend || "local-cloud-server",
+        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        totalAccountsCount: data.totalAccountsCount,
+      });
+    }
+    return {
+      ok: true,
+      account: data.account,
+      token: data.token,
+      workspace: data.workspace,
+      storageBackend: data.storageBackend,
+      totalAccountsCount: data.totalAccountsCount,
+    };
+  }
+
+  return {
+    ok: false,
+    error: data?.error || (status === 0 ? "Network unreachable" : "Login failed"),
+  };
+}
+
+export async function cloudOAuthSyncAccount(
+  account: TeacherAccount,
+  liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
+): Promise<CloudAuthResult> {
+  const initialWorkspace = collectFullLocalWorkspace(account, liveState, true);
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/oauth-sync", {
+    method: "POST",
+    body: { account, initialWorkspace },
+  });
+
+  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    setCloudSessionToken(data.token);
+    if (data.workspace) {
+      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      updateLastSyncStatus({
+        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
+        storageBackend: data.storageBackend || "local-cloud-server",
+        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        totalAccountsCount: data.totalAccountsCount,
+      });
+    }
+    return {
+      ok: true,
+      account: data.account,
+      token: data.token,
+      workspace: data.workspace,
+      storageBackend: data.storageBackend,
+      totalAccountsCount: data.totalAccountsCount,
+    };
+  }
+
+  return {
+    ok: false,
+    requiresPassword: !!data?.requiresPassword,
+    error: data?.error || "Sync unavailable",
+  };
+}
+
+export async function cloudRestoreSession(): Promise<CloudAuthResult> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/session", {
+    method: "GET",
+    timeoutMs: 5000,
+  });
+  if (status === 200 && data?.authenticated && data.account && data.token) {
+    setCloudSessionToken(data.token);
+    if (data.workspace) {
+      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      updateLastSyncStatus({
+        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
+        storageBackend: data.storageBackend || "local-cloud-server",
+        dataCounts: data.workspace.dataCounts,
+      });
+    }
+    return {
+      ok: true,
+      account: data.account,
+      token: data.token,
+      workspace: data.workspace,
+      storageBackend: data.storageBackend,
+    };
+  }
+  return { ok: false };
+}
+
+export async function cloudLogoutSession(): Promise<void> {
+  clearCloudSessionToken();
+  await cloudFetchJson("/api/cloud-auth/logout", { method: "POST", timeoutMs: 3000 });
+}
+
+export async function cloudResetPassword(params: {
+  identifier: string;
+  newPassword: string;
+  verifyEmail?: string;
+  verifySchoolName?: string;
+}): Promise<CloudAuthResult> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/reset-password", {
+    method: "POST",
+    body: params,
+  });
+  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    setCloudSessionToken(data.token);
+    return { ok: true, account: data.account, token: data.token };
+  }
+  return { ok: false, error: data?.error || "Password reset failed" };
+}
+
+export async function cloudFetchPublicAccounts(): Promise<{
+  accounts: TeacherAccount[];
+  totalAccountsCount: number;
+  storageBackend: string;
+} | null> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/accounts", {
+    method: "GET",
+    timeoutMs: 5000,
+  });
+  if (status === 200 && data && Array.isArray(data.accounts)) {
+    return data;
+  }
+  return null;
+}
+
+export async function cloudSaveWorkspace(
+  teacher: TeacherAccount,
+  liveState?: Parameters<typeof collectFullLocalWorkspace>[1],
+  options?: { keepalive?: boolean }
+): Promise<{
+  ok: boolean;
+  workspace?: CloudWorkspacePayload;
+  dataCounts?: SavedAccountDataCounts;
+  updatedAt?: string;
+  storageBackend?: string;
+}> {
+  if (!teacher?.id) return { ok: false };
+
+  const collected = collectFullLocalWorkspace(teacher, liveState, false);
+  const safeProfile = stripSensitiveAccountFields(teacher);
+
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
+    method: "POST",
+    body: {
+      accountId: teacher.id,
+      clientId: SYNC_CLIENT_ID,
+      teacherProfile: safeProfile,
+      classes: collected.classes,
+      storageDump: collected.storageDump,
+      dataCounts: collected.dataCounts,
+    },
+    timeoutMs: 9000,
+    keepalive: options?.keepalive,
+  });
+
+  if (status === 200 && data?.ok) {
+    if (typeof data.version === "number") {
+      setLastKnownCloudVersion(data.version);
+    } else if (typeof data.workspace?.version === "number") {
+      setLastKnownCloudVersion(data.workspace.version);
+    }
+    const counts = data.dataCounts || collected.dataCounts;
+    const updatedAt = data.updatedAt || new Date().toISOString();
+    updateLastSyncStatus({
+      syncedAt: updatedAt,
+      storageBackend: data.storageBackend || "local-cloud-server",
+      dataCounts: counts,
+    });
+    return {
+      ok: true,
+      workspace: data.workspace,
+      dataCounts: counts,
+      updatedAt,
+      storageBackend: data.storageBackend,
+    };
+  }
+  return { ok: false };
+}
+
+export async function cloudLoadLatestWorkspace(accountId: string): Promise<{
+  ok: boolean;
+  workspace?: CloudWorkspacePayload | null;
+  storageBackend?: string;
+}> {
+  if (!accountId) return { ok: false };
+  const { status, data } = await cloudFetchJson<any>(
+    `/api/cloud-sync/workspace?accountId=${encodeURIComponent(accountId)}`,
+    { method: "GET", timeoutMs: 6000 }
+  );
+  if (status === 200 && data?.ok) {
+    return {
+      ok: true,
+      workspace: data.workspace || null,
+      storageBackend: data.storageBackend,
+    };
+  }
+  return { ok: false };
+}
+
+export async function cloudSaveTeacherProfile(teacher: TeacherAccount): Promise<boolean> {
+  if (!teacher?.id) return false;
+  const safeProfile = stripSensitiveAccountFields(teacher);
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
+    method: "POST",
+    body: { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile },
+    timeoutMs: 6000,
+  });
+  return status === 200 && !!data?.ok;
+}
+
+let hasMigratedLocalAccountsThisBoot = false;
+
+/**
+ * Automatically preserves ALL accounts that were already signed up locally (plus their saved
+ * local snapshots) into the Cloudflare / server store once per browser boot without overwriting
+ * any existing server accounts.
+ */
+export async function syncAlreadySignedUpAccountsToCloud(): Promise<void> {
+  if (typeof window === "undefined" || hasMigratedLocalAccountsThisBoot) return;
+  hasMigratedLocalAccountsThisBoot = true;
+
+  try {
+    const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
+    if (!raw) return;
+    const accounts = JSON.parse(raw);
+    if (!Array.isArray(accounts) || accounts.length === 0) return;
+
+    const items = accounts
+      .filter((acc: any) => acc && (acc.id || acc.username || acc.email))
+      .map((acc: any) => {
+        const snapRaw =
+          localStorage.getItem(`khmer_teacher_account_snapshot_${acc.id}`) ||
+          (acc.username
+            ? localStorage.getItem(`khmer_teacher_account_snapshot_user_${String(acc.username).trim().toLowerCase()}`)
+            : null);
+        let workspace: any = undefined;
+        if (snapRaw) {
+          try {
+            const snap = JSON.parse(snapRaw);
+            const storageDump: Record<string, any> = {};
+            if (snap?.perClassData && typeof snap.perClassData === "object") {
+              Object.values(snap.perClassData).forEach((keyMap: any) => {
+                if (keyMap && typeof keyMap === "object") {
+                  Object.entries(keyMap).forEach(([k, v]) => {
+                    storageDump[k] = typeof v === "string" ? safeParseJson(v) : v;
+                  });
+                }
+              });
+            }
+            if (snap?.examsRaw) storageDump["khmer_teacher_exams"] = safeParseJson(snap.examsRaw);
+            if (snap?.lessonPlansRaw) storageDump["khmer_teacher_lesson_plans_v1"] = safeParseJson(snap.lessonPlansRaw);
+            if (snap?.aiLessonsRaw) storageDump["khmer_teacher_ai_lessons_v1"] = safeParseJson(snap.aiLessonsRaw);
+
+            workspace = {
+              classes: Array.isArray(snap?.classes) ? snap.classes : [],
+              storageDump,
+            };
+          } catch {}
+        }
+        return { account: acc, workspace };
+      });
+
+    if (items.length > 0) {
+      await cloudFetchJson("/api/cloud-auth/migrate-local-accounts", {
+        method: "POST",
+        body: { items },
+        timeoutMs: 8000,
+      });
+    }
+  } catch {
+    // Non-blocking background migration
+  }
+}
