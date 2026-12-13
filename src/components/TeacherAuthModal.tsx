@@ -1849,6 +1849,7 @@ export default function TeacherAuthModal({
 
                       <CloudflareHumanVerifyWidget
                         resetKey={`login-${humanResetSeq}`}
+                        action="login"
                         highlightError={humanVerifyError}
                         onVerifyChange={(token) => {
                           setHumanVerifyToken(token);
@@ -1969,6 +1970,7 @@ export default function TeacherAuthModal({
 
                       <CloudflareHumanVerifyWidget
                         resetKey={`register-${humanResetSeq}`}
+                        action="signup"
                         highlightError={humanVerifyError}
                         onVerifyChange={(token) => {
                           setHumanVerifyToken(token);

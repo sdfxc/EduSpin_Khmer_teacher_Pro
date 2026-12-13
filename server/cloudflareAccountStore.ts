@@ -297,7 +297,9 @@ export function computeDataCounts(
 // DURABLE LOCAL DISK STORE (STRICT PATH CONFINEMENT)
 // =========================================================================
 
-const DATA_BASE_DIR = path.resolve(process.cwd(), ".cloud-accounts-data");
+const DATA_BASE_DIR = process.env.VERCEL
+  ? path.resolve("/tmp", ".cloud-accounts-data")
+  : path.resolve(process.cwd(), ".cloud-accounts-data");
 const WORKSPACES_DIR = path.resolve(DATA_BASE_DIR, "workspaces");
 const INDEX_FILE = path.resolve(DATA_BASE_DIR, "accounts-index.json");
 

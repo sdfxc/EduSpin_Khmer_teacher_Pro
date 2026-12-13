@@ -8,6 +8,7 @@ declare global {
         container: HTMLElement,
         options: {
           sitekey: string;
+          action?: string;
           theme?: 'light' | 'dark' | 'auto';
           size?: 'normal' | 'compact' | 'flexible';
           callback?: (token: string) => void;
@@ -24,6 +25,8 @@ declare global {
 interface CloudflareHumanVerifyWidgetProps {
   /** Incremented by parent whenever the form resets or switches between Login / Sign Up */
   resetKey?: string | number;
+  /** Turnstile action identifier ('login' | 'signup') verified server-side */
+  action?: 'login' | 'signup';
   /** Highlights the widget if the user attempted to submit before ticking */
   highlightError?: boolean;
   /** Callback invoked with the verified token (or null when unverified/expired) */
@@ -84,6 +87,7 @@ async function solveProofOfWork(challengeId: string, nonce: string, difficulty: 
 
 export const CloudflareHumanVerifyWidget: React.FC<CloudflareHumanVerifyWidgetProps> = ({
   resetKey,
+  action,
   highlightError = false,
   onVerifyChange,
 }) => {
@@ -183,6 +187,7 @@ export const CloudflareHumanVerifyWidget: React.FC<CloudflareHumanVerifyWidgetPr
 
     const widgetId = window.turnstile.render(turnstileContainerRef.current, {
       sitekey: config.turnstileSiteKey,
+      ...(action ? { action } : {}),
       theme: 'light',
       size: 'flexible',
       callback: (token: string) => {
@@ -212,7 +217,7 @@ export const CloudflareHumanVerifyWidget: React.FC<CloudflareHumanVerifyWidgetPr
         turnstileWidgetIdRef.current = null;
       }
     };
-  }, [turnstileReady, turnstileFailed, config, resetKey]);
+  }, [turnstileReady, turnstileFailed, config, resetKey, action]);
 
   // Reset built-in Cloudflare checkbox when parent switches mode or reopens modal
   useEffect(() => {

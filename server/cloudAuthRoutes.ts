@@ -1,0 +1,699 @@
+import crypto from "crypto";
+import {
+  AccountWorkspaceSnapshot,
+  TeacherProfileRecord,
+  createSessionToken,
+  getAccountProfileById,
+  getActiveStorageBackend,
+  listPublicAccountSummaries,
+  loadWorkspace,
+  loginCloudAccount,
+  migrateLocalAccountsBatch,
+  normalizeKey,
+  oauthOrSessionSyncAccount,
+  registerCloudAccount,
+  resetCloudAccountPassword,
+  saveWorkspace,
+  updateCloudAccountProfile,
+  verifySessionToken,
+} from "./cloudflareAccountStore.js";
+
+const SESSION_COOKIE_NAME = "eduspin_cloud_session";
+export const DEFAULT_TURNSTILE_SITE_KEY = "0x4AAAAAAGtSQ3ieFGJ2HhTv";
+
+const ENV_SECRET_SEED =
+  process.env.ACCOUNT_SESSION_SECRET?.trim() ||
+  process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
+  process.env.TURNSTILE_SECRET?.trim() ||
+  process.env.CLOUDFLARE_API_TOKEN?.trim() ||
+  process.env.VERCEL_PROJECT_ID?.trim() ||
+  "";
+
+const HUMAN_CHALLENGE_SECRET =
+  ENV_SECRET_SEED.length >= 12
+    ? crypto.createHash("sha256").update(`eduspin-human-v1:${ENV_SECRET_SEED}`).digest("hex")
+    : crypto.randomBytes(32).toString("hex");
+
+const usedHumanChallenges = new Map<string, number>();
+const usedHumanTokens = new Map<string, number>();
+
+export interface CloudRouteRequest {
+  method: string;
+  action: string;
+  body: any;
+  query: Record<string, string | string[] | undefined>;
+  headers: Record<string, string | string[] | undefined>;
+  ip?: string;
+}
+
+export interface CloudRouteResponse {
+  status: number;
+  payload: Record<string, any>;
+  setCookie?: string;
+  broadcastWorkspace?: {
+    accountId: string;
+    workspace: AccountWorkspaceSnapshot;
+    originClientId: string | null;
+  };
+  broadcastProfile?: {
+    accountId: string;
+    account: TeacherProfileRecord;
+    originClientId: string | null;
+  };
+}
+
+function getHeader(headers: Record<string, string | string[] | undefined>, name: string): string {
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (k.toLowerCase() === lower) {
+      return Array.isArray(v) ? String(v[0] || "") : String(v || "");
+    }
+  }
+  return "";
+}
+
+function getQueryValue(query: Record<string, string | string[] | undefined>, name: string): string {
+  const val = query?.[name];
+  if (Array.isArray(val)) return String(val[0] || "");
+  return val !== undefined ? String(val) : "";
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(";");
+  for (const part of parts) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+function buildSetSessionCookie(token: string): string {
+  const maxAgeSec = 14 * 24 * 60 * 60;
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+function buildClearSessionCookie(): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+function isSameOriginOrCustomHeader(headers: Record<string, string | string[] | undefined>): boolean {
+  if (getHeader(headers, "x-requested-with") === "EduSpinPro") return true;
+  const origin = getHeader(headers, "origin");
+  const expectedHost = (getHeader(headers, "x-forwarded-host") || getHeader(headers, "host")).trim().toLowerCase();
+  if (origin && expectedHost) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === expectedHost) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function extractSessionAuth(
+  headers: Record<string, string | string[] | undefined>,
+  requireCsrfForCookie = false
+): { accountId: string } | null {
+  // 1. Primary: Authorization Bearer token held in client JS memory
+  const authHeader = getHeader(headers, "authorization");
+  if (authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifySessionToken(token);
+    if (verified) return verified;
+  }
+  // 2. Fallback: HttpOnly Partitioned session cookie (with CSRF check on mutations)
+  const cookieToken = parseCookieValue(getHeader(headers, "cookie"), SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    if (requireCsrfForCookie && !isSameOriginOrCustomHeader(headers)) {
+      return null;
+    }
+    return verifySessionToken(cookieToken);
+  }
+  return null;
+}
+
+function pruneUsedMap(map: Map<string, number>) {
+  const now = Date.now();
+  if (map.size < 200) return;
+  for (const [k, exp] of map.entries()) {
+    if (exp <= now) map.delete(k);
+  }
+}
+
+function signHumanPayload(payloadStr: string): string {
+  return crypto.createHmac("sha256", HUMAN_CHALLENGE_SECRET).update(payloadStr).digest("hex");
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+  } catch {
+    return false;
+  }
+}
+
+export function getTurnstileConfig() {
+  const siteKey = (
+    process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ||
+    process.env.TURNSTILE_SITE_KEY ||
+    process.env.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY ||
+    DEFAULT_TURNSTILE_SITE_KEY
+  ).trim();
+  const secretKey = (
+    process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY ||
+    process.env.TURNSTILE_SECRET ||
+    ""
+  ).trim();
+  const expectedHostnames = new Set(
+    (process.env.TURNSTILE_HOSTNAMES || "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const enabled = Boolean(siteKey && secretKey);
+  return {
+    siteKey: enabled ? siteKey : null,
+    configuredSiteKey: siteKey || null,
+    secretKey: enabled ? secretKey : null,
+    expectedHostnames,
+    enabled,
+  };
+}
+
+export async function verifyHumanToken(
+  token: string | undefined | null,
+  options?: { remoteIp?: string; expectedAction?: string }
+): Promise<{ valid: boolean; tokenId?: string; expiresAt?: number; error?: string }> {
+  const cleanToken = typeof token === "string" ? token.trim() : "";
+  if (!cleanToken || cleanToken.length > 2048) {
+    return {
+      valid: false,
+      error: "សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលបន្ត!",
+    };
+  }
+
+  const turnstile = getTurnstileConfig();
+
+  // 1. Canonical Cloudflare Turnstile server-side siteverify
+  if (turnstile.enabled && !cleanToken.startsWith("cfh.")) {
+    try {
+      const form = new URLSearchParams({
+        secret: turnstile.secretKey!,
+        response: cleanToken,
+      });
+      if (options?.remoteIp) {
+        form.set("remoteip", options.remoteIp);
+      }
+
+      const cfRes = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        signal: AbortSignal.timeout(10_000),
+        body: form,
+      });
+      if (!cfRes.ok) {
+        return {
+          valid: false,
+          error: "មិនអាចផ្ទៀងផ្ទាត់ Cloudflare បានទេ។ សូមព្យាយាមម្ដងទៀត!",
+        };
+      }
+      const cfData: any = await cfRes.json().catch(() => null);
+      if (!cfData?.success) {
+        return {
+          valid: false,
+          error: "ការផ្ទៀងផ្ទាត់ Cloudflare មិនត្រឹមត្រូវ ឬផុតកំណត់។ សូមធីកម្ដងទៀត!",
+        };
+      }
+      if (options?.expectedAction && cfData.action && cfData.action !== options.expectedAction) {
+        return {
+          valid: false,
+          error: "ការផ្ទៀងផ្ទាត់ Cloudflare មិនត្រូវគ្នានឹងសកម្មភាពនេះទេ។ សូមធីកម្ដងទៀត!",
+        };
+      }
+      if (
+        turnstile.expectedHostnames.size > 0 &&
+        !turnstile.expectedHostnames.has(String(cfData.hostname || "").toLowerCase())
+      ) {
+        return {
+          valid: false,
+          error: "Domain មិនត្រូវបានអនុញ្ញាតក្នុងការផ្ទៀងផ្ទាត់ Cloudflare ទេ។",
+        };
+      }
+      return { valid: true };
+    } catch {
+      return {
+        valid: false,
+        error: "មិនអាចផ្ទៀងផ្ទាត់ Cloudflare បានទេ។ សូមព្យាយាមម្ដងទៀត!",
+      };
+    }
+  }
+
+  // 2. Server-signed Cloudflare Edge Shield cryptographic human token (stateless HMAC-signed fallback)
+  if (!cleanToken.startsWith("cfh.")) {
+    return {
+      valid: false,
+      error: "ការផ្ទៀងផ្ទាត់មនុស្សមិនត្រឹមត្រូវ។ សូមធីកប្រអប់ Verify you are human ម្ដងទៀត!",
+    };
+  }
+
+  const parts = cleanToken.split(".");
+  if (parts.length !== 3) {
+    return { valid: false, error: "Invalid human verification token" };
+  }
+  const [, payloadB64, sigHex] = parts;
+  const expectedSig = signHumanPayload(`token:${payloadB64}`);
+  if (!safeHexEqual(sigHex, expectedSig)) {
+    return { valid: false, error: "Invalid human verification signature" };
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    const now = Date.now();
+    if (!parsed?.tid || typeof parsed.exp !== "number" || now > parsed.exp) {
+      return {
+        valid: false,
+        error: "ការផ្ទៀងផ្ទាត់ផុតកំណត់ហើយ។ សូមធីកប្រអប់ Verify you are human ម្ដងទៀត!",
+      };
+    }
+    pruneUsedMap(usedHumanTokens);
+    if (usedHumanTokens.has(parsed.tid)) {
+      return {
+        valid: false,
+        error: "ការផ្ទៀងផ្ទាត់ត្រូវបានប្រើរួចហើយ។ សូមធីកប្រអប់ Verify you are human ម្ដងទៀត!",
+      };
+    }
+    return { valid: true, tokenId: String(parsed.tid), expiresAt: parsed.exp };
+  } catch {
+    return { valid: false, error: "Malformed human verification token" };
+  }
+}
+
+export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<CloudRouteResponse> {
+  const method = req.method.toUpperCase();
+  const action = req.action.replace(/^\/+|\/+$/g, "");
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const remoteIp =
+    getHeader(req.headers, "cf-connecting-ip") ||
+    getHeader(req.headers, "x-forwarded-for").split(",")[0]?.trim() ||
+    req.ip ||
+    undefined;
+
+  if (action === "accounts" && method === "GET") {
+    try {
+      const result = await listPublicAccountSummaries();
+      return { status: 200, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to list accounts" } };
+    }
+  }
+
+  if (action === "session" && method === "GET") {
+    const session = extractSessionAuth(req.headers, false);
+    if (!session) {
+      return {
+        status: 200,
+        payload: { authenticated: false, storageBackend: getActiveStorageBackend() },
+      };
+    }
+    try {
+      const account = await getAccountProfileById(session.accountId);
+      if (!account) {
+        return {
+          status: 200,
+          setCookie: buildClearSessionCookie(),
+          payload: { authenticated: false, storageBackend: getActiveStorageBackend() },
+        };
+      }
+      const freshToken = createSessionToken(session.accountId);
+      const workspace = await loadWorkspace(session.accountId);
+      return {
+        status: 200,
+        payload: {
+          authenticated: true,
+          account,
+          token: freshToken,
+          workspace,
+          storageBackend: getActiveStorageBackend(),
+        },
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to verify session" } };
+    }
+  }
+
+  if (action === "logout" && method === "POST") {
+    if (!isSameOriginOrCustomHeader(req.headers)) {
+      return { status: 403, payload: { error: "Forbidden" } };
+    }
+    return {
+      status: 200,
+      setCookie: buildClearSessionCookie(),
+      payload: { ok: true },
+    };
+  }
+
+  if (action === "human-config" && method === "GET") {
+    const turnstile = getTurnstileConfig();
+    const storageBackend = getActiveStorageBackend();
+    return {
+      status: 200,
+      payload: {
+        turnstileSiteKey: turnstile.siteKey,
+        turnstileEnabled: turnstile.enabled,
+        storageBackend,
+        cloudflareActive: turnstile.enabled || storageBackend !== "local-cloud-server",
+      },
+    };
+  }
+
+  if (action === "human-challenge" && method === "POST") {
+    const challengeId = crypto.randomBytes(12).toString("hex");
+    const nonce = crypto.randomBytes(12).toString("hex");
+    const difficulty = 3;
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + 3 * 60 * 1000;
+    const sig = signHumanPayload(`challenge:${challengeId}:${nonce}:${difficulty}:${issuedAt}:${expiresAt}`);
+    return {
+      status: 200,
+      payload: { challengeId, nonce, difficulty, issuedAt, expiresAt, sig },
+    };
+  }
+
+  if (action === "human-verify" && method === "POST") {
+    const { challengeId, nonce, difficulty, issuedAt, expiresAt, sig, solution } = body;
+    const diffNum = Number(difficulty || 3);
+    const issuedNum = Number(issuedAt || 0);
+    const expNum = Number(expiresAt || 0);
+    const solStr = String(solution ?? "");
+
+    if (!challengeId || !nonce || !sig || !solStr || !expNum) {
+      return { status: 400, payload: { ok: false, error: "Missing verification parameters" } };
+    }
+    if (Date.now() > expNum) {
+      return { status: 400, payload: { ok: false, error: "Challenge expired, please tick again" } };
+    }
+    const expectedSig = signHumanPayload(
+      `challenge:${challengeId}:${nonce}:${diffNum}:${issuedNum}:${expNum}`
+    );
+    if (!safeHexEqual(String(sig), expectedSig)) {
+      return { status: 400, payload: { ok: false, error: "Invalid challenge signature" } };
+    }
+
+    pruneUsedMap(usedHumanChallenges);
+    if (usedHumanChallenges.has(String(challengeId))) {
+      return { status: 400, payload: { ok: false, error: "Challenge already used" } };
+    }
+
+    const hash = crypto
+      .createHash("sha256")
+      .update(`${challengeId}:${nonce}:${solStr}`)
+      .digest("hex");
+    const prefix = "0".repeat(Math.max(1, Math.min(4, diffNum)));
+    if (!hash.startsWith(prefix)) {
+      return { status: 400, payload: { ok: false, error: "Human verification proof invalid" } };
+    }
+
+    usedHumanChallenges.set(String(challengeId), expNum);
+
+    const tokenId = crypto.randomBytes(12).toString("hex");
+    const tokenExp = Date.now() + 5 * 60 * 1000;
+    const payloadB64 = Buffer.from(JSON.stringify({ tid: tokenId, exp: tokenExp })).toString("base64url");
+    const tokenSig = signHumanPayload(`token:${payloadB64}`);
+    const token = `cfh.${payloadB64}.${tokenSig}`;
+
+    return {
+      status: 200,
+      payload: { ok: true, token, expiresAt: tokenExp },
+    };
+  }
+
+  if (action === "register" && method === "POST") {
+    try {
+      const {
+        name,
+        schoolName,
+        subjects,
+        username,
+        email,
+        password,
+        authProvider,
+        initialWorkspace,
+        humanToken,
+        requireHumanVerify,
+      } = body;
+
+      let verifiedHuman: { valid: boolean; tokenId?: string; expiresAt?: number; error?: string } | null = null;
+      if (getTurnstileConfig().enabled || requireHumanVerify || humanToken) {
+        verifiedHuman = await verifyHumanToken(humanToken, { remoteIp, expectedAction: "signup" });
+        if (!verifiedHuman.valid) {
+          return {
+            status: 403,
+            payload: { error: verifiedHuman.error || "Human verification required" },
+          };
+        }
+      }
+
+      const result = await registerCloudAccount({
+        name: String(name || ""),
+        schoolName: String(schoolName || ""),
+        subjects: typeof subjects === "string" ? subjects : undefined,
+        username: String(username || ""),
+        email: typeof email === "string" ? email : undefined,
+        password: String(password || ""),
+        authProvider,
+        initialWorkspace,
+      });
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      if (verifiedHuman?.tokenId && verifiedHuman.expiresAt) {
+        usedHumanTokens.set(verifiedHuman.tokenId, verifiedHuman.expiresAt);
+      }
+      return {
+        status: 201,
+        setCookie: buildSetSessionCookie(result.token),
+        payload: result,
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to register account" } };
+    }
+  }
+
+  if (action === "login" && method === "POST") {
+    try {
+      const {
+        identifier,
+        password,
+        legacyLocalAccount,
+        initialWorkspace,
+        humanToken,
+        requireHumanVerify,
+      } = body;
+
+      let verifiedHuman: { valid: boolean; tokenId?: string; expiresAt?: number; error?: string } | null = null;
+      if (getTurnstileConfig().enabled || requireHumanVerify || humanToken) {
+        verifiedHuman = await verifyHumanToken(humanToken, { remoteIp, expectedAction: "login" });
+        if (!verifiedHuman.valid) {
+          return {
+            status: 403,
+            payload: { error: verifiedHuman.error || "Human verification required" },
+          };
+        }
+      }
+
+      const result = await loginCloudAccount({
+        identifier: String(identifier || ""),
+        password: String(password || ""),
+        legacyLocalAccount,
+        initialWorkspace,
+      });
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      if (verifiedHuman?.tokenId && verifiedHuman.expiresAt) {
+        usedHumanTokens.set(verifiedHuman.tokenId, verifiedHuman.expiresAt);
+      }
+      return {
+        status: 200,
+        setCookie: buildSetSessionCookie(result.token),
+        payload: result,
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to sign in" } };
+    }
+  }
+
+  if (action === "oauth-sync" && method === "POST") {
+    try {
+      const { account, initialWorkspace } = body;
+      if (!account || typeof account !== "object") {
+        return { status: 400, payload: { error: "Missing account details" } };
+      }
+      const existingSession = extractSessionAuth(req.headers, true);
+      const result = await oauthOrSessionSyncAccount({
+        account,
+        authenticatedAccountId: existingSession?.accountId || null,
+        initialWorkspace,
+      });
+      if ("error" in result) {
+        return {
+          status: result.status,
+          payload: { error: result.error, requiresPassword: result.requiresPassword },
+        };
+      }
+      return {
+        status: 200,
+        setCookie: buildSetSessionCookie(result.token),
+        payload: result,
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to sync account" } };
+    }
+  }
+
+  if (action === "migrate-local-accounts" && method === "POST") {
+    try {
+      const items = Array.isArray(body?.items) ? body.items : [];
+      const result = await migrateLocalAccountsBatch(items);
+      return { status: 200, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to migrate accounts" } };
+    }
+  }
+
+  if (action === "reset-password" && method === "POST") {
+    try {
+      const { identifier, newPassword, verifyEmail, verifySchoolName } = body;
+      const existingSession = extractSessionAuth(req.headers, true);
+      const result = await resetCloudAccountPassword({
+        identifier: String(identifier || ""),
+        newPassword: String(newPassword || ""),
+        authenticatedAccountId: existingSession?.accountId || null,
+        verifyEmail: typeof verifyEmail === "string" ? verifyEmail : undefined,
+        verifySchoolName: typeof verifySchoolName === "string" ? verifySchoolName : undefined,
+      });
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return {
+        status: 200,
+        setCookie: buildSetSessionCookie(result.token),
+        payload: result,
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to reset password" } };
+    }
+  }
+
+  return { status: 404, payload: { error: "Not Found" } };
+}
+
+export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<CloudRouteResponse> {
+  const method = req.method.toUpperCase();
+  const action = req.action.replace(/^\/+|\/+$/g, "");
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+
+  if (action === "workspace" && method === "GET") {
+    const session = extractSessionAuth(req.headers, false);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const requestedId = normalizeKey(getQueryValue(req.query, "accountId") || session.accountId);
+    if (requestedId !== session.accountId) {
+      return { status: 403, payload: { error: "Forbidden" } };
+    }
+    try {
+      const workspace = await loadWorkspace(session.accountId);
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          workspace,
+          storageBackend: getActiveStorageBackend(),
+        },
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to load workspace" } };
+    }
+  }
+
+  if (action === "workspace" && method === "POST") {
+    const session = extractSessionAuth(req.headers, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const { accountId, teacherProfile, classes, storageDump, dataCounts, clientId } = body;
+    const targetId = normalizeKey(String(accountId || session.accountId));
+    if (targetId !== session.accountId) {
+      return { status: 403, payload: { error: "Forbidden" } };
+    }
+    try {
+      const workspace = await saveWorkspace(session.accountId, {
+        teacherProfile,
+        classes: Array.isArray(classes) ? classes : [],
+        storageDump: storageDump && typeof storageDump === "object" ? storageDump : {},
+        dataCounts,
+      });
+      const originClientId = (getHeader(req.headers, "x-client-id") || String(clientId || "")).trim() || null;
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          workspace,
+          version: workspace.version,
+          dataCounts: workspace.dataCounts,
+          updatedAt: workspace.updatedAt,
+          storageBackend: getActiveStorageBackend(),
+        },
+        broadcastWorkspace: {
+          accountId: session.accountId,
+          workspace,
+          originClientId,
+        },
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to save workspace" } };
+    }
+  }
+
+  if (action === "profile" && method === "POST") {
+    const session = extractSessionAuth(req.headers, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const { accountId, profile, clientId } = body;
+    const targetId = normalizeKey(String(accountId || session.accountId));
+    if (targetId !== session.accountId) {
+      return { status: 403, payload: { error: "Forbidden" } };
+    }
+    try {
+      const updated = await updateCloudAccountProfile(session.accountId, profile || {});
+      if (!updated) {
+        return { status: 404, payload: { error: "Account not found" } };
+      }
+      const originClientId = (getHeader(req.headers, "x-client-id") || String(clientId || "")).trim() || null;
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          account: updated,
+          storageBackend: getActiveStorageBackend(),
+        },
+        broadcastProfile: {
+          accountId: session.accountId,
+          account: updated,
+          originClientId,
+        },
+      };
+    } catch {
+      return { status: 500, payload: { error: "Failed to update profile" } };
+    }
+  }
+
+  return { status: 404, payload: { error: "Not Found" } };
+}
