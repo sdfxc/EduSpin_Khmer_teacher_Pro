@@ -5,7 +5,7 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, LayoutGrid, RotateCcw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, ChevronDown, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings, Dices, Flag } from 'lucide-react';
+import { Sparkles, LayoutGrid, RotateCcw, RefreshCw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, ChevronDown, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings, Dices, Flag } from 'lucide-react';
 import StudentPanel from './components/StudentPanel';
 import QuizPanel from './components/QuizPanel';
 import LessonModal from './components/LessonModal';
@@ -36,10 +36,14 @@ import {
   cloudSaveWorkspace,
   CloudSyncIndicatorState,
   emitCloudSyncState,
+  flushOfflineSyncQueue,
   getCloudSessionToken,
   getCurrentCloudSyncState,
+  hasPendingOfflineSync,
   isApplyingRemoteSync,
   mergeTeacherProfiles,
+  purgeActiveWorkspaceLocalStorage,
+  setActiveCachedUserId,
   stripSensitiveAccountFields,
   syncAlreadySignedUpAccountsToCloud,
 } from './lib/cloudflareAccountClient';
@@ -505,12 +509,12 @@ export default function App() {
       }
     };
     const handleOnline = () => {
-      emitCloudSyncState('saving');
+      emitCloudSyncState('syncing');
       window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: 'network_online' } }));
     };
     const handleOffline = () => {
       setCloudSyncIndicator('offline');
-      setCloudSyncErrorMsg('Offline / Saved locally');
+      setCloudSyncErrorMsg('Offline - Queued');
     };
     const handleStorageQuotaError = () => {
       const currLang = getSavedLanguage();
@@ -1150,8 +1154,10 @@ export default function App() {
         console.warn("Notice: Cloud teacher profile sync deferred while offline:", err);
       });
 
-      // Restore per-account snapshot & migrate legacy Firestore data if available
-      restoreAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+      // Restore per-account snapshot only when completely offline with no active Cloud token
+      if (!getCloudSessionToken() && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        restoreAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
+      }
       migrateLegacyTeacherDataIfNeeded(teacher.id, teacher.username, teacher.email).then((legacyRes) => {
         if (legacyRes.migratedClasses.length > 0 && !isRestoringBackupRef.current) {
           const deletedSet = getDeletedClassIds(teacher.id);
@@ -1366,12 +1372,34 @@ export default function App() {
   const [cloudSessionReadySeq, setCloudSessionReadySeq] = useState(0);
   const [remoteSyncSubPanelRev, setRemoteSyncSubPanelRev] = useState(0);
   const suppressNextAutoSaveRef = useRef(false);
+  const isHydratingAccountRef = useRef(false);
+  const activeUserIdRef = useRef<string>(teacher?.id || '');
+  activeUserIdRef.current = teacher?.id || '';
   const realtimeSyncHandleRef = useRef<RealtimeAccountSyncHandle | null>(null);
   const storageSyncTimerRef = useRef<number | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+
+  const clearPendingSaveTimers = useCallback(() => {
+    if (storageSyncTimerRef.current !== null) {
+      window.clearTimeout(storageSyncTimerRef.current);
+      storageSyncTimerRef.current = null;
+    }
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, []);
 
   // Helper: apply an authoritative remote workspace update into live React state without echoing back
   const applyRemoteWorkspaceToLiveState = useCallback((account: TeacherAccount, workspace: any) => {
     if (!account?.id || !workspace || isRestoringBackupRef.current) return;
+    const normAcc = account.id.trim().toLowerCase().replace(/^@/, '');
+    if (activeUserIdRef.current && activeUserIdRef.current.trim().toLowerCase().replace(/^@/, '') !== normAcc) {
+      return;
+    }
+    if (workspace.accountId && String(workspace.accountId).trim().toLowerCase().replace(/^@/, '') !== normAcc) {
+      return;
+    }
     suppressNextAutoSaveRef.current = true;
     const { classes: remoteClasses, subPanelTouched } = applyRemoteWorkspaceAuthoritative(account, workspace);
 
@@ -1448,64 +1476,92 @@ export default function App() {
     }, 650);
   }, []);
 
-  // Boot effect: preserve all already-signed-up local accounts into Cloudflare/server & restore active server session
+  // Boot effect: Cloud-first session restore from Cloudflare D1/KV before falling back to local cache
   useEffect(() => {
     let cancelled = false;
     (async () => {
       await syncAlreadySignedUpAccountsToCloud();
       if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        emitCloudSyncState('syncing');
+      }
       const sessionRes = await cloudRestoreSession();
-      if (cancelled || !sessionRes.ok || !sessionRes.account) return;
+      if (cancelled || !sessionRes.ok || !sessionRes.account) {
+        if (!cancelled && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+          emitCloudSyncState('synced');
+        }
+        return;
+      }
 
+      isHydratingAccountRef.current = true;
       suppressNextAutoSaveRef.current = true;
       const safeAccount = mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile);
-      const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
+      setActiveCachedUserId(safeAccount.id);
+      activeUserIdRef.current = safeAccount.id;
       setTeacher(prev => {
         if (!prev) {
-          localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
+          } catch {}
           return safeAccount;
         }
         if (prev.id === safeAccount.id) {
           const mergedProfile = mergeTeacherProfiles(prev, safeAccount);
-          localStorage.setItem('logged_in_teacher', JSON.stringify(mergedProfile));
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(mergedProfile));
+          } catch {}
           return mergedProfile;
         }
         return prev;
       });
-      if (mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-        applyMergedClassesToState(safeAccount.id, mergedClasses);
+      if (sessionRes.workspace && !isRestoringBackupRef.current) {
+        if (hasPendingOfflineSync(safeAccount.id)) {
+          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
+          if (mergedClasses.length > 0) {
+            applyMergedClassesToState(safeAccount.id, mergedClasses);
+          }
+        } else {
+          // Cloud is the primary source of truth on initial load
+          applyRemoteWorkspaceToLiveState(safeAccount, sessionRes.workspace);
+        }
       }
+      emitCloudSyncState('synced');
       setCloudSessionReadySeq((s) => s + 1);
       window.setTimeout(() => {
         suppressNextAutoSaveRef.current = false;
+        isHydratingAccountRef.current = false;
       }, 750);
     })();
     return () => {
       cancelled = true;
     };
-  }, [applyMergedClassesToState]);
+  }, [applyMergedClassesToState, applyRemoteWorkspaceToLiveState]);
 
-  // Signed-in teacher sync: restores latest Cloudflare D1 profile & workspace first, then syncs any newer local data
+  // Signed-in teacher Cloud-first hydration: flush any queued offline edits, then ALWAYS fetch latest Cloudflare D1/KV state exclusively for this userId before enabling auto-save
   useEffect(() => {
-    if (!teacher?.id) return;
+    if (!teacher?.id) {
+      isHydratingAccountRef.current = false;
+      return;
+    }
     let cancelled = false;
     const currentTeacher = stripSensitiveAccountFields(teacher);
+    setActiveCachedUserId(currentTeacher.id);
+    activeUserIdRef.current = currentTeacher.id;
 
     (async () => {
+      isHydratingAccountRef.current = true;
       suppressNextAutoSaveRef.current = true;
+      clearPendingSaveTimers();
       try {
-        // First claim any pre-login / guest classes into this teacher's account
-        const claimRes = applyCloudWorkspaceToLocal(currentTeacher, undefined);
-        if (!cancelled && claimRes.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-          applyMergedClassesToState(currentTeacher.id, claimRes.mergedClasses);
-        }
-
         if (!getCloudSessionToken()) {
-          // Attempt silent session restore first
+          // Attempt silent session restore from Cloudflare D1/KV first
           const sessionRes = await cloudRestoreSession();
-          if (cancelled) return;
+          if (cancelled || activeUserIdRef.current !== currentTeacher.id) return;
           if (sessionRes.ok && sessionRes.account?.id === currentTeacher.id) {
-            const mergedAcc = mergeTeacherProfiles(currentTeacher, mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile));
+            const mergedAcc = mergeTeacherProfiles(
+              currentTeacher,
+              mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile)
+            );
             setTeacher((prev) => {
               if (!prev || prev.id !== currentTeacher.id) return prev;
               const next = mergeTeacherProfiles(prev, mergedAcc);
@@ -1514,20 +1570,29 @@ export default function App() {
               } catch {}
               return next;
             });
-            if (sessionRes.workspace) {
-              const restored = applyCloudWorkspaceToLocal(mergedAcc, sessionRes.workspace);
-              if (!cancelled && restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-                applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
+
+            if (hasPendingOfflineSync(mergedAcc.id)) {
+              const flushRes = await flushOfflineSyncQueue(mergedAcc, latestCloudStateRef.current);
+              if (!cancelled && activeUserIdRef.current === currentTeacher.id && flushRes.workspace && !isRestoringBackupRef.current) {
+                applyRemoteWorkspaceToLiveState(mergedAcc, flushRes.workspace);
               }
+            } else if (sessionRes.workspace && !isRestoringBackupRef.current) {
+              applyRemoteWorkspaceToLiveState(mergedAcc, sessionRes.workspace);
             }
-            if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+            if (!cancelled && activeUserIdRef.current === currentTeacher.id) {
+              emitCloudSyncState('synced');
+              setCloudSessionReadySeq((s) => s + 1);
+            }
             return;
           }
 
-          // For already-signed-in OAuth or previously local-only accounts without a cloud token yet, sync them now
+          // For already-signed-in OAuth or previously local-only accounts without a cloud token yet, sync strictly from server without sweeping leftover browser keys
           const syncRes = await cloudOAuthSyncAccount(currentTeacher, latestCloudStateRef.current);
-          if (!cancelled && syncRes.ok) {
-            const mergedAcc = mergeTeacherProfiles(currentTeacher, mergeTeacherProfiles(syncRes.account, syncRes.workspace?.teacherProfile));
+          if (!cancelled && activeUserIdRef.current === currentTeacher.id && syncRes.ok) {
+            const mergedAcc = mergeTeacherProfiles(
+              currentTeacher,
+              mergeTeacherProfiles(syncRes.account, syncRes.workspace?.teacherProfile)
+            );
             setTeacher((prev) => {
               if (!prev || prev.id !== currentTeacher.id) return prev;
               const next = mergeTeacherProfiles(prev, mergedAcc);
@@ -1536,19 +1601,30 @@ export default function App() {
               } catch {}
               return next;
             });
-            if (syncRes.workspace) {
-              const restored = applyCloudWorkspaceToLocal(mergedAcc, syncRes.workspace);
-              if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-                applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
-              }
+            if (syncRes.workspace && !isRestoringBackupRef.current) {
+              applyRemoteWorkspaceToLiveState(mergedAcc, syncRes.workspace);
+            }
+            emitCloudSyncState('synced');
+          }
+          if (!cancelled && activeUserIdRef.current === currentTeacher.id) {
+            setCloudSessionReadySeq((s) => s + 1);
+          }
+        } else {
+          // Already authenticated: flush offline queue for THIS user only, then fetch authoritative Cloud snapshot exclusively for THIS userId
+          if (hasPendingOfflineSync(currentTeacher.id)) {
+            const flushRes = await flushOfflineSyncQueue(currentTeacher, latestCloudStateRef.current);
+            if (!cancelled && activeUserIdRef.current === currentTeacher.id && flushRes.workspace && !isRestoringBackupRef.current) {
+              applyRemoteWorkspaceToLiveState(currentTeacher, flushRes.workspace);
+              setCloudSessionReadySeq((s) => s + 1);
+              return;
             }
           }
-          if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
-        } else {
-          // Already authenticated in memory (e.g. right after Sign In on another device):
-          // pull & hydrate the latest cloud workspace first instead of pushing unhydrated empty state!
-          const latestRes = await cloudLoadLatestWorkspace(currentTeacher.id);
-          if (!cancelled && latestRes.ok && latestRes.workspace) {
+
+          const latestRes = await cloudLoadLatestWorkspace(currentTeacher.id, {
+            sinceVersion: 0,
+            showIndicator: true,
+          });
+          if (!cancelled && activeUserIdRef.current === currentTeacher.id && latestRes.ok && latestRes.workspace && !isRestoringBackupRef.current) {
             const mergedAcc = mergeTeacherProfiles(currentTeacher, latestRes.workspace.teacherProfile);
             setTeacher((prev) => {
               if (!prev || prev.id !== currentTeacher.id) return prev;
@@ -1558,16 +1634,18 @@ export default function App() {
               } catch {}
               return next;
             });
-            const restored = applyCloudWorkspaceToLocal(mergedAcc, latestRes.workspace);
-            if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-              applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
-            }
+            applyRemoteWorkspaceToLiveState(mergedAcc, latestRes.workspace);
           }
-          if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+          if (!cancelled && activeUserIdRef.current === currentTeacher.id) {
+            setCloudSessionReadySeq((s) => s + 1);
+          }
         }
       } finally {
         window.setTimeout(() => {
-          suppressNextAutoSaveRef.current = false;
+          if (!cancelled && activeUserIdRef.current === currentTeacher.id) {
+            suppressNextAutoSaveRef.current = false;
+            isHydratingAccountRef.current = false;
+          }
         }, 750);
       }
     })();
@@ -1575,9 +1653,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [teacher?.id, applyMergedClassesToState]);
+  }, [teacher?.id, clearPendingSaveTimers, applyRemoteWorkspaceToLiveState]);
 
-  // Live Multi-Device Real-Time WebSocket Sync (PC, Laptop, iPad, iPhone, Android)
+  // Live Multi-Device Real-Time Sync (WebSocket + BroadcastChannel + Smart Version Polling across PC, Mac, iPad, iPhone, Android)
   useEffect(() => {
     if (!teacher?.id) {
       realtimeSyncHandleRef.current?.disconnect();
@@ -1588,10 +1666,13 @@ export default function App() {
     const currentTeacher = stripSensitiveAccountFields(teacher);
     const handle = connectRealtimeAccountSync(currentTeacher.id, {
       onWorkspaceUpdated: (workspace) => {
+        if (activeUserIdRef.current !== currentTeacher.id) return;
         applyRemoteWorkspaceToLiveState(currentTeacher, workspace);
       },
       onProfileUpdated: (remoteAccount) => {
+        if (activeUserIdRef.current !== currentTeacher.id) return;
         const safeRemote = stripSensitiveAccountFields(remoteAccount);
+        if (safeRemote.id && safeRemote.id !== currentTeacher.id) return;
         setTeacher((prev) => {
           if (!prev || prev.id !== currentTeacher.id) return prev;
           const merged = mergeTeacherProfiles(prev, safeRemote);
@@ -1601,14 +1682,39 @@ export default function App() {
           return merged;
         });
       },
+      onReconnectOrFocus: async () => {
+        if (activeUserIdRef.current !== currentTeacher.id || isHydratingAccountRef.current) return;
+        if (hasPendingOfflineSync(currentTeacher.id)) {
+          const flushRes = await flushOfflineSyncQueue(currentTeacher, latestCloudStateRef.current);
+          if (flushRes.ok && flushRes.workspace) {
+            realtimeSyncHandleRef.current?.notifySameBrowserTabs(flushRes.workspace);
+          }
+        }
+      },
       onLocalStorageMutated: () => {
-        if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+        if (
+          activeUserIdRef.current !== currentTeacher.id ||
+          isHydratingAccountRef.current ||
+          isRestoringBackupRef.current ||
+          suppressNextAutoSaveRef.current ||
+          isApplyingRemoteSync()
+        ) {
+          return;
+        }
         if (storageSyncTimerRef.current !== null) {
           window.clearTimeout(storageSyncTimerRef.current);
         }
         storageSyncTimerRef.current = window.setTimeout(() => {
           storageSyncTimerRef.current = null;
-          if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+          if (
+            activeUserIdRef.current !== currentTeacher.id ||
+            isHydratingAccountRef.current ||
+            isRestoringBackupRef.current ||
+            suppressNextAutoSaveRef.current ||
+            isApplyingRemoteSync()
+          ) {
+            return;
+          }
           cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current)
             .then((res) => {
               if (res.ok && res.workspace) {
@@ -1623,13 +1729,29 @@ export default function App() {
     realtimeSyncHandleRef.current = handle;
 
     const handleLocalDataChanged = () => {
-      if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+      if (
+        activeUserIdRef.current !== currentTeacher.id ||
+        isHydratingAccountRef.current ||
+        isRestoringBackupRef.current ||
+        suppressNextAutoSaveRef.current ||
+        isApplyingRemoteSync()
+      ) {
+        return;
+      }
       if (storageSyncTimerRef.current !== null) {
         window.clearTimeout(storageSyncTimerRef.current);
       }
       storageSyncTimerRef.current = window.setTimeout(() => {
         storageSyncTimerRef.current = null;
-        if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+        if (
+          activeUserIdRef.current !== currentTeacher.id ||
+          isHydratingAccountRef.current ||
+          isRestoringBackupRef.current ||
+          suppressNextAutoSaveRef.current ||
+          isApplyingRemoteSync()
+        ) {
+          return;
+        }
         const teacherWithPrefs: TeacherAccount = {
           ...currentTeacher,
           preferences: {
@@ -1666,9 +1788,16 @@ export default function App() {
     };
   }, [teacher?.id, cloudSessionReadySeq, applyRemoteWorkspaceToLiveState]);
 
-  // Fast real-time debounced auto-save (350ms) of all data, profile, settings & counts so refreshes and other devices stay 100% synced
+  // Fast real-time debounced auto-save (350ms) of all data, profile, settings & counts — strictly blocked while hydrating/switching accounts
   useEffect(() => {
-    if (!teacher?.id || isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) {
+    if (
+      !teacher?.id ||
+      activeUserIdRef.current !== teacher.id ||
+      isHydratingAccountRef.current ||
+      isRestoringBackupRef.current ||
+      suppressNextAutoSaveRef.current ||
+      isApplyingRemoteSync()
+    ) {
       return;
     }
     const currentTeacher: TeacherAccount = {
@@ -1682,8 +1811,20 @@ export default function App() {
         quizLeftView,
       },
     };
-    const timer = window.setTimeout(() => {
-      if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (
+        activeUserIdRef.current !== currentTeacher.id ||
+        isHydratingAccountRef.current ||
+        isRestoringBackupRef.current ||
+        suppressNextAutoSaveRef.current ||
+        isApplyingRemoteSync()
+      ) {
+        return;
+      }
       saveAccountLocalSnapshot(currentTeacher.id, currentTeacher.username, currentTeacher.email);
       cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current)
         .then((res) => {
@@ -1693,7 +1834,12 @@ export default function App() {
         })
         .catch(() => {});
     }, 350);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [
     teacher?.id,
     teacher?.name,
@@ -1724,7 +1870,15 @@ export default function App() {
     if (!teacher?.id) return;
     const currentTeacher = stripSensitiveAccountFields(teacher);
     const flushNow = () => {
-      if (isRestoringBackupRef.current || isApplyingRemoteSync()) return;
+      if (
+        activeUserIdRef.current !== currentTeacher.id ||
+        isHydratingAccountRef.current ||
+        isRestoringBackupRef.current ||
+        suppressNextAutoSaveRef.current ||
+        isApplyingRemoteSync()
+      ) {
+        return;
+      }
       saveAccountLocalSnapshot(currentTeacher.id, currentTeacher.username, currentTeacher.email);
       cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current, { keepalive: true }).catch(() => {});
     };
@@ -4531,8 +4685,15 @@ export default function App() {
     setIsLogoutModalOpen(false);
     setIsProfileModalOpen(false);
 
-    // Save complete per-account snapshot & flush BOTH profile + workspace to Cloudflare/server BEFORE clearing session so zero data is lost
-    if (teacher) {
+    // Immediately block any pending auto-saves and stop background sync polling / WebSocket
+    isHydratingAccountRef.current = true;
+    suppressNextAutoSaveRef.current = true;
+    clearPendingSaveTimers();
+    realtimeSyncHandleRef.current?.disconnect();
+    realtimeSyncHandleRef.current = null;
+
+    // Save outgoing user's own snapshot & flush BOTH profile + workspace to Cloudflare D1/KV BEFORE clearing session
+    if (teacher && getCloudSessionToken()) {
       const safeTeacher: TeacherAccount = {
         ...stripSensitiveAccountFields(teacher),
         preferences: {
@@ -4554,20 +4715,17 @@ export default function App() {
           new Promise<void>((resolve) => setTimeout(resolve, 2500)),
         ]);
       } catch {}
-      cloudLogoutSession().catch(() => {});
-    } else {
-      cloudLogoutSession().catch(() => {});
     }
 
-    // Clear logged in teacher session token and guest cache (DO NOT wipe khmer_teacher_classes_${teacher.id} or students_class_*!)
-    localStorage.removeItem('logged_in_teacher');
-    localStorage.removeItem('google_sheets_connected_email');
-    localStorage.removeItem('khmer_guest_classes_v2');
-    localStorage.removeItem('khmer_guest_active_class_id_v2');
-    localStorage.removeItem('khmer_teacher_classes');
-    localStorage.removeItem('khmer_teacher_active_class_id');
+    await cloudLogoutSession().catch(() => {});
 
-    // Reset application states back to empty logged-out state
+    // Purge ALL active working localStorage keys so the previous teacher's data NEVER flashes or leaks into the next teacher's account
+    purgeActiveWorkspaceLocalStorage();
+
+    // Clear all active refs and application state immediately
+    activeUserIdRef.current = '';
+    studentsRef.current = [];
+    lastLoadedClassId.current = '';
     setTeacher(null);
     setClasses([]);
     setActiveClassId('');
@@ -4579,6 +4737,9 @@ export default function App() {
     setManualCalledIds([]);
     setSelectedStudentId(null);
     setActiveCardId(null);
+    setRemoteSyncSubPanelRev((prev) => prev + 1);
+    suppressNextAutoSaveRef.current = false;
+    isHydratingAccountRef.current = false;
     showToast('បានចាកចេញពីគណនី (Logged Out)');
   };
 
@@ -4630,17 +4791,33 @@ export default function App() {
         fullScreen={true}
         onClose={() => {}}
         onLoginSuccess={(acc) => {
+          // Strict account switch: cancel any pending saves, disconnect old WS, clear old state, and let Cloud-first hydration load strictly for this userId
+          clearPendingSaveTimers();
+          realtimeSyncHandleRef.current?.disconnect();
+          realtimeSyncHandleRef.current = null;
+          isHydratingAccountRef.current = true;
           suppressNextAutoSaveRef.current = true;
+
           const safeAcc = stripSensitiveAccountFields(acc);
-          restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
-          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
-          if (mergedClasses.length > 0) {
-            applyMergedClassesToState(safeAcc.id, mergedClasses);
-          }
+          setActiveCachedUserId(safeAcc.id);
+          activeUserIdRef.current = safeAcc.id;
+          studentsRef.current = [];
+          lastLoadedClassId.current = '';
+          setClasses([]);
+          setActiveClassId('');
+          setStudents([]);
+          setCards([]);
+          setSubjects([]);
+          setChapters([]);
+          setPickedIds([]);
+          setManualCalledIds([]);
+          setSelectedStudentId(null);
+          setActiveCardId(null);
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(safeAcc));
+          } catch {}
           setTeacher(safeAcc);
-          window.setTimeout(() => {
-            suppressNextAutoSaveRef.current = false;
-          }, 900);
+          setRemoteSyncSubPanelRev((prev) => prev + 1);
         }}
         initialMode={authModalMode}
       />
@@ -4661,6 +4838,7 @@ export default function App() {
         >
           <div className="w-9 h-9 sm:w-11 sm:h-11 flex items-center justify-center relative drop-shadow-xs shrink-0">
             <SovannaphumiLogo
+              key={teacher?.schoolLogoUrl || teacher?.id || 'default-logo'}
               className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl"
               src={teacher?.schoolLogoUrl}
               alt={teacher?.schoolName || 'ក្រសួងអប់រំ យុវជន និងកីឡា'}
@@ -4919,6 +5097,7 @@ export default function App() {
                 <div className="w-8 h-8 rounded-full overflow-hidden border-2 border-emerald-500/40 bg-emerald-500 flex items-center justify-center text-white text-xs font-black shadow-xs group-hover/prof:border-emerald-500 transition-all">
                   {teacher.avatarUrl ? (
                     <img 
+                      key={teacher.id}
                       src={teacher.avatarUrl} 
                       alt={teacher.name} 
                       className="w-full h-full object-cover select-none" 
@@ -5031,84 +5210,139 @@ export default function App() {
             <Settings className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-blue-500 group-hover:rotate-90 transition-transform duration-300" />
           </button>
 
-          {/* Accurate Cloud Sync Status Indicator ("Saving...", "Saved", "Offline / Saved locally", "Sync failed") */}
+          {/* Real-Time Cloud Sync Status Badge ("Syncing...", "Synced", "Offline - Queued", "Sync Error" + Manual Refresh / Retry) */}
           {(() => {
             const effectiveSyncState: CloudSyncIndicatorState =
-              cloudSyncIndicator === 'saving' || loadingCloudData
-                ? 'saving'
+              cloudSyncIndicator === 'syncing' || loadingCloudData
+                ? 'syncing'
                 : cloudSyncIndicator === 'error'
                 ? 'error'
                 : cloudSyncIndicator === 'offline' || quotaExceeded
                 ? 'offline'
-                : 'saved';
+                : 'synced';
+
+            const handleForceCloudSync = async () => {
+              if (!teacher) {
+                setAuthModalMode('login');
+                setIsAuthModalOpen(true);
+                return;
+              }
+              const safeTeacher: TeacherAccount = {
+                ...stripSensitiveAccountFields(teacher),
+                preferences: {
+                  ...(teacher.preferences || {}),
+                  darkMode: isDarkMode,
+                  soundEnabled: soundOn,
+                  language,
+                  wheelDisplayMode,
+                  quizLeftView,
+                },
+              };
+              saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
+              emitCloudSyncState('syncing');
+
+              // 1. Flush any queued offline changes or push current local state safely with timestamp merge
+              const saveRes = hasPendingOfflineSync(safeTeacher.id)
+                ? await flushOfflineSyncQueue(safeTeacher, latestCloudStateRef.current)
+                : await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
+
+              if (!saveRes.ok) {
+                showToast(
+                  saveRes.error === 'Offline' || saveRes.error === 'Network unreachable'
+                    ? (language === 'km' ? 'គ្មានអ៊ីនធឺណិត — បានដាក់ក្នុងជួរ Offline ហើយនឹង Sync ដោយស្វ័យប្រវត្តិ' : 'Offline — changes queued and will auto-sync on reconnect')
+                    : (language === 'km' ? 'ការ Sync ទៅ Cloud បរាជ័យ សូមចុច Retry Sync ម្ដងទៀត' : 'Cloud sync failed — please click Retry Sync')
+                );
+                return;
+              }
+
+              // 2. Force-pull authoritative latest state from Cloud (in case another device wrote newer keys)
+              const latestRes = await cloudLoadLatestWorkspace(safeTeacher.id, {
+                sinceVersion: 0,
+                showIndicator: true,
+              });
+              if (latestRes.ok && latestRes.workspace) {
+                applyRemoteWorkspaceToLiveState(safeTeacher, latestRes.workspace);
+                realtimeSyncHandleRef.current?.notifySameBrowserTabs(latestRes.workspace);
+              } else if (saveRes.workspace) {
+                realtimeSyncHandleRef.current?.notifySameBrowserTabs(saveRes.workspace);
+              }
+
+              showToast(
+                language === 'km'
+                  ? 'បាន Sync ទិន្នន័យចុងក្រោយជាមួយ Cloud គ្រប់ឧបករណ៍រួចរាល់!'
+                  : 'Synced latest data with Cloud across all devices!'
+              );
+            };
 
             const badgeConfig =
-              effectiveSyncState === 'saving'
+              effectiveSyncState === 'syncing'
                 ? {
-                    label: language === 'km' ? 'កំពុងរក្សាទុក...' : 'Saving...',
-                    tooltip: language === 'km' ? 'កំពុងរក្សាទុកទិន្នន័យទៅលើ Cloud...' : 'Saving changes to Cloud...',
+                    label: 'Syncing...',
+                    tooltip: language === 'km' ? 'កំពុង Sync ទិន្នន័យជាមួយ Cloud...' : 'Syncing changes with Cloud...',
                     classes: 'text-indigo-600 dark:text-indigo-300 bg-indigo-50/90 dark:bg-indigo-950/50 border-indigo-200/70 dark:border-indigo-800/50',
                   }
                 : effectiveSyncState === 'error'
                 ? {
-                    label: language === 'km' ? 'Sync បរាជ័យ' : 'Sync failed',
-                    tooltip: cloudSyncErrorMsg || (language === 'km' ? 'រក្សាទុកលើ Cloud បរាជ័យ — ចុចដើម្បីសាកល្បងម្ដងទៀត' : 'Cloud sync failed — click to retry'),
-                    classes: 'text-red-600 dark:text-red-400 bg-red-50/90 dark:bg-red-950/50 border-red-200/70 dark:border-red-800/50 hover:bg-red-100/80',
+                    label: 'Sync Error',
+                    tooltip: cloudSyncErrorMsg || (language === 'km' ? 'ការ Sync លើ Cloud បរាជ័យ — ចុច Retry Sync' : 'Cloud sync failed — click Retry Sync'),
+                    classes: 'text-red-600 dark:text-red-400 bg-red-50/90 dark:bg-red-950/50 border-red-200/70 dark:border-red-800/50',
                   }
                 : effectiveSyncState === 'offline'
                 ? {
-                    label: language === 'km' ? 'Offline / ក្នុងឧបករណ៍' : 'Offline / Saved locally',
-                    tooltip: language === 'km' ? 'គ្មានអ៊ីនធឺណិត — ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍ដោយសុវត្ថិភាព (ចុចដើម្បីសាកល្បង Sync)' : 'Offline — changes saved locally (click to retry Cloud sync)',
-                    classes: 'text-amber-600 dark:text-amber-400 bg-amber-50/90 dark:bg-amber-950/50 border-amber-200/60 dark:border-amber-800/40 hover:bg-amber-100/70',
+                    label: 'Offline - Queued',
+                    tooltip: language === 'km' ? 'គ្មានអ៊ីនធឺណិត — ការកែប្រែត្រូវបានដាក់ជួររង់ចាំ ហើយនឹង Sync ស្វ័យប្រវត្តិពេលមានអ៊ីនធឺណិតវិញ' : 'Offline — changes queued and will auto-sync when back online',
+                    classes: 'text-amber-700 dark:text-amber-300 bg-amber-50/90 dark:bg-amber-950/50 border-amber-200/70 dark:border-amber-800/50',
                   }
                 : {
-                    label: language === 'km' ? 'បានរក្សាទុក' : 'Saved',
+                    label: 'Synced',
                     tooltip: teacher
-                      ? (language === 'km' ? `បានរក្សាទុកគណនី ${teacher.username} លើ Cloud រួចរាល់ (ចុចដើម្បី Sync ឥឡូវ)` : `Saved account ${teacher.username} to Cloud (click to sync now)`)
-                      : (language === 'km' ? 'បានរក្សាទុកក្នុងឧបករណ៍' : 'Saved locally'),
-                    classes: 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200/60 dark:border-emerald-800/40 hover:bg-emerald-100/70',
+                      ? (language === 'km' ? `បាន Sync គណនី ${teacher.username} ជាមួយ Cloudflare Cloud រួចរាល់` : `Synced account ${teacher.username} with Cloudflare Cloud`)
+                      : (language === 'km' ? 'ចូលគណនីដើម្បី Sync ទិន្នន័យលើ Cloud គ្រប់ឧបករណ៍' : 'Sign in to enable multi-device Cloud sync'),
+                    classes: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200/70 dark:border-emerald-800/50',
                   };
 
             return (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!teacher) return;
-                  const safeTeacher: TeacherAccount = {
-                    ...stripSensitiveAccountFields(teacher),
-                    preferences: {
-                      ...(teacher.preferences || {}),
-                      darkMode: isDarkMode,
-                      soundEnabled: soundOn,
-                      language,
-                      wheelDisplayMode,
-                      quizLeftView,
-                    },
-                  };
-                  saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
-                  const res = await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
-                  if (res.ok) {
-                    showToast(language === 'km' ? 'បានរក្សាទុកទិន្នន័យទាំងអស់ទៅលើ Cloud រួចរាល់!' : 'All data saved to Cloud!');
-                  } else {
-                    showToast(
-                      res.error === 'Offline' || res.error === 'Network unreachable'
-                        ? (language === 'km' ? 'គ្មានអ៊ីនធឺណិត — ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍' : 'Offline — saved locally')
-                        : (language === 'km' ? 'រក្សាទុកលើ Cloud បរាជ័យ សូមព្យាយាមម្ដងទៀត' : 'Cloud sync failed, please retry')
-                    );
-                  }
-                }}
+              <div
                 title={badgeConfig.tooltip}
-                className={`inline-flex items-center gap-1.5 font-bold text-[10px] px-2.5 py-1 rounded-xl border select-none shadow-2xs leading-none shrink-0 cursor-pointer transition-colors ${badgeConfig.classes}`}
+                className={`inline-flex items-center gap-1.5 font-bold text-[10px] pl-2.5 pr-1.5 py-1 rounded-xl border select-none shadow-2xs leading-none shrink-0 transition-colors ${badgeConfig.classes}`}
               >
-                {effectiveSyncState === 'saving' ? (
+                {effectiveSyncState === 'syncing' ? (
                   <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                ) : effectiveSyncState === 'saved' ? (
-                  <Check className="w-3 h-3 shrink-0" />
+                ) : effectiveSyncState === 'synced' ? (
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                  </span>
+                ) : effectiveSyncState === 'offline' ? (
+                  <span className="inline-flex rounded-full h-2 w-2 bg-amber-500 shrink-0" />
                 ) : (
-                  <Cloud className="w-3 h-3 shrink-0" />
+                  <span className="inline-flex rounded-full h-2 w-2 bg-red-500 shrink-0" />
                 )}
+
                 <span className="hidden sm:inline whitespace-nowrap">{badgeConfig.label}</span>
-              </button>
+
+                {effectiveSyncState === 'error' ? (
+                  <button
+                    type="button"
+                    onClick={handleForceCloudSync}
+                    className="ml-0.5 px-1.5 py-0.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[9px] font-black tracking-tight transition-colors cursor-pointer whitespace-nowrap"
+                    title={language === 'km' ? 'សាកល្បង Sync ម្ដងទៀត' : 'Retry Cloud Sync'}
+                  >
+                    Retry Sync
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleForceCloudSync}
+                    disabled={effectiveSyncState === 'syncing'}
+                    className="p-0.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50"
+                    title={language === 'km' ? 'ចុចដើម្បី Sync ទិន្នន័យជាមួយ Cloud ឥឡូវនេះ' : 'Force refresh & sync with Cloud now'}
+                    aria-label="Force Sync with Cloud"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${effectiveSyncState === 'syncing' ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+              </div>
             );
           })()}
         </div>
@@ -6049,17 +6283,33 @@ export default function App() {
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         onLoginSuccess={(acc) => {
+          // Strict account switch: cancel any pending saves, disconnect old WS, clear old state, and let Cloud-first hydration load strictly for this userId
+          clearPendingSaveTimers();
+          realtimeSyncHandleRef.current?.disconnect();
+          realtimeSyncHandleRef.current = null;
+          isHydratingAccountRef.current = true;
           suppressNextAutoSaveRef.current = true;
+
           const safeAcc = stripSensitiveAccountFields(acc);
-          restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
-          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
-          if (mergedClasses.length > 0) {
-            applyMergedClassesToState(safeAcc.id, mergedClasses);
-          }
+          setActiveCachedUserId(safeAcc.id);
+          activeUserIdRef.current = safeAcc.id;
+          studentsRef.current = [];
+          lastLoadedClassId.current = '';
+          setClasses([]);
+          setActiveClassId('');
+          setStudents([]);
+          setCards([]);
+          setSubjects([]);
+          setChapters([]);
+          setPickedIds([]);
+          setManualCalledIds([]);
+          setSelectedStudentId(null);
+          setActiveCardId(null);
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(safeAcc));
+          } catch {}
           setTeacher(safeAcc);
-          window.setTimeout(() => {
-            suppressNextAutoSaveRef.current = false;
-          }, 900);
+          setRemoteSyncSubPanelRev((prev) => prev + 1);
         }}
         initialMode={authModalMode}
       />

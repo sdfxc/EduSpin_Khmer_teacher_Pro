@@ -21,6 +21,7 @@ export interface CloudWorkspacePayload {
   teacherProfile: TeacherAccount;
   classes: ClassInfo[];
   storageDump: Record<string, any>;
+  keyTimestamps?: Record<string, number>;
   dataCounts: SavedAccountDataCounts;
   updatedAt?: string;
   version?: number;
@@ -37,11 +38,12 @@ export interface CloudAuthResult {
   error?: string;
 }
 
-export type CloudSyncIndicatorState = "idle" | "saving" | "saved" | "offline" | "error";
+export type CloudSyncIndicatorState = "syncing" | "synced" | "offline" | "error";
 
 export interface CloudSyncLifecycleEvent {
   state: CloudSyncIndicatorState;
   message?: string;
+  queued?: boolean;
   updatedAt?: string;
 }
 
@@ -56,13 +58,53 @@ export interface CloudSyncStatusSnapshot {
 // IN-MEMORY SESSION TOKEN (NEVER STORED IN localStorage OR sessionStorage)
 // =========================================================================
 
+const LEGACY_KEY_TIMESTAMPS_KEY = "eduspin_key_timestamps_v1";
+const LEGACY_OFFLINE_QUEUE_KEY = "eduspin_offline_sync_queue_v1";
+const USER_CACHE_PREFIX = "eduspin_cache_";
+const USER_KEY_TIMESTAMPS_PREFIX = "eduspin_key_timestamps_";
+const USER_OFFLINE_QUEUE_PREFIX = "eduspin_offline_queue_";
+
+function normUserId(raw: string | undefined | null): string {
+  return String(raw || "").trim().toLowerCase().replace(/^@/, "");
+}
+
+function userCacheStorageKey(userId: string): string {
+  return `${USER_CACHE_PREFIX}${normUserId(userId)}`;
+}
+
+function userKeyTimestampsStorageKey(userId: string): string {
+  return `${USER_KEY_TIMESTAMPS_PREFIX}${normUserId(userId)}`;
+}
+
+function userOfflineQueueStorageKey(userId: string): string {
+  return `${USER_OFFLINE_QUEUE_PREFIX}${normUserId(userId)}`;
+}
+
+interface OfflineSyncQueueEntry {
+  accountId: string;
+  pendingWorkspace: boolean;
+  pendingProfile?: TeacherAccount;
+  queuedAt: number;
+  attempts: number;
+  lastError?: string;
+}
+
 let memoryBearerToken: string | null = null;
+let activeCachedUserId = "";
 let lastSyncStatus: CloudSyncStatusSnapshot | null = null;
 let currentSyncIndicator: CloudSyncLifecycleEvent = {
-  state: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "saved",
+  state: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "synced",
+  queued: false,
 };
 let lastKnownCloudVersion = 0;
 let remoteSyncApplyingDepth = 0;
+const keyTimestampsByUser = new Map<string, Record<string, number>>();
+let offlineFlushInFlight: Promise<{
+  ok: boolean;
+  syncedAnything: boolean;
+  workspace?: CloudWorkspacePayload;
+  error?: string;
+}> | null = null;
 
 const SYNC_CLIENT_ID =
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -73,15 +115,299 @@ export function getSyncClientId(): string {
   return SYNC_CLIENT_ID;
 }
 
+export function setActiveCachedUserId(userId: string | null | undefined) {
+  activeCachedUserId = normUserId(userId);
+}
+
+export function getActiveCachedUserId(): string {
+  return activeCachedUserId;
+}
+
+function resolveUserIdForTimestamps(explicitUserId?: string): string {
+  return normUserId(explicitUserId || activeCachedUserId);
+}
+
+function loadKeyTimestampsMap(explicitUserId?: string): Record<string, number> {
+  const uid = resolveUserIdForTimestamps(explicitUserId);
+  if (!uid) return {};
+  const existing = keyTimestampsByUser.get(uid);
+  if (existing) return existing;
+
+  const map: Record<string, number> = {};
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(userKeyTimestampsStorageKey(uid));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            const n = Number(v);
+            if (Number.isFinite(n) && n > 0) map[k] = n;
+          }
+        }
+      }
+    } catch {}
+  }
+  keyTimestampsByUser.set(uid, map);
+  return map;
+}
+
+function persistKeyTimestampsMap(explicitUserId?: string) {
+  const uid = resolveUserIdForTimestamps(explicitUserId);
+  if (typeof window === "undefined" || !uid) return;
+  const map = keyTimestampsByUser.get(uid);
+  if (!map) return;
+  try {
+    localStorage.setItem(userKeyTimestampsStorageKey(uid), JSON.stringify(map));
+  } catch {}
+}
+
+export function recordLocalKeyTimestamp(key: string, ts = Date.now(), explicitUserId?: string) {
+  if (!key || isApplyingRemoteSync()) return;
+  if (
+    key === LEGACY_KEY_TIMESTAMPS_KEY ||
+    key === LEGACY_OFFLINE_QUEUE_KEY ||
+    key.startsWith(USER_CACHE_PREFIX) ||
+    key.startsWith(USER_KEY_TIMESTAMPS_PREFIX) ||
+    key.startsWith(USER_OFFLINE_QUEUE_PREFIX)
+  ) {
+    return;
+  }
+  const uid = resolveUserIdForTimestamps(explicitUserId);
+  if (!uid) return;
+  const map = loadKeyTimestampsMap(uid);
+  map[key] = Math.max(ts, (map[key] || 0) + 1);
+  persistKeyTimestampsMap(uid);
+}
+
+export function syncKeyTimestampsFromRemote(remoteTs?: Record<string, number> | null, explicitUserId?: string) {
+  if (!remoteTs || typeof remoteTs !== "object") return;
+  const uid = resolveUserIdForTimestamps(explicitUserId);
+  if (!uid) return;
+  const map = loadKeyTimestampsMap(uid);
+  let changed = false;
+  for (const [k, v] of Object.entries(remoteTs)) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > (map[k] || 0)) {
+      map[k] = n;
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistKeyTimestampsMap(uid);
+  }
+}
+
+export function getLocalKeyTimestampsForDump(
+  dump: Record<string, any>,
+  explicitUserId?: string
+): Record<string, number> {
+  const map = loadKeyTimestampsMap(explicitUserId);
+  const result: Record<string, number> = {};
+  for (const key of Object.keys(dump || {})) {
+    if (map[key] && map[key] > 0) {
+      result[key] = map[key];
+    }
+  }
+  return result;
+}
+
+function readOfflineQueue(accountId?: string): OfflineSyncQueueEntry | null {
+  if (typeof window === "undefined") return null;
+  const uid = normUserId(accountId || activeCachedUserId);
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(userOfflineQueueStorageKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflineSyncQueueEntry;
+    if (parsed && normUserId(parsed.accountId) === uid) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeOfflineQueue(accountId: string, entry: OfflineSyncQueueEntry | null) {
+  if (typeof window === "undefined") return;
+  const uid = normUserId(accountId);
+  if (!uid) return;
+  try {
+    if (!entry) {
+      localStorage.removeItem(userOfflineQueueStorageKey(uid));
+    } else {
+      localStorage.setItem(userOfflineQueueStorageKey(uid), JSON.stringify(entry));
+    }
+  } catch {}
+}
+
+export function hasPendingOfflineSync(accountId?: string): boolean {
+  const entry = readOfflineQueue(accountId);
+  if (!entry) return false;
+  return Boolean(entry.pendingWorkspace || entry.pendingProfile);
+}
+
+export function enqueueOfflineSync(
+  accountId: string,
+  kind: "workspace" | "profile",
+  profile?: TeacherAccount,
+  lastError?: string
+) {
+  const uid = normUserId(accountId);
+  if (!uid) return;
+  const prev = readOfflineQueue(uid);
+  const next: OfflineSyncQueueEntry = {
+    accountId: uid,
+    pendingWorkspace: kind === "workspace" ? true : Boolean(prev?.pendingWorkspace),
+    pendingProfile:
+      kind === "profile" && profile
+        ? stripSensitiveAccountFields(profile)
+        : prev?.pendingProfile,
+    queuedAt: prev?.queuedAt || Date.now(),
+    attempts: (prev?.attempts || 0) + 1,
+    lastError,
+  };
+  writeOfflineQueue(uid, next);
+}
+
+export function clearOfflineSyncQueue(accountId?: string) {
+  const uid = normUserId(accountId || activeCachedUserId);
+  if (!uid) return;
+  writeOfflineQueue(uid, null);
+}
+
+export function saveUserIsolatedCache(
+  teacher: TeacherAccount,
+  workspace: Partial<CloudWorkspacePayload>
+) {
+  if (typeof window === "undefined" || !teacher?.id) return;
+  const uid = normUserId(teacher.id);
+  if (!uid) return;
+  try {
+    const payload: CloudWorkspacePayload = {
+      accountId: uid,
+      teacherProfile: stripSensitiveAccountFields(teacher),
+      classes: Array.isArray(workspace.classes) ? workspace.classes : [],
+      storageDump: workspace.storageDump && typeof workspace.storageDump === "object" ? workspace.storageDump : {},
+      keyTimestamps: workspace.keyTimestamps,
+      dataCounts: workspace.dataCounts || {
+        totalClassesCount: Array.isArray(workspace.classes) ? workspace.classes.length : 0,
+        totalStudentsCount: 0,
+        totalQuestionsCount: 0,
+        totalSubjectsCount: 0,
+        totalChaptersCount: 0,
+        totalExamsCount: 0,
+        totalLessonPlansCount: 0,
+        totalSmartNotesCount: 0,
+        totalAttendanceRecordsCount: 0,
+        totalStorageKeysCount: workspace.storageDump ? Object.keys(workspace.storageDump).length : 0,
+      },
+      updatedAt: workspace.updatedAt || new Date().toISOString(),
+      version: workspace.version || 0,
+    };
+    localStorage.setItem(userCacheStorageKey(uid), JSON.stringify(payload));
+  } catch (err) {
+    console.warn("[CloudCache] Could not persist user-scoped cache:", err);
+  }
+}
+
+export function loadUserIsolatedCache(userId: string): CloudWorkspacePayload | null {
+  if (typeof window === "undefined" || !userId) return null;
+  const uid = normUserId(userId);
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(userCacheStorageKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CloudWorkspacePayload;
+    if (parsed && normUserId(parsed.accountId) === uid) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Purges ALL active shared working keys from localStorage on logout or account switch
+ * so the next teacher signing in on the same laptop/iPad NEVER sees or accidentally
+ * syncs the previous teacher's cached classes, students, exams, notes, or avatars.
+ * Isolated per-user caches (`eduspin_cache_{userId}`) remain safely separated by userId.
+ */
+export function purgeActiveWorkspaceLocalStorage(options?: { clearUserCacheFor?: string }) {
+  if (typeof window === "undefined") return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+
+      // Preserve strictly namespaced per-user caches & offline queues for other users
+      if (
+        key.startsWith(USER_CACHE_PREFIX) ||
+        key.startsWith(USER_KEY_TIMESTAMPS_PREFIX) ||
+        key.startsWith(USER_OFFLINE_QUEUE_PREFIX) ||
+        key.startsWith("khmer_teacher_account_snapshot_") ||
+        key === LOCAL_ACCOUNTS_KEY ||
+        key === "edu_spin_app_language" ||
+        key === "khmer_teacher_dark_mode" ||
+        key === "khmer_app_sound_enabled"
+      ) {
+        continue;
+      }
+
+      if (
+        key === "logged_in_teacher" ||
+        key === "google_sheets_connected_email" ||
+        key === "khmer_guest_classes_v2" ||
+        key === "khmer_guest_active_class_id_v2" ||
+        key === "khmer_teacher_classes" ||
+        key === "khmer_teacher_active_class_id" ||
+        key === LEGACY_KEY_TIMESTAMPS_KEY ||
+        key === LEGACY_OFFLINE_QUEUE_KEY ||
+        key.startsWith("khmer_teacher_classes_") ||
+        key.startsWith("khmer_teacher_active_class_id_") ||
+        key.startsWith("khmer_teacher_deleted_classes_") ||
+        isSyncedWorkspaceStorageKey(key)
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+
+    withRemoteSyncGuard(() => {
+      for (const k of keysToRemove) {
+        try {
+          localStorage.removeItem(k);
+        } catch {}
+      }
+      if (options?.clearUserCacheFor) {
+        const uid = normUserId(options.clearUserCacheFor);
+        if (uid) {
+          localStorage.removeItem(userCacheStorageKey(uid));
+          localStorage.removeItem(userKeyTimestampsStorageKey(uid));
+          localStorage.removeItem(userOfflineQueueStorageKey(uid));
+        }
+      }
+    });
+  } catch (err) {
+    console.warn("[CloudCache] Failed purging active workspace keys:", err);
+  }
+
+  lastKnownCloudVersion = 0;
+  lastSyncStatus = null;
+  if (options?.clearUserCacheFor) {
+    keyTimestampsByUser.delete(normUserId(options.clearUserCacheFor));
+  }
+  activeCachedUserId = "";
+}
+
 export function getCurrentCloudSyncState(): CloudSyncLifecycleEvent {
   return currentSyncIndicator;
 }
 
-export function emitCloudSyncState(state: CloudSyncIndicatorState, message?: string) {
+export function emitCloudSyncState(state: CloudSyncIndicatorState, message?: string, queued?: boolean) {
   currentSyncIndicator = {
     state,
     message,
-    updatedAt: state === "saved" ? new Date().toISOString() : currentSyncIndicator.updatedAt,
+    queued: queued !== undefined ? queued : state === "offline" || state === "error" ? hasPendingOfflineSync() : false,
+    updatedAt: state === "synced" ? new Date().toISOString() : currentSyncIndicator.updatedAt,
   };
   if (typeof window !== "undefined") {
     try {
@@ -124,6 +450,7 @@ export function getCloudSessionToken(): string | null {
 export function clearCloudSessionToken() {
   memoryBearerToken = null;
   lastKnownCloudVersion = 0;
+  activeCachedUserId = "";
 }
 
 export function getLastCloudSyncStatus(): CloudSyncStatusSnapshot | null {
@@ -259,7 +586,17 @@ const GLOBAL_DATA_KEYS = [
 
 export function isSyncedWorkspaceStorageKey(key: string): boolean {
   if (!key) return false;
-  if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) return false;
+  if (
+    key === "logged_in_teacher" ||
+    key === LOCAL_ACCOUNTS_KEY ||
+    key === LEGACY_KEY_TIMESTAMPS_KEY ||
+    key === LEGACY_OFFLINE_QUEUE_KEY ||
+    key.startsWith(USER_CACHE_PREFIX) ||
+    key.startsWith(USER_KEY_TIMESTAMPS_PREFIX) ||
+    key.startsWith(USER_OFFLINE_QUEUE_PREFIX)
+  ) {
+    return false;
+  }
   if (GLOBAL_DATA_KEYS.includes(key)) return true;
   if (key.startsWith("edu_spin_")) return true;
   if (key.startsWith("khmer_teacher_classes_")) return true;
@@ -394,8 +731,18 @@ export function collectFullLocalWorkspace(
     const key = localStorage.key(i);
     if (!key) continue;
 
-    // Never include sensitive session or raw password registries in workspace dump
-    if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
+    // Never include sensitive session, raw password registries, or sync metadata in workspace dump
+    if (
+      key === "logged_in_teacher" ||
+      key === LOCAL_ACCOUNTS_KEY ||
+      key === LEGACY_KEY_TIMESTAMPS_KEY ||
+      key === LEGACY_OFFLINE_QUEUE_KEY ||
+      key.startsWith(USER_CACHE_PREFIX) ||
+      key.startsWith(USER_KEY_TIMESTAMPS_PREFIX) ||
+      key.startsWith(USER_OFFLINE_QUEUE_PREFIX)
+    ) {
+      continue;
+    }
 
     const matchedPrefix = PER_CLASS_KEY_PREFIXES.find((p) => key.startsWith(p));
     if (matchedPrefix) {
@@ -546,13 +893,11 @@ export function applyCloudWorkspaceToLocal(
   };
 
   if (workspace?.classes) addClasses(workspace.classes);
+  // STRICT ISOLATION: only read classes owned by this exact userId (never claim global/guest keys from another user!)
   addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacher.id}`)));
-  if (teacher.username) {
+  if (teacher.username && teacher.username !== teacher.id) {
     addClasses(safeParseJson(localStorage.getItem(`khmer_teacher_classes_${teacher.username}`)));
   }
-  // Claim any classes already created while signed out
-  addClasses(safeParseJson(localStorage.getItem("khmer_guest_classes_v2")));
-  addClasses(safeParseJson(localStorage.getItem("khmer_teacher_classes")));
 
   const mergedClasses = Array.from(classMap.values()).sort((a, b) => {
     if (a.isPinned && !b.isPinned) return -1;
@@ -565,8 +910,6 @@ export function applyCloudWorkspaceToLocal(
     if (teacher.username) {
       localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(mergedClasses));
     }
-    // Clear guest class cache once claimed into the signed-in account
-    localStorage.removeItem("khmer_guest_classes_v2");
   }
 
   // 2. Smart-merge storageDump keys
@@ -674,11 +1017,20 @@ export function applyRemoteWorkspaceAuthoritative(
     return { classes: [], subPanelTouched: false };
   }
 
+  // STRICT ISOLATION: reject any remote workspace payload whose owner does not match the signed-in teacher
+  if (workspace.accountId && normUserId(workspace.accountId) !== normUserId(teacher.id)) {
+    console.error(`[CloudSync] Rejected cross-account workspace payload: expected=${teacher.id} got=${workspace.accountId}`);
+    return { classes: [], subPanelTouched: false };
+  }
+
   let subPanelTouched = false;
   let updatedClasses: ClassInfo[] = [];
 
   withRemoteSyncGuard(() => {
+    setActiveCachedUserId(teacher.id);
     setLastKnownCloudVersion(workspace.version);
+    syncKeyTimestampsFromRemote(workspace.keyTimestamps, teacher.id);
+    saveUserIsolatedCache(mergeTeacherProfiles(teacher, workspace.teacherProfile), workspace);
 
     const dump = workspace.storageDump && typeof workspace.storageDump === "object" ? workspace.storageDump : {};
 
@@ -822,18 +1174,23 @@ export async function cloudRegisterAccount(params: {
   humanToken?: string | null;
   requireHumanVerify?: boolean;
 }): Promise<CloudAuthResult> {
-  const initialWorkspace = collectFullLocalWorkspace(
-    {
-      id: params.username.trim().toLowerCase(),
-      name: params.name.trim(),
-      schoolName: params.schoolName.trim(),
-      username: params.username.trim(),
-      email: params.email,
-      authProvider: params.authProvider || "username",
+  // STRICT ISOLATION: Never sweep leftover browser localStorage from a previous teacher into a newly registered account!
+  const emptyInitialWorkspace = {
+    classes: [] as ClassInfo[],
+    storageDump: {} as Record<string, any>,
+    dataCounts: {
+      totalClassesCount: 0,
+      totalStudentsCount: 0,
+      totalQuestionsCount: 0,
+      totalSubjectsCount: 0,
+      totalChaptersCount: 0,
+      totalExamsCount: 0,
+      totalLessonPlansCount: 0,
+      totalSmartNotesCount: 0,
+      totalAttendanceRecordsCount: 0,
+      totalStorageKeysCount: 0,
     },
-    undefined,
-    true
-  );
+  };
 
   const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/register", {
     method: "POST",
@@ -841,18 +1198,21 @@ export async function cloudRegisterAccount(params: {
       ...params,
       humanToken: params.humanToken || undefined,
       requireHumanVerify: Boolean(params.requireHumanVerify),
-      initialWorkspace,
+      initialWorkspace: emptyInitialWorkspace,
     },
   });
 
   if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    purgeActiveWorkspaceLocalStorage();
     setCloudSessionToken(data.token);
+    setActiveCachedUserId(data.account.id);
     if (data.workspace) {
-      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      saveUserIsolatedCache(data.account, data.workspace);
+      applyRemoteWorkspaceAuthoritative(data.account, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "local-cloud-server",
-        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        storageBackend: data.storageBackend || "cloudflare-d1",
+        dataCounts: data.workspace.dataCounts || emptyInitialWorkspace.dataCounts,
         totalAccountsCount: data.totalAccountsCount,
       });
     }
@@ -879,7 +1239,7 @@ export async function cloudLoginAccount(params: {
   humanToken?: string | null;
   requireHumanVerify?: boolean;
 }): Promise<CloudAuthResult> {
-  const initialWorkspace = collectFullLocalWorkspace(params.legacyLocalAccount || null, undefined, true);
+  // STRICT ISOLATION: On login, ALWAYS fetch exclusively from the server for this userId — NEVER push leftover browser localStorage!
   const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/login", {
     method: "POST",
     body: {
@@ -888,20 +1248,22 @@ export async function cloudLoginAccount(params: {
       legacyLocalAccount: params.legacyLocalAccount || undefined,
       humanToken: params.humanToken || undefined,
       requireHumanVerify: Boolean(params.requireHumanVerify),
-      initialWorkspace,
     },
   });
 
   if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    purgeActiveWorkspaceLocalStorage();
     setCloudSessionToken(data.token);
     const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
+    setActiveCachedUserId(mergedAccount.id);
     if (data.workspace) {
       setLastKnownCloudVersion(data.workspace.version);
-      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
+      saveUserIsolatedCache(mergedAccount, data.workspace);
+      applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "local-cloud-server",
-        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        storageBackend: data.storageBackend || "cloudflare-d1",
+        dataCounts: data.workspace.dataCounts,
         totalAccountsCount: data.totalAccountsCount,
       });
     }
@@ -923,24 +1285,27 @@ export async function cloudLoginAccount(params: {
 
 export async function cloudOAuthSyncAccount(
   account: TeacherAccount,
-  liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
+  _liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
 ): Promise<CloudAuthResult> {
-  const initialWorkspace = collectFullLocalWorkspace(account, liveState, true);
+  // STRICT ISOLATION: Never push arbitrary leftover browser localStorage keys during OAuth sync!
   const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/oauth-sync", {
     method: "POST",
-    body: { account, initialWorkspace },
+    body: { account },
   });
 
   if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+    purgeActiveWorkspaceLocalStorage();
     setCloudSessionToken(data.token);
     const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
+    setActiveCachedUserId(mergedAccount.id);
     if (data.workspace) {
       setLastKnownCloudVersion(data.workspace.version);
-      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
+      saveUserIsolatedCache(mergedAccount, data.workspace);
+      applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "local-cloud-server",
-        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
+        storageBackend: data.storageBackend || "cloudflare-d1",
+        dataCounts: data.workspace.dataCounts,
         totalAccountsCount: data.totalAccountsCount,
       });
     }
@@ -969,12 +1334,16 @@ export async function cloudRestoreSession(): Promise<CloudAuthResult> {
   if (status === 200 && data?.authenticated && data.account && data.token) {
     setCloudSessionToken(data.token);
     const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
+    setActiveCachedUserId(mergedAccount.id);
     if (data.workspace) {
       setLastKnownCloudVersion(data.workspace.version);
-      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
+      saveUserIsolatedCache(mergedAccount, data.workspace);
+      if (!hasPendingOfflineSync(mergedAccount.id)) {
+        applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
+      }
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "local-cloud-server",
+        storageBackend: data.storageBackend || "cloudflare-d1",
         dataCounts: data.workspace.dataCounts,
       });
     }
@@ -1041,14 +1410,16 @@ export async function cloudSaveWorkspace(
   if (!teacher?.id) return { ok: false };
 
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    enqueueOfflineSync(teacher.id, "workspace", undefined, "Device offline");
+    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
     return { ok: false, error: "Offline" };
   }
 
-  if (!options?.silent) emitCloudSyncState("saving");
+  if (!options?.silent) emitCloudSyncState("syncing");
 
   const collected = collectFullLocalWorkspace(teacher, liveState, false);
   const safeProfile = stripSensitiveAccountFields(teacher);
+  const keyTimestamps = getLocalKeyTimestampsForDump(collected.storageDump, teacher.id);
 
   const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
     method: "POST",
@@ -1058,9 +1429,10 @@ export async function cloudSaveWorkspace(
       teacherProfile: safeProfile,
       classes: collected.classes,
       storageDump: collected.storageDump,
+      keyTimestamps,
       dataCounts: collected.dataCounts,
     },
-    timeoutMs: 9000,
+    timeoutMs: 12000,
     keepalive: options?.keepalive,
   });
 
@@ -1070,14 +1442,28 @@ export async function cloudSaveWorkspace(
     } else if (typeof data.workspace?.version === "number") {
       setLastKnownCloudVersion(data.workspace.version);
     }
+    if (data.workspace?.keyTimestamps) {
+      syncKeyTimestampsFromRemote(data.workspace.keyTimestamps, teacher.id);
+    }
+    saveUserIsolatedCache(safeProfile, {
+      accountId: teacher.id,
+      teacherProfile: safeProfile,
+      classes: collected.classes,
+      storageDump: collected.storageDump,
+      keyTimestamps: data.workspace?.keyTimestamps || keyTimestamps,
+      dataCounts: data.dataCounts || collected.dataCounts,
+      updatedAt: data.updatedAt || new Date().toISOString(),
+      version: typeof data.version === "number" ? data.version : data.workspace?.version || lastKnownCloudVersion,
+    });
+    clearOfflineSyncQueue(teacher.id);
     const counts = data.dataCounts || collected.dataCounts;
     const updatedAt = data.updatedAt || new Date().toISOString();
     updateLastSyncStatus({
       syncedAt: updatedAt,
-      storageBackend: data.storageBackend || "local-cloud-server",
+      storageBackend: data.storageBackend || "cloudflare-d1",
       dataCounts: counts,
     });
-    if (!options?.silent) emitCloudSyncState("saved");
+    if (!options?.silent) emitCloudSyncState("synced", undefined, false);
     return {
       ok: true,
       workspace: data.workspace,
@@ -1088,33 +1474,93 @@ export async function cloudSaveWorkspace(
   }
 
   if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    enqueueOfflineSync(teacher.id, "workspace", undefined, "Network unreachable");
+    console.warn("[CloudSync] Workspace save queued (offline/network unreachable)");
+    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
     return { ok: false, error: "Network unreachable" };
   }
 
   const errMsg = data?.error || `Sync failed (HTTP ${status})`;
-  if (!options?.silent) emitCloudSyncState("error", errMsg);
+  enqueueOfflineSync(teacher.id, "workspace", undefined, errMsg);
+  console.error("[CloudSync] Workspace save error:", status, errMsg);
+  if (!options?.silent) emitCloudSyncState("error", errMsg, true);
   return { ok: false, error: errMsg };
 }
 
-export async function cloudLoadLatestWorkspace(accountId: string): Promise<{
+export async function cloudLoadLatestWorkspace(
+  accountId: string,
+  options?: { sinceVersion?: number; showIndicator?: boolean }
+): Promise<{
   ok: boolean;
+  unchanged?: boolean;
+  version?: number;
   workspace?: CloudWorkspacePayload | null;
   storageBackend?: string;
+  offline?: boolean;
+  error?: string;
 }> {
   if (!accountId) return { ok: false };
+
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (options?.showIndicator) {
+      emitCloudSyncState("offline", "Offline - Queued", hasPendingOfflineSync(accountId));
+    }
+    return { ok: false, offline: true, error: "Offline" };
+  }
+
+  if (options?.showIndicator) {
+    emitCloudSyncState("syncing");
+  }
+
+  const params = new URLSearchParams({ accountId });
+  if (options?.sinceVersion && options.sinceVersion > 0) {
+    params.set("sinceVersion", String(Math.floor(options.sinceVersion)));
+  }
+
   const { status, data } = await cloudFetchJson<any>(
-    `/api/cloud-sync/workspace?accountId=${encodeURIComponent(accountId)}`,
-    { method: "GET", timeoutMs: 6000 }
+    `/api/cloud-sync/workspace?${params.toString()}`,
+    { method: "GET", timeoutMs: 8000 }
   );
+
   if (status === 200 && data?.ok) {
+    if (data.workspace?.accountId && normUserId(data.workspace.accountId) !== normUserId(accountId)) {
+      console.error("[CloudSync] Rejected mismatched workspace owner from server response");
+      if (options?.showIndicator) {
+        emitCloudSyncState("error", "Account ownership mismatch", false);
+      }
+      return { ok: false, error: "Account ownership mismatch" };
+    }
+    if (typeof data.version === "number" && data.version > 0) {
+      setLastKnownCloudVersion(data.version);
+    }
+    if (data.workspace?.keyTimestamps) {
+      syncKeyTimestampsFromRemote(data.workspace.keyTimestamps, accountId);
+    }
+    if (options?.showIndicator) {
+      emitCloudSyncState("synced", undefined, false);
+    }
     return {
       ok: true,
-      workspace: data.workspace || null,
+      unchanged: Boolean(data.unchanged),
+      version: typeof data.version === "number" ? data.version : data.workspace?.version,
+      workspace: data.unchanged ? null : data.workspace || null,
       storageBackend: data.storageBackend,
     };
   }
-  return { ok: false };
+
+  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    if (options?.showIndicator) {
+      emitCloudSyncState("offline", "Offline - Queued", hasPendingOfflineSync(accountId));
+    }
+    return { ok: false, offline: true, error: "Network unreachable" };
+  }
+
+  const errMsg = data?.error || `Cloud fetch failed (HTTP ${status})`;
+  console.error("[CloudSync] Failed to load latest workspace:", status, errMsg);
+  if (options?.showIndicator) {
+    emitCloudSyncState("error", errMsg, hasPendingOfflineSync(accountId));
+  }
+  return { ok: false, error: errMsg };
 }
 
 export async function cloudSaveTeacherProfile(
@@ -1122,28 +1568,97 @@ export async function cloudSaveTeacherProfile(
   options?: { keepalive?: boolean; silent?: boolean }
 ): Promise<boolean> {
   if (!teacher?.id) return false;
+  const safeProfile = stripSensitiveAccountFields(teacher);
+
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    enqueueOfflineSync(teacher.id, "profile", safeProfile, "Device offline");
+    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
     return false;
   }
-  if (!options?.silent) emitCloudSyncState("saving");
-  const safeProfile = stripSensitiveAccountFields(teacher);
+
+  if (!options?.silent) emitCloudSyncState("syncing");
   const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
     method: "POST",
     body: { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile },
-    timeoutMs: 9000,
+    timeoutMs: 12000,
     keepalive: options?.keepalive,
   });
+
   if (status === 200 && !!data?.ok) {
-    if (!options?.silent) emitCloudSyncState("saved");
+    if (!hasPendingOfflineSync(teacher.id)) {
+      clearOfflineSyncQueue(teacher.id);
+    }
+    if (!options?.silent) emitCloudSyncState("synced", undefined, false);
     return true;
   }
-  if (status === 0) {
-    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+
+  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    enqueueOfflineSync(teacher.id, "profile", safeProfile, "Network unreachable");
+    console.warn("[CloudSync] Profile save queued (offline/network unreachable)");
+    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
   } else {
-    if (!options?.silent) emitCloudSyncState("error", data?.error || `Profile sync failed (HTTP ${status})`);
+    const errMsg = data?.error || `Profile sync failed (HTTP ${status})`;
+    enqueueOfflineSync(teacher.id, "profile", safeProfile, errMsg);
+    console.error("[CloudSync] Profile save error:", status, errMsg);
+    if (!options?.silent) emitCloudSyncState("error", errMsg, true);
   }
   return false;
+}
+
+/**
+ * Flushes any queued offline profile or workspace edits to Cloudflare D1/KV cleanly.
+ * Safe to call repeatedly on reconnect, focus, or manual retry; deduplicates in-flight calls.
+ */
+export async function flushOfflineSyncQueue(
+  teacher: TeacherAccount,
+  liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
+): Promise<{
+  ok: boolean;
+  syncedAnything: boolean;
+  workspace?: CloudWorkspacePayload;
+  error?: string;
+}> {
+  if (!teacher?.id) return { ok: true, syncedAnything: false };
+  const entry = readOfflineQueue();
+  if (!entry || entry.accountId.toLowerCase() !== teacher.id.trim().toLowerCase()) {
+    return { ok: true, syncedAnything: false };
+  }
+  if (!entry.pendingWorkspace && !entry.pendingProfile) {
+    clearOfflineSyncQueue(teacher.id);
+    return { ok: true, syncedAnything: false };
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    emitCloudSyncState("offline", "Offline - Queued", true);
+    return { ok: false, syncedAnything: false, error: "Offline" };
+  }
+  if (offlineFlushInFlight) return offlineFlushInFlight;
+
+  offlineFlushInFlight = (async () => {
+    try {
+      let latestTeacher = teacher;
+      if (entry.pendingProfile) {
+        latestTeacher = mergeTeacherProfiles(teacher, entry.pendingProfile);
+        const profOk = await cloudSaveTeacherProfile(latestTeacher);
+        if (!profOk) {
+          return { ok: false, syncedAnything: false, error: "Profile flush failed" };
+        }
+      }
+      if (entry.pendingWorkspace) {
+        const wsRes = await cloudSaveWorkspace(latestTeacher, liveState);
+        if (!wsRes.ok) {
+          return { ok: false, syncedAnything: false, error: wsRes.error || "Workspace flush failed" };
+        }
+        clearOfflineSyncQueue(teacher.id);
+        return { ok: true, syncedAnything: true, workspace: wsRes.workspace };
+      }
+      clearOfflineSyncQueue(teacher.id);
+      return { ok: true, syncedAnything: true };
+    } finally {
+      offlineFlushInFlight = null;
+    }
+  })();
+
+  return offlineFlushInFlight;
 }
 
 let hasMigratedLocalAccountsThisBoot = false;

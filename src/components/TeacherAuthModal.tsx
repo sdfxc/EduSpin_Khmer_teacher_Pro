@@ -43,8 +43,7 @@ import {
   collection,
   query,
   where,
-  getLegacyFirestore,
-  restoreAccountLocalSnapshot
+  getLegacyFirestore
 } from '../lib/firebase';
 import {
   cloudFetchPublicAccounts,
@@ -159,7 +158,6 @@ function saveLocalAccount(account: TeacherAccount) {
       accounts.push(safeAccount);
     }
     localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
-    restoreAccountLocalSnapshot(safeAccount.id, safeAccount.username, safeAccount.email);
   } catch {}
 }
 

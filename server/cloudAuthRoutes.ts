@@ -3,10 +3,11 @@ import {
   AccountWorkspaceSnapshot,
   TeacherProfileRecord,
   createSessionToken,
+  deleteUserWorkspace,
   getAccountProfileById,
   getActiveStorageBackend,
-  listPublicAccountSummaries,
   loadWorkspace,
+  loadWorkspaceVersionMeta,
   loginCloudAccount,
   migrateLocalAccountsBatch,
   normalizeKey,
@@ -304,11 +305,37 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
     undefined;
 
   if (action === "accounts" && method === "GET") {
+    const session = extractSessionAuth(req.headers, false);
+    if (!session) {
+      return {
+        status: 401,
+        payload: { error: "Unauthorized" },
+      };
+    }
     try {
-      const result = await listPublicAccountSummaries();
-      return { status: 200, payload: result };
+      const account = await getAccountProfileById(session.accountId);
+      const list = account
+        ? [
+            {
+              id: account.id,
+              username: account.username || account.id,
+              name: account.name,
+              schoolName: account.schoolName,
+              avatarUrl: account.avatarUrl,
+              authProvider: account.authProvider,
+            },
+          ]
+        : [];
+      return {
+        status: 200,
+        payload: {
+          accounts: list,
+          totalAccountsCount: list.length,
+          storageBackend: getActiveStorageBackend(),
+        },
+      };
     } catch {
-      return { status: 500, payload: { error: "Failed to list accounts" } };
+      return { status: 500, payload: { error: "Failed to load account summary" } };
     }
   }
 
@@ -557,9 +584,18 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "migrate-local-accounts" && method === "POST") {
+    const session = extractSessionAuth(req.headers, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
     try {
       const items = Array.isArray(body?.items) ? body.items : [];
-      const result = await migrateLocalAccountsBatch(items);
+      // Strictly allow migrating only the currently authenticated user's own legacy local record
+      const ownedItems = items.filter((item: any) => {
+        const rawId = item?.account?.id || item?.account?.username || item?.account?.email;
+        return normalizeKey(rawId || "") === session.accountId;
+      });
+      const result = await migrateLocalAccountsBatch(ownedItems);
       return { status: 200, payload: result };
     } catch {
       return { status: 500, payload: { error: "Failed to migrate accounts" } };
@@ -598,45 +634,133 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   const action = req.action.replace(/^\/+|\/+$/g, "");
   const body = req.body && typeof req.body === "object" ? req.body : {};
 
+  // Helper: verify client did NOT pass a mismatched userId / accountId
+  const getRequestedMismatch = (authedUserId: string, sources: Array<unknown>): boolean => {
+    for (const raw of sources) {
+      if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+        if (normalizeKey(String(raw)) !== authedUserId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  if (action === "version" && method === "GET") {
+    const session = extractSessionAuth(req.headers, false);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const authedUserId = normalizeKey(session.accountId);
+    if (getRequestedMismatch(authedUserId, [getQueryValue(req.query, "accountId"), getQueryValue(req.query, "userId")])) {
+      return { status: 403, payload: { error: "Forbidden: cannot access another user's version metadata" } };
+    }
+    try {
+      const meta = await loadWorkspaceVersionMeta(authedUserId);
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          userId: authedUserId,
+          version: meta?.version || 0,
+          updatedAt: meta?.updatedAt || null,
+          profileUpdatedAt: meta?.profileUpdatedAt || null,
+          storageBackend: meta?.storageBackend || getActiveStorageBackend(),
+        },
+      };
+    } catch (err: any) {
+      console.error("[CloudSync API] GET /version failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to check Cloud version" } };
+    }
+  }
+
   if (action === "workspace" && method === "GET") {
     const session = extractSessionAuth(req.headers, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
-    const requestedId = normalizeKey(getQueryValue(req.query, "accountId") || session.accountId);
-    if (requestedId !== session.accountId) {
-      return { status: 403, payload: { error: "Forbidden" } };
+    const authedUserId = normalizeKey(session.accountId);
+    if (getRequestedMismatch(authedUserId, [getQueryValue(req.query, "accountId"), getQueryValue(req.query, "userId")])) {
+      return { status: 403, payload: { error: "Forbidden: cannot read another user's workspace" } };
     }
     try {
-      const workspace = await loadWorkspace(session.accountId);
+      const sinceVersionRaw = Number(getQueryValue(req.query, "sinceVersion") || 0);
+      const sinceVersion = Number.isFinite(sinceVersionRaw) && sinceVersionRaw > 0 ? Math.floor(sinceVersionRaw) : 0;
+
+      // Feather-light version check when client already has a known Cloud version
+      if (sinceVersion > 0) {
+        const meta = await loadWorkspaceVersionMeta(authedUserId);
+        if (meta && meta.version > 0 && meta.version <= sinceVersion) {
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              userId: authedUserId,
+              unchanged: true,
+              version: meta.version,
+              updatedAt: meta.updatedAt,
+              storageBackend: meta.storageBackend,
+            },
+          };
+        }
+      }
+
+      const workspace = await loadWorkspace(authedUserId);
       return {
         status: 200,
         payload: {
           ok: true,
+          userId: authedUserId,
+          unchanged: false,
           workspace,
+          version: workspace?.version || 0,
+          updatedAt: workspace?.updatedAt || null,
           storageBackend: getActiveStorageBackend(),
         },
       };
-    } catch {
-      return { status: 500, payload: { error: "Failed to load workspace" } };
+    } catch (err: any) {
+      console.error("[CloudSync API] GET /workspace failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to load workspace from Cloud" } };
     }
   }
 
-  if (action === "workspace" && method === "POST") {
+  if (action === "workspace" && (method === "POST" || method === "PUT")) {
     const session = extractSessionAuth(req.headers, true);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
-    const { accountId, teacherProfile, classes, storageDump, dataCounts, clientId } = body;
-    const targetId = normalizeKey(String(accountId || session.accountId));
-    if (targetId !== session.accountId) {
-      return { status: 403, payload: { error: "Forbidden" } };
+    const authedUserId = normalizeKey(session.accountId);
+    const { accountId, userId, teacherProfile, classes, storageDump, keyTimestamps, dataCounts, clientId } = body;
+    if (
+      getRequestedMismatch(authedUserId, [
+        accountId,
+        userId,
+        teacherProfile?.id,
+        getQueryValue(req.query, "accountId"),
+        getQueryValue(req.query, "userId"),
+      ])
+    ) {
+      return { status: 403, payload: { error: "Forbidden: cannot modify another user's workspace" } };
     }
     try {
-      const workspace = await saveWorkspace(session.accountId, {
-        teacherProfile,
+      const sanitizedKeyTs: Record<string, number> = {};
+      if (keyTimestamps && typeof keyTimestamps === "object") {
+        for (const [k, v] of Object.entries(keyTimestamps)) {
+          const num = Number(v);
+          if (typeof k === "string" && k.length <= 180 && Number.isFinite(num) && num > 0) {
+            sanitizedKeyTs[k] = num;
+          }
+        }
+      }
+      const enforcedProfile =
+        teacherProfile && typeof teacherProfile === "object"
+          ? { ...teacherProfile, id: authedUserId }
+          : undefined;
+      const workspace = await saveWorkspace(authedUserId, {
+        teacherProfile: enforcedProfile,
         classes: Array.isArray(classes) ? classes : [],
         storageDump: storageDump && typeof storageDump === "object" ? storageDump : {},
+        keyTimestamps: Object.keys(sanitizedKeyTs).length > 0 ? sanitizedKeyTs : undefined,
         dataCounts,
       });
       const originClientId = (getHeader(req.headers, "x-client-id") || String(clientId || "")).trim() || null;
@@ -644,6 +768,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
         status: 200,
         payload: {
           ok: true,
+          userId: authedUserId,
           workspace,
           version: workspace.version,
           dataCounts: workspace.dataCounts,
@@ -651,28 +776,99 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
           storageBackend: getActiveStorageBackend(),
         },
         broadcastWorkspace: {
-          accountId: session.accountId,
+          accountId: authedUserId,
           workspace,
           originClientId,
         },
       };
-    } catch {
-      return { status: 500, payload: { error: "Failed to save workspace" } };
+    } catch (err: any) {
+      console.error("[CloudSync API] POST/PUT /workspace failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to save workspace to Cloud" } };
     }
   }
 
-  if (action === "profile" && method === "POST") {
+  if (action === "workspace" && method === "DELETE") {
     const session = extractSessionAuth(req.headers, true);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
-    const { accountId, profile, clientId } = body;
-    const targetId = normalizeKey(String(accountId || session.accountId));
-    if (targetId !== session.accountId) {
-      return { status: 403, payload: { error: "Forbidden" } };
+    const authedUserId = normalizeKey(session.accountId);
+    if (
+      getRequestedMismatch(authedUserId, [
+        body?.accountId,
+        body?.userId,
+        getQueryValue(req.query, "accountId"),
+        getQueryValue(req.query, "userId"),
+      ])
+    ) {
+      return { status: 403, payload: { error: "Forbidden: cannot delete another user's workspace" } };
     }
     try {
-      const updated = await updateCloudAccountProfile(session.accountId, profile || {});
+      await deleteUserWorkspace(authedUserId);
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          userId: authedUserId,
+          storageBackend: getActiveStorageBackend(),
+        },
+      };
+    } catch (err: any) {
+      console.error("[CloudSync API] DELETE /workspace failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to delete workspace from Cloud" } };
+    }
+  }
+
+  if (action === "profile" && method === "GET") {
+    const session = extractSessionAuth(req.headers, false);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const authedUserId = normalizeKey(session.accountId);
+    if (getRequestedMismatch(authedUserId, [getQueryValue(req.query, "accountId"), getQueryValue(req.query, "userId")])) {
+      return { status: 403, payload: { error: "Forbidden: cannot read another user's profile" } };
+    }
+    try {
+      const account = await getAccountProfileById(authedUserId);
+      if (!account) {
+        return { status: 404, payload: { error: "Account not found" } };
+      }
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          userId: authedUserId,
+          account,
+          storageBackend: getActiveStorageBackend(),
+        },
+      };
+    } catch (err: any) {
+      console.error("[CloudSync API] GET /profile failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to load profile from Cloud" } };
+    }
+  }
+
+  if (action === "profile" && (method === "POST" || method === "PUT")) {
+    const session = extractSessionAuth(req.headers, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    const authedUserId = normalizeKey(session.accountId);
+    const { accountId, userId, profile, clientId } = body;
+    if (
+      getRequestedMismatch(authedUserId, [
+        accountId,
+        userId,
+        profile?.id,
+        getQueryValue(req.query, "accountId"),
+        getQueryValue(req.query, "userId"),
+      ])
+    ) {
+      return { status: 403, payload: { error: "Forbidden: cannot modify another user's profile" } };
+    }
+    try {
+      const enforcedProfile = profile && typeof profile === "object" ? { ...profile, id: authedUserId } : {};
+      const updated = await updateCloudAccountProfile(authedUserId, enforcedProfile);
       if (!updated) {
         return { status: 404, payload: { error: "Account not found" } };
       }
@@ -681,17 +877,19 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
         status: 200,
         payload: {
           ok: true,
+          userId: authedUserId,
           account: updated,
           storageBackend: getActiveStorageBackend(),
         },
         broadcastProfile: {
-          accountId: session.accountId,
+          accountId: authedUserId,
           account: updated,
           originClientId,
         },
       };
-    } catch {
-      return { status: 500, payload: { error: "Failed to update profile" } };
+    } catch (err: any) {
+      console.error("[CloudSync API] POST/PUT /profile failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "Failed to update profile in Cloud" } };
     }
   }
 

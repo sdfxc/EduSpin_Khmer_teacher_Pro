@@ -471,7 +471,7 @@ export function saveAccountLocalSnapshot(teacherId: string, username?: string, e
   if (typeof window === 'undefined' || !teacherId) return;
   try {
     const classKey = `khmer_teacher_classes_${teacherId}`;
-    const rawClasses = localStorage.getItem(classKey) || localStorage.getItem('khmer_teacher_classes');
+    const rawClasses = localStorage.getItem(classKey);
     const deletedSet = getDeletedClassIds(teacherId);
     let parsedClasses: any[] = [];
     if (rawClasses) {
@@ -586,6 +586,22 @@ export function restoreAccountLocalSnapshot(teacherId: string, username?: string
 
     const snapshot = JSON.parse(raw);
     if (!snapshot || typeof snapshot !== 'object') return null;
+
+    // Strict owner isolation check before restoring any cached snapshot
+    const norm = (v?: string) => String(v || '').trim().toLowerCase().replace(/^@/, '');
+    const reqId = norm(teacherId);
+    const snapId = norm(snapshot.teacherId);
+    if (snapId && snapId !== reqId) {
+      const reqUser = norm(username);
+      const reqEmail = norm(email);
+      const snapUser = norm(snapshot.username);
+      const snapEmail = norm(snapshot.email);
+      const sameUser = Boolean(reqUser && snapUser && reqUser === snapUser);
+      const sameEmail = Boolean(reqEmail && snapEmail && reqEmail === snapEmail);
+      if (!sameUser && !sameEmail) {
+        return null;
+      }
+    }
 
     const deletedSet = getDeletedClassIds(teacherId);
     const restoredClasses = Array.isArray(snapshot.classes)

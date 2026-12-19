@@ -7,6 +7,7 @@ import {
   getSyncClientId,
   isApplyingRemoteSync,
   isSyncedWorkspaceStorageKey,
+  recordLocalKeyTimestamp,
   setLastKnownCloudVersion,
 } from "./cloudflareAccountClient";
 
@@ -14,6 +15,7 @@ export interface RealtimeAccountSyncCallbacks {
   onWorkspaceUpdated: (workspace: CloudWorkspacePayload) => void;
   onProfileUpdated: (account: TeacherAccount) => void;
   onLocalStorageMutated?: (key: string) => void;
+  onReconnectOrFocus?: () => void | Promise<void>;
 }
 
 function detectDeviceLabel(): string {
@@ -62,6 +64,7 @@ function ensureLocalStorageMutationHook() {
         prev !== String(value) &&
         isSyncedWorkspaceStorageKey(key)
       ) {
+        recordLocalKeyTimestamp(key);
         storageMutationListeners.forEach((cb) => {
           try {
             cb(key);
@@ -79,6 +82,7 @@ function ensureLocalStorageMutationHook() {
         existed &&
         isSyncedWorkspaceStorageKey(key)
       ) {
+        recordLocalKeyTimestamp(key);
         storageMutationListeners.forEach((cb) => {
           try {
             cb(key);
@@ -92,7 +96,7 @@ function ensureLocalStorageMutationHook() {
 }
 
 export interface RealtimeAccountSyncHandle {
-  requestLatestNow: (force?: boolean) => void;
+  requestLatestNow: (force?: boolean, showIndicator?: boolean) => Promise<boolean>;
   notifySameBrowserTabs: (workspace: CloudWorkspacePayload) => void;
   disconnect: () => void;
 }
@@ -108,7 +112,7 @@ export function connectRealtimeAccountSync(
 ): RealtimeAccountSyncHandle {
   if (typeof window === "undefined" || !accountId) {
     return {
-      requestLatestNow: () => {},
+      requestLatestNow: async () => false,
       notifySameBrowserTabs: () => {},
       disconnect: () => {},
     };
@@ -127,8 +131,18 @@ export function connectRealtimeAccountSync(
   const clientId = getSyncClientId();
   let bc: BroadcastChannel | null = null;
 
+  const normalizedAccountId = accountId.trim().toLowerCase().replace(/^@/, "");
+  const matchesAccountId = (candidate?: string | null) => {
+    if (!candidate) return true;
+    return String(candidate).trim().toLowerCase().replace(/^@/, "") === normalizedAccountId;
+  };
+
   const handleIncomingWorkspace = (workspace: CloudWorkspacePayload | null | undefined) => {
     if (!workspace || disposed) return;
+    if (workspace.accountId && !matchesAccountId(workspace.accountId)) {
+      console.warn("[RealtimeSync] Ignored mismatched workspace for another account");
+      return;
+    }
     const incomingVersion = typeof workspace.version === "number" ? workspace.version : 0;
     if (incomingVersion > 0 && incomingVersion <= getLastKnownCloudVersion()) {
       return;
@@ -142,13 +156,14 @@ export function connectRealtimeAccountSync(
   // Fast same-browser multi-tab sync (< 10ms)
   if (typeof BroadcastChannel !== "undefined") {
     try {
-      bc = new BroadcastChannel(`eduspin_account_sync_${accountId.toLowerCase()}`);
+      bc = new BroadcastChannel(`eduspin_account_sync_${normalizedAccountId}`);
       bc.onmessage = (ev) => {
         if (disposed || !ev?.data) return;
         if (ev.data.originClientId === clientId) return;
         if (ev.data.type === "workspace:updated" && ev.data.workspace) {
           handleIncomingWorkspace(ev.data.workspace);
         } else if (ev.data.type === "profile:updated" && ev.data.account) {
+          if (ev.data.account.id && !matchesAccountId(ev.data.account.id)) return;
           callbacks.onProfileUpdated(ev.data.account);
         }
       };
@@ -159,6 +174,7 @@ export function connectRealtimeAccountSync(
 
   const onStorageMutated = (key: string) => {
     if (!disposed) {
+      recordLocalKeyTimestamp(key, Date.now(), accountId);
       callbacks.onLocalStorageMutated?.(key);
     }
   };
@@ -175,11 +191,40 @@ export function connectRealtimeAccountSync(
     }
   };
 
-  const fetchLatestOverHttp = async () => {
-    if (disposed || document.visibilityState === "hidden") return;
-    const res = await cloudLoadLatestWorkspace(accountId);
-    if (!disposed && res.ok && res.workspace) {
-      handleIncomingWorkspace(res.workspace);
+  let httpPollInFlight = false;
+  let lastHttpPollAt = 0;
+
+  const fetchLatestOverHttp = async (force = false, showIndicator = false): Promise<boolean> => {
+    if (disposed) return false;
+    if (!force && document.visibilityState === "hidden") return false;
+    if (httpPollInFlight && !force) return false;
+    httpPollInFlight = true;
+    lastHttpPollAt = Date.now();
+    try {
+      const res = await cloudLoadLatestWorkspace(accountId, {
+        sinceVersion: force ? 0 : getLastKnownCloudVersion(),
+        showIndicator,
+      });
+      if (!disposed && res.ok) {
+        if (!res.unchanged && res.workspace) {
+          if (res.workspace.accountId && !matchesAccountId(res.workspace.accountId)) {
+            console.warn("[RealtimeSync] Ignored mismatched HTTP workspace for another account");
+            return false;
+          }
+          if (force) {
+            if (typeof res.workspace.version === "number" && res.workspace.version > 0) {
+              setLastKnownCloudVersion(res.workspace.version);
+            }
+            callbacks.onWorkspaceUpdated(res.workspace);
+          } else {
+            handleIncomingWorkspace(res.workspace);
+          }
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      httpPollInFlight = false;
     }
   };
 
@@ -251,6 +296,7 @@ export function connectRealtimeAccountSync(
           handleIncomingWorkspace(msg.workspace);
         } else if (msg.type === "profile:updated" && msg.account) {
           if (msg.originClientId && msg.originClientId === clientId) return;
+          if (msg.account.id && !matchesAccountId(msg.account.id)) return;
           callbacks.onProfileUpdated(msg.account);
         } else if (msg.type === "sync:connected") {
           if (typeof msg.latestVersion === "number" && msg.latestVersion > getLastKnownCloudVersion()) {
@@ -287,39 +333,53 @@ export function connectRealtimeAccountSync(
     }
   };
 
-  const requestLatestNow = (force = false) => {
-    if (disposed) return;
+  const requestLatestNow = async (force = false, showIndicator = false): Promise<boolean> => {
+    if (disposed) return false;
+    if (force) {
+      return fetchLatestOverHttp(true, showIndicator);
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(
           JSON.stringify({
             type: "workspace:request_latest",
-            lastVersion: force ? 0 : getLastKnownCloudVersion(),
-            force,
+            lastVersion: getLastKnownCloudVersion(),
+            force: false,
           })
         );
-        return;
+        return true;
       } catch {}
     }
-    fetchLatestOverHttp().catch(() => {});
+    return fetchLatestOverHttp(false, showIndicator);
   };
 
   // Mobile/iOS/Android wake-up & network recovery handlers
   const handleWakeUp = () => {
     if (disposed || document.visibilityState === "hidden") return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      reconnectAttempts = 0;
-      openSocket();
-    } else {
-      requestLatestNow(false);
-    }
+    Promise.resolve(callbacks.onReconnectOrFocus?.())
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          reconnectAttempts = 0;
+          openSocket();
+          fetchLatestOverHttp(false, false).catch(() => {});
+        } else {
+          fetchLatestOverHttp(false, false).catch(() => {});
+        }
+      });
   };
 
   const handleOnline = () => {
     if (disposed) return;
     reconnectAttempts = 0;
-    openSocket();
-    fetchLatestOverHttp().catch(() => {});
+    Promise.resolve(callbacks.onReconnectOrFocus?.())
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        openSocket();
+        fetchLatestOverHttp(false, false).catch(() => {});
+      });
   };
 
   document.addEventListener("visibilitychange", handleWakeUp);
@@ -327,12 +387,17 @@ export function connectRealtimeAccountSync(
   window.addEventListener("pageshow", handleWakeUp);
   window.addEventListener("online", handleOnline);
 
-  // Fallback HTTP check ONLY while WebSocket is disconnected (e.g., strict mobile proxies)
+  // Smart version polling: every 3s when WS is disconnected (Vercel serverless / strict mobile networks),
+  // plus a feather-light 12s safety heartbeat even while WS is open (multi-instance consistency).
   fallbackPollTimer = window.setInterval(() => {
-    if (!disposed && !wsConnected && document.visibilityState === "visible" && navigator.onLine !== false) {
-      fetchLatestOverHttp().catch(() => {});
+    if (disposed || document.visibilityState !== "visible" || navigator.onLine === false) return;
+    const now = Date.now();
+    if (!wsConnected) {
+      fetchLatestOverHttp(false, false).catch(() => {});
+    } else if (now - lastHttpPollAt >= 12_000) {
+      fetchLatestOverHttp(false, false).catch(() => {});
     }
-  }, 4500);
+  }, 3000);
 
   openSocket();
 

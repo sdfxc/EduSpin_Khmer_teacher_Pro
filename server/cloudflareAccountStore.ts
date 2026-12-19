@@ -41,11 +41,19 @@ export interface SavedAccountDataCounts {
   totalStorageKeysCount: number;
 }
 
+export interface WorkspaceVersionMeta {
+  version: number;
+  updatedAt: string;
+  profileUpdatedAt?: number;
+  storageBackend: string;
+}
+
 export interface AccountWorkspaceSnapshot {
   accountId: string;
   teacherProfile: TeacherProfileRecord;
   classes: any[];
   storageDump: Record<string, any>;
+  keyTimestamps?: Record<string, number>;
   dataCounts: SavedAccountDataCounts;
   updatedAt: string;
   version: number;
@@ -467,6 +475,20 @@ export function getActiveStorageBackend(): CloudflareConfig["mode"] {
 }
 
 let d1SchemaReady = false;
+const accountWriteLocks = new Map<string, Promise<unknown>>();
+
+function withAccountLock<T>(normId: string, fn: () => Promise<T>): Promise<T> {
+  const key = normId || "__global__";
+  const prev = accountWriteLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => fn());
+  const tracked = next.finally(() => {
+    if (accountWriteLocks.get(key) === tracked) {
+      accountWriteLocks.delete(key);
+    }
+  });
+  accountWriteLocks.set(key, tracked);
+  return next;
+}
 
 async function cfD1Query(sql: string, params: any[] = []): Promise<any[] | null> {
   const cfg = getCloudflareConfig();
@@ -484,24 +506,168 @@ async function cfD1Query(sql: string, params: any[] = []): Promise<any[] | null>
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ sql, params }),
+      signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error(`[Cloudflare D1] HTTP ${res.status} on query:`, errText.slice(0, 260));
+      return null;
+    }
     const json: any = await res.json();
-    if (!json?.success || !Array.isArray(json.result)) return null;
+    if (!json?.success || !Array.isArray(json.result)) {
+      console.error("[Cloudflare D1] Query failed:", JSON.stringify(json?.errors || json).slice(0, 260));
+      return null;
+    }
     return json.result[0]?.results || [];
-  } catch {
+  } catch (err: any) {
+    console.error("[Cloudflare D1] Network/timeout error:", err?.message || String(err));
     return null;
+  }
+}
+
+async function cloudflareKvGetJson<T>(key: string): Promise<T | null> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.accountId || !cfg.apiToken || !cfg.kvNamespaceId) return null;
+  try {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+      cfg.accountId
+    )}/storage/kv/namespaces/${encodeURIComponent(cfg.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cfg.apiToken}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error(`[Cloudflare KV] GET HTTP ${res.status} for ${key}:`, errText.slice(0, 220));
+      return null;
+    }
+    const text = await res.text();
+    return text ? (JSON.parse(text) as T) : null;
+  } catch (err: any) {
+    console.error(`[Cloudflare KV] GET error for ${key}:`, err?.message || String(err));
+    return null;
+  }
+}
+
+async function cloudflareKvPutJson(key: string, value: unknown): Promise<boolean> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.accountId || !cfg.apiToken || !cfg.kvNamespaceId) return false;
+  try {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+      cfg.accountId
+    )}/storage/kv/namespaces/${encodeURIComponent(cfg.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${cfg.apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(value),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error(`[Cloudflare KV] PUT HTTP ${res.status} for ${key}:`, errText.slice(0, 220));
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    console.error(`[Cloudflare KV] PUT error for ${key}:`, err?.message || String(err));
+    return false;
   }
 }
 
 async function ensureD1Tables(): Promise<void> {
   const cfg = getCloudflareConfig();
   if (cfg.mode !== "cloudflare-d1" || d1SchemaReady) return;
-  await cfD1Query(
+  const legacyRes = await cfD1Query(
     "CREATE TABLE IF NOT EXISTS eduspin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
     []
   );
-  d1SchemaReady = true;
+  const scopedRes = await cfD1Query(
+    `CREATE TABLE IF NOT EXISTS eduspin_user_data (
+      user_id TEXT NOT NULL,
+      data_key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, data_key)
+    )`,
+    []
+  );
+  if (legacyRes !== null && scopedRes !== null) {
+    d1SchemaReady = true;
+  }
+}
+
+function userKvKey(userId: string, scope: "profile" | "data" | "version"): string {
+  const normId = normalizeKey(userId);
+  return `user:${normId}:${scope}`;
+}
+
+async function d1GetUserData<T>(userId: string, dataKey: "profile" | "data" | "version"): Promise<T | null> {
+  const normId = normalizeKey(userId);
+  if (!normId) return null;
+  const cfg = getCloudflareConfig();
+  if (cfg.mode !== "cloudflare-d1") return null;
+
+  await ensureD1Tables();
+  const rows = await cfD1Query(
+    "SELECT value FROM eduspin_user_data WHERE user_id = ? AND data_key = ? LIMIT 1",
+    [normId, dataKey]
+  );
+  if (rows && rows[0] && typeof rows[0].value === "string") {
+    try {
+      return JSON.parse(rows[0].value) as T;
+    } catch (err: any) {
+      console.error(`[Cloudflare D1] JSON parse error for user=${normId} key=${dataKey}:`, err?.message || String(err));
+      return null;
+    }
+  }
+  return null;
+}
+
+async function d1PutUserData(
+  userId: string,
+  dataKey: "profile" | "data" | "version",
+  value: unknown,
+  version = 1,
+  updatedAt = new Date().toISOString()
+): Promise<boolean> {
+  const normId = normalizeKey(userId);
+  if (!normId) return false;
+  const cfg = getCloudflareConfig();
+  if (cfg.mode !== "cloudflare-d1") return false;
+
+  await ensureD1Tables();
+  const serialized = JSON.stringify(value);
+  const rows = await cfD1Query(
+    "INSERT OR REPLACE INTO eduspin_user_data (user_id, data_key, value, version, updated_at) VALUES (?, ?, ?, ?, ?)",
+    [normId, dataKey, serialized, Number(version) || 1, updatedAt]
+  );
+  return rows !== null;
+}
+
+async function d1DeleteUserData(userId: string, dataKey?: "profile" | "data" | "version"): Promise<boolean> {
+  const normId = normalizeKey(userId);
+  if (!normId) return false;
+  const cfg = getCloudflareConfig();
+  if (cfg.mode !== "cloudflare-d1") return false;
+
+  await ensureD1Tables();
+  if (dataKey) {
+    const rows = await cfD1Query(
+      "DELETE FROM eduspin_user_data WHERE user_id = ? AND data_key = ?",
+      [normId, dataKey]
+    );
+    return rows !== null;
+  }
+  const rows = await cfD1Query("DELETE FROM eduspin_user_data WHERE user_id = ?", [normId]);
+  return rows !== null;
 }
 
 async function cloudflareGetJson<T>(key: string): Promise<T | null> {
@@ -519,20 +685,10 @@ async function cloudflareGetJson<T>(key: string): Promise<T | null> {
     }
 
     if (cfg.mode === "cloudflare-kv") {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
-        cfg.accountId
-      )}/storage/kv/namespaces/${encodeURIComponent(cfg.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${cfg.apiToken}`,
-        },
-      });
-      if (!res.ok) return null;
-      const text = await res.text();
-      return text ? (JSON.parse(text) as T) : null;
+      return await cloudflareKvGetJson<T>(key);
     }
-  } catch {
+  } catch (err: any) {
+    console.error(`[Cloudflare Storage] Read error for ${key}:`, err?.message || String(err));
     return null;
   }
   return null;
@@ -554,27 +710,151 @@ async function cloudflarePutJson(key: string, value: unknown): Promise<boolean> 
     }
 
     if (cfg.mode === "cloudflare-kv") {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
-        cfg.accountId
-      )}/storage/kv/namespaces/${encodeURIComponent(cfg.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${cfg.apiToken}`,
-          "Content-Type": "application/json",
-        },
-        body: serialized,
-      });
-      return res.ok;
+      return await cloudflareKvPutJson(key, value);
     }
-  } catch {
+  } catch (err: any) {
+    console.error(`[Cloudflare Storage] Write error for ${key}:`, err?.message || String(err));
     return false;
   }
   return false;
 }
 
+async function cloudflareUserGetJson<T>(userId: string, scope: "profile" | "data" | "version"): Promise<T | null> {
+  const normId = normalizeKey(userId);
+  if (!normId) return null;
+  const cfg = getCloudflareConfig();
+  if (cfg.mode === "local-cloud-server") return null;
+
+  if (cfg.mode === "cloudflare-d1") {
+    const scoped = await d1GetUserData<T>(normId, scope);
+    if (scoped !== null) return scoped;
+
+    // One-time safe migration from legacy exact-keyed row belonging exclusively to this userId
+    if (scope === "data") {
+      const legacy = await cloudflareGetJson<T>(`eduspin:workspace:${normId}`);
+      if (legacy) {
+        const legacyVer = Number((legacy as any)?.version || 1);
+        const legacyUpdated = String((legacy as any)?.updatedAt || new Date().toISOString());
+        await d1PutUserData(normId, "data", legacy, legacyVer, legacyUpdated);
+        return legacy;
+      }
+    } else if (scope === "version") {
+      const legacy = await cloudflareGetJson<T>(`eduspin:ver:${normId}`);
+      if (legacy) {
+        const legacyVer = Number((legacy as any)?.version || 1);
+        const legacyUpdated = String((legacy as any)?.updatedAt || new Date().toISOString());
+        await d1PutUserData(normId, "version", legacy, legacyVer, legacyUpdated);
+        return legacy;
+      }
+    }
+    return null;
+  }
+
+  if (cfg.mode === "cloudflare-kv") {
+    const key = userKvKey(normId, scope);
+    const scoped = await cloudflareKvGetJson<T>(key);
+    if (scoped !== null) return scoped;
+
+    if (scope === "data") {
+      const legacy = await cloudflareKvGetJson<T>(`eduspin:workspace:${normId}`);
+      if (legacy) {
+        await cloudflareKvPutJson(key, legacy);
+        return legacy;
+      }
+    } else if (scope === "version") {
+      const legacy = await cloudflareKvGetJson<T>(`eduspin:ver:${normId}`);
+      if (legacy) {
+        await cloudflareKvPutJson(key, legacy);
+        return legacy;
+      }
+    }
+  }
+  return null;
+}
+
+async function cloudflareUserPutJson(
+  userId: string,
+  scope: "profile" | "data" | "version",
+  value: unknown,
+  version = 1,
+  updatedAt = new Date().toISOString()
+): Promise<boolean> {
+  const normId = normalizeKey(userId);
+  if (!normId) return false;
+  const cfg = getCloudflareConfig();
+  if (cfg.mode === "local-cloud-server") return false;
+
+  if (cfg.mode === "cloudflare-d1") {
+    const ok = await d1PutUserData(normId, scope, value, version, updatedAt);
+    if (ok && cfg.kvNamespaceId) {
+      // Mirror to strictly user-prefixed KV key (user:{userId}:{scope})
+      void cloudflareKvPutJson(userKvKey(normId, scope), value);
+    }
+    return ok;
+  }
+
+  if (cfg.mode === "cloudflare-kv") {
+    return await cloudflareKvPutJson(userKvKey(normId, scope), value);
+  }
+  return false;
+}
+
+async function putWorkspaceVersionMeta(
+  normId: string,
+  meta: { version: number; updatedAt: string; profileUpdatedAt?: number }
+): Promise<void> {
+  const cfg = getCloudflareConfig();
+  if (cfg.mode === "local-cloud-server") return;
+  await cloudflareUserPutJson(normId, "version", meta, meta.version, meta.updatedAt);
+}
+
+export async function loadWorkspaceVersionMeta(accountId: string): Promise<WorkspaceVersionMeta | null> {
+  const normId = normalizeKey(accountId);
+  if (!normId) return null;
+
+  const cfg = getCloudflareConfig();
+
+  // Cloud-first lightweight version read scoped strictly to userId
+  if (cfg.mode !== "local-cloud-server") {
+    let remoteMeta = await cloudflareUserGetJson<{ version: number; updatedAt: string; profileUpdatedAt?: number }>(
+      normId,
+      "version"
+    );
+    if (!remoteMeta && cfg.mode === "cloudflare-d1" && cfg.kvNamespaceId) {
+      remoteMeta = await cloudflareKvGetJson<{ version: number; updatedAt: string; profileUpdatedAt?: number }>(
+        userKvKey(normId, "version")
+      );
+    }
+    if (remoteMeta && typeof remoteMeta.version === "number") {
+      return {
+        version: remoteMeta.version,
+        updatedAt: remoteMeta.updatedAt || "",
+        profileUpdatedAt: remoteMeta.profileUpdatedAt,
+        storageBackend: cfg.mode,
+      };
+    }
+  }
+
+  // Fallback to full workspace (seeds version pointer if missing)
+  const snap = await loadWorkspace(normId);
+  if (!snap) return null;
+  if (cfg.mode !== "local-cloud-server") {
+    void putWorkspaceVersionMeta(normId, {
+      version: snap.version || 1,
+      updatedAt: snap.updatedAt || "",
+      profileUpdatedAt: snap.teacherProfile?.profileUpdatedAt,
+    });
+  }
+  return {
+    version: snap.version || 1,
+    updatedAt: snap.updatedAt || "",
+    profileUpdatedAt: snap.teacherProfile?.profileUpdatedAt,
+    storageBackend: cfg.mode,
+  };
+}
+
 // =========================================================================
-// IN-MEMORY CACHE + WRITE-THROUGH PERSISTENCE
+// IN-MEMORY CACHE + CLOUD-FIRST PERSISTENCE
 // =========================================================================
 
 let accountsCache: Record<string, StoredAccountRecord> | null = null;
@@ -700,34 +980,81 @@ export async function loadWorkspace(accountId: string): Promise<AccountWorkspace
   const normId = normalizeKey(accountId);
   if (!normId) return null;
 
+  // Cloud-first: ALWAYS query authoritative user-scoped Cloudflare D1 (WHERE user_id = ?) / KV (user:{userId}:data)
+  if (getActiveStorageBackend() !== "local-cloud-server") {
+    const remoteSnap = await cloudflareUserGetJson<AccountWorkspaceSnapshot>(normId, "data");
+    if (remoteSnap) {
+      // Strict ownership check: reject any snapshot whose accountId does not match the requested userId
+      if (remoteSnap.accountId && normalizeKey(remoteSnap.accountId) !== normId) {
+        console.error(`[CloudSync] Blocked mismatched workspace ownership: expected=${normId} got=${remoteSnap.accountId}`);
+        return null;
+      }
+      const scopedSnap: AccountWorkspaceSnapshot = { ...remoteSnap, accountId: normId };
+      workspaceCache.set(normId, scopedSnap);
+      try {
+        atomicWriteJson(safeWorkspacePath(normId), scopedSnap);
+      } catch {}
+      return scopedSnap;
+    }
+  }
+
+  // Fallback to local memory/disk cache strictly for this exact userId only
   let localSnap: AccountWorkspaceSnapshot | null = workspaceCache.get(normId) || null;
   if (!localSnap) {
     try {
       const filePath = safeWorkspacePath(normId);
       if (fs.existsSync(filePath)) {
-        localSnap = JSON.parse(fs.readFileSync(filePath, "utf8")) as AccountWorkspaceSnapshot;
-        workspaceCache.set(normId, localSnap);
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as AccountWorkspaceSnapshot;
+        if (parsed && (!parsed.accountId || normalizeKey(parsed.accountId) === normId)) {
+          localSnap = { ...parsed, accountId: normId };
+          workspaceCache.set(normId, localSnap);
+        }
       }
     } catch {}
   }
 
-  if (getActiveStorageBackend() !== "local-cloud-server") {
-    const remoteSnap = await cloudflareGetJson<AccountWorkspaceSnapshot>(`eduspin:workspace:${normId}`);
-    if (
-      remoteSnap &&
-      (!localSnap ||
-        (remoteSnap.version || 0) >= (localSnap.version || 0) ||
-        (remoteSnap.updatedAt || "") >= (localSnap.updatedAt || ""))
-    ) {
-      localSnap = remoteSnap;
-      workspaceCache.set(normId, remoteSnap);
-      try {
-        atomicWriteJson(safeWorkspacePath(normId), remoteSnap);
-      } catch {}
-    }
-  }
-
   return localSnap;
+}
+
+export async function deleteUserWorkspace(accountId: string): Promise<{ ok: boolean }> {
+  const normId = normalizeKey(accountId);
+  if (!normId) return { ok: false };
+
+  return withAccountLock(normId, async () => {
+    const cfg = getCloudflareConfig();
+    if (cfg.mode === "cloudflare-d1") {
+      await d1DeleteUserData(normId, "data");
+      await d1DeleteUserData(normId, "version");
+      await cfD1Query("DELETE FROM eduspin_kv WHERE key = ? OR key = ?", [
+        `eduspin:workspace:${normId}`,
+        `eduspin:ver:${normId}`,
+      ]);
+    }
+    if (cfg.accountId && cfg.apiToken && cfg.kvNamespaceId) {
+      for (const scope of ["data", "version"] as const) {
+        try {
+          const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+            cfg.accountId
+          )}/storage/kv/namespaces/${encodeURIComponent(cfg.kvNamespaceId)}/values/${encodeURIComponent(
+            userKvKey(normId, scope)
+          )}`;
+          await fetch(url, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${cfg.apiToken}` },
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch {}
+      }
+    }
+    workspaceCache.delete(normId);
+    try {
+      const filePath = safeWorkspacePath(normId);
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {}
+    return { ok: true };
+  });
 }
 
 function mergeStudentArray(prevList: any[], nextList: any[]): any[] {
@@ -769,6 +1096,7 @@ function mergeWorkspaces(
     teacherProfile?: any;
     classes?: any[];
     storageDump?: Record<string, any>;
+    keyTimestamps?: Record<string, number>;
     dataCounts?: Partial<SavedAccountDataCounts>;
   },
   accountId: string
@@ -776,6 +1104,12 @@ function mergeWorkspaces(
   const normId = normalizeKey(accountId);
   const prevDump = existing?.storageDump && typeof existing.storageDump === "object" ? existing.storageDump : {};
   const nextDump = incoming.storageDump && typeof incoming.storageDump === "object" ? incoming.storageDump : {};
+  const prevKeyTs: Record<string, number> =
+    existing?.keyTimestamps && typeof existing.keyTimestamps === "object" ? existing.keyTimestamps : {};
+  const nextKeyTs: Record<string, number> =
+    incoming.keyTimestamps && typeof incoming.keyTimestamps === "object" ? incoming.keyTimestamps : {};
+  const mergedKeyTs: Record<string, number> = { ...prevKeyTs };
+  const nowMs = Date.now();
 
   // Collect deleted student IDs across prev & next dumps so explicit deletions are respected
   const deletedStudentIds = new Set<string>();
@@ -789,17 +1123,22 @@ function mergeWorkspaces(
     }
   }
 
-  // Merge storageDump keys intelligently so existing data isn't accidentally erased by an empty client
+  // Merge storageDump keys intelligently using per-key timestamps so concurrent device edits don't revert each other
   const mergedDump: Record<string, any> = { ...prevDump };
   for (const [k, v] of Object.entries(nextDump)) {
     if (v === undefined || v === null) continue;
+    const prevTs = Number(prevKeyTs[k] || 0);
+    const incTs = Number(nextKeyTs[k] || 0);
+
     // Merge deletion registry lists as unions so deletions never get lost
     if (k.startsWith("khmer_deleted_") || k.startsWith("khmer_teacher_deleted_classes")) {
       const prevArr = Array.isArray(prevDump[k]) ? prevDump[k].map(String) : [];
       const nextArr = Array.isArray(v) ? v.map(String) : [];
       mergedDump[k] = Array.from(new Set([...prevArr, ...nextArr]));
+      mergedKeyTs[k] = Math.max(prevTs, incTs || nowMs);
       continue;
     }
+
     // If incoming is an empty array for students_class_*, only allow emptying if all previous students were explicitly marked deleted
     if (Array.isArray(v) && v.length === 0 && Array.isArray(prevDump[k]) && prevDump[k].length > 0) {
       if (k.startsWith("students_class_")) {
@@ -812,13 +1151,27 @@ function mergeWorkspaces(
         }
       }
     }
+
     if (k.startsWith("students_class_") && Array.isArray(v) && Array.isArray(prevDump[k])) {
+      // Student lists merge per-student using each student's updatedAt so Device A & B student edits combine cleanly
       mergedDump[k] = mergeStudentArray(prevDump[k], v).filter(
         (s: any) => s && s.id && !deletedStudentIds.has(String(s.id))
       );
+      mergedKeyTs[k] = Math.max(prevTs, incTs || nowMs);
       continue;
     }
+
+    // Last-write-wins per key: if Cloud already holds a strictly newer timestamp for this key, keep Cloud's value
+    if (prevTs > 0 && incTs > 0 && prevTs > incTs && prevDump[k] !== undefined) {
+      continue;
+    }
+
     mergedDump[k] = v;
+    if (incTs > 0) {
+      mergedKeyTs[k] = Math.max(prevTs, incTs);
+    } else if (JSON.stringify(prevDump[k]) !== JSON.stringify(v)) {
+      mergedKeyTs[k] = Math.max(prevTs, nowMs);
+    }
   }
 
   // Merge classes by ID (preserve non-empty existing classes if incoming was completely empty on first sign-in)
@@ -880,6 +1233,7 @@ function mergeWorkspaces(
     teacherProfile: mergedProfile,
     classes: mergedClasses,
     storageDump: mergedDump,
+    keyTimestamps: mergedKeyTs,
     dataCounts,
     updatedAt: new Date().toISOString(),
     version: (existing?.version || 0) + 1,
@@ -892,32 +1246,49 @@ export async function saveWorkspace(
     teacherProfile?: any;
     classes?: any[];
     storageDump?: Record<string, any>;
+    keyTimestamps?: Record<string, number>;
     dataCounts?: Partial<SavedAccountDataCounts>;
   }
 ): Promise<AccountWorkspaceSnapshot> {
   const normId = normalizeKey(accountId);
-  const existing = await loadWorkspace(normId);
-  const merged = mergeWorkspaces(existing, incoming, accountId);
+  return withAccountLock(normId, async () => {
+    const existing = await loadWorkspace(normId);
+    const merged = mergeWorkspaces(existing, incoming, accountId);
 
-  workspaceCache.set(normId, merged);
-  try {
-    atomicWriteJson(safeWorkspacePath(normId), merged);
-  } catch {}
-  await cloudflarePutJson(`eduspin:workspace:${normId}`, merged);
+    const backend = getActiveStorageBackend();
+    if (backend !== "local-cloud-server") {
+      const okData = await cloudflareUserPutJson(normId, "data", merged, merged.version, merged.updatedAt);
+      if (!okData) {
+        console.error(`[CloudSync] Primary write failed on ${backend} for user_id=${normId}`);
+        throw new Error(`Failed to persist workspace to ${backend}`);
+      }
+      await cloudflareUserPutJson(normId, "profile", merged.teacherProfile, merged.version, merged.updatedAt);
+      await putWorkspaceVersionMeta(normId, {
+        version: merged.version,
+        updatedAt: merged.updatedAt,
+        profileUpdatedAt: merged.teacherProfile?.profileUpdatedAt,
+      });
+    }
 
-  // Also keep account index profile synced
-  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
-  const existingRec = findAccountRecord(accounts, normId);
-  if (existingRec) {
-    accounts[existingRec.normalizedId] = {
-      ...existingRec,
-      profile: mergeTeacherProfileRecords(existingRec.profile, merged.teacherProfile, existingRec.id),
-      updatedAt: merged.updatedAt,
-    };
-    await persistAccountsIndex(accounts);
-  }
+    workspaceCache.set(normId, merged);
+    try {
+      atomicWriteJson(safeWorkspacePath(normId), merged);
+    } catch {}
 
-  return merged;
+    // Also keep account index profile synced
+    const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+    const existingRec = findAccountRecord(accounts, normId);
+    if (existingRec) {
+      accounts[existingRec.normalizedId] = {
+        ...existingRec,
+        profile: mergeTeacherProfileRecords(existingRec.profile, merged.teacherProfile, existingRec.id),
+        updatedAt: merged.updatedAt,
+      };
+      await persistAccountsIndex(accounts);
+    }
+
+    return merged;
+  });
 }
 
 // =========================================================================
@@ -1170,19 +1541,8 @@ export async function oauthOrSessionSyncAccount(params: {
   let finalRecord: StoredAccountRecord;
   if (existing) {
     const incomingProfile = sanitizeProfile(params.account, existing.id);
-    // Preserve richer existing profile fields (e.g. edited schoolName/schoolLogoUrl/avatarUrl)
-    const mergedProfile: TeacherProfileRecord = {
-      ...existing.profile,
-      ...incomingProfile,
-      id: existing.profile.id,
-      schoolName: incomingProfile.schoolName || existing.profile.schoolName,
-      avatarUrl: incomingProfile.avatarUrl !== undefined ? incomingProfile.avatarUrl : existing.profile.avatarUrl,
-      schoolLogoUrl:
-        incomingProfile.schoolLogoUrl !== undefined ? incomingProfile.schoolLogoUrl : existing.profile.schoolLogoUrl,
-      subjects: incomingProfile.subjects || existing.profile.subjects,
-      gender: incomingProfile.gender || existing.profile.gender,
-      title: incomingProfile.title || existing.profile.title,
-    };
+    // Preserve richer existing profile fields (e.g. avatarUrl, schoolLogoUrl, schoolName, role, preferences)
+    const mergedProfile = mergeTeacherProfileRecords(existing.profile, incomingProfile, existing.id);
     finalRecord = {
       ...existing,
       profile: mergedProfile,
@@ -1361,48 +1721,82 @@ export async function updateCloudAccountProfile(
   profilePatch: any
 ): Promise<TeacherProfileRecord | null> {
   const normId = normalizeKey(accountId);
-  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
-  const rec = findAccountRecord(accounts, normId);
-  if (!rec) return null;
+  return withAccountLock(normId, async () => {
+    const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+    const rec = findAccountRecord(accounts, normId);
+    if (!rec) return null;
 
-  const patchWithTs = {
-    ...(profilePatch || {}),
-    profileUpdatedAt:
-      typeof profilePatch?.profileUpdatedAt === "number" && Number.isFinite(profilePatch.profileUpdatedAt)
-        ? profilePatch.profileUpdatedAt
-        : Date.now(),
-  };
-  const updated = mergeTeacherProfileRecords(rec.profile, patchWithTs, rec.profile.id);
-  const nowIso = new Date().toISOString();
-  rec.profile = updated;
-  rec.updatedAt = nowIso;
-  accounts[rec.normalizedId] = rec;
-  await persistAccountsIndex(accounts);
+    const existingWs = await loadWorkspace(rec.normalizedId);
+    const baseProfile = existingWs?.teacherProfile
+      ? mergeTeacherProfileRecords(rec.profile, existingWs.teacherProfile, rec.profile.id)
+      : rec.profile;
 
-  const existingWs = await loadWorkspace(rec.normalizedId);
-  const nextWs: AccountWorkspaceSnapshot = existingWs
-    ? {
-        ...existingWs,
-        teacherProfile: updated,
-        updatedAt: nowIso,
-        version: (existingWs.version || 0) + 1,
+    const patchWithTs = {
+      ...(profilePatch || {}),
+      profileUpdatedAt:
+        typeof profilePatch?.profileUpdatedAt === "number" && Number.isFinite(profilePatch.profileUpdatedAt)
+          ? profilePatch.profileUpdatedAt
+          : Date.now(),
+    };
+    const updated = mergeTeacherProfileRecords(baseProfile, patchWithTs, rec.profile.id);
+    const nowIso = new Date().toISOString();
+    rec.profile = updated;
+    rec.updatedAt = nowIso;
+    accounts[rec.normalizedId] = rec;
+
+    const nextWs: AccountWorkspaceSnapshot = existingWs
+      ? {
+          ...existingWs,
+          teacherProfile: updated,
+          updatedAt: nowIso,
+          version: (existingWs.version || 0) + 1,
+        }
+      : {
+          accountId: rec.normalizedId,
+          teacherProfile: updated,
+          classes: [],
+          storageDump: {},
+          keyTimestamps: {},
+          dataCounts: computeDataCounts([], {}),
+          updatedAt: nowIso,
+          version: 1,
+        };
+
+    const backend = getActiveStorageBackend();
+    if (backend !== "local-cloud-server") {
+      const okData = await cloudflareUserPutJson(
+        rec.normalizedId,
+        "data",
+        nextWs,
+        nextWs.version,
+        nextWs.updatedAt
+      );
+      if (!okData) {
+        console.error(`[CloudSync] Profile write failed on ${backend} for user_id=${rec.normalizedId}`);
+        throw new Error(`Failed to persist profile to ${backend}`);
       }
-    : {
-        accountId: rec.normalizedId,
-        teacherProfile: updated,
-        classes: [],
-        storageDump: {},
-        dataCounts: computeDataCounts([], {}),
-        updatedAt: nowIso,
-        version: 1,
-      };
-  workspaceCache.set(rec.normalizedId, nextWs);
-  try {
-    atomicWriteJson(safeWorkspacePath(rec.normalizedId), nextWs);
-  } catch {}
-  await cloudflarePutJson(`eduspin:workspace:${rec.normalizedId}`, nextWs);
+      await cloudflareUserPutJson(
+        rec.normalizedId,
+        "profile",
+        updated,
+        nextWs.version,
+        nextWs.updatedAt
+      );
+      await putWorkspaceVersionMeta(rec.normalizedId, {
+        version: nextWs.version,
+        updatedAt: nextWs.updatedAt,
+        profileUpdatedAt: updated.profileUpdatedAt,
+      });
+    }
 
-  return updated;
+    await persistAccountsIndex(accounts);
+    workspaceCache.set(rec.normalizedId, nextWs);
+    try {
+      atomicWriteJson(safeWorkspacePath(rec.normalizedId), nextWs);
+    } catch {}
+
+    return updated;
+  });
 }
 
 export async function listPublicAccountSummaries(): Promise<{
