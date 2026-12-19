@@ -5,14 +5,25 @@ export const config = {
 };
 
 function parseRequestBody(body: any): any {
-  if (typeof body === "string") {
+  if (Buffer.isBuffer(body)) {
+    const text = body.toString("utf8").trim();
+    if (!text) return {};
     try {
-      return JSON.parse(body);
+      return JSON.parse(text);
     } catch {
       return {};
     }
   }
-  return body || {};
+  if (typeof body === "string") {
+    const text = body.trim();
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+  return body && typeof body === "object" ? body : {};
 }
 
 function extractActionFromRequest(req: any, prefix: string): string {

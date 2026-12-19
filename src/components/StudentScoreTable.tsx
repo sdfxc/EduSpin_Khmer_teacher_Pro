@@ -1963,9 +1963,9 @@ export function StudentScoreTable({
           classes={classes}
           activeClassId={activeClassId}
           isDarkMode={isDarkMode}
-          onSaveStudent={(id, fields) => {
+          onSaveStudent={async (id, fields) => {
             if (onUpdateStudentDetail) {
-              onUpdateStudentDetail(id, fields);
+              await onUpdateStudentDetail(id, fields);
             }
             setSelectedProfileStudent(prev => prev && prev.id === id ? { ...prev, ...fields } : prev);
           }}

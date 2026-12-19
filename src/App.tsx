@@ -28,12 +28,18 @@ import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDo
 import {
   applyCloudWorkspaceToLocal,
   applyRemoteWorkspaceAuthoritative,
+  cloudLoadLatestWorkspace,
   cloudLogoutSession,
   cloudOAuthSyncAccount,
   cloudRestoreSession,
+  cloudSaveTeacherProfile,
   cloudSaveWorkspace,
+  CloudSyncIndicatorState,
+  emitCloudSyncState,
   getCloudSessionToken,
+  getCurrentCloudSyncState,
   isApplyingRemoteSync,
+  mergeTeacherProfiles,
   stripSensitiveAccountFields,
   syncAlreadySignedUpAccountsToCloud,
 } from './lib/cloudflareAccountClient';
@@ -41,7 +47,7 @@ import {
   connectRealtimeAccountSync,
   RealtimeAccountSyncHandle,
 } from './lib/realtimeAccountSync';
-import { getDeletedClassIds, markClassAsDeleted, unmarkClassAsDeleted, getDeletedStudentIds } from './lib/deletionRegistry';
+import { getDeletedClassIds, markClassAsDeleted, unmarkClassAsDeleted, getDeletedStudentIds, markStudentAsDeleted } from './lib/deletionRegistry';
 import StudentPlayView from './components/StudentPlayView';
 import StudentLobby from './components/StudentLobby';
 import DuckRaceGame from './components/DuckRaceGame';
@@ -306,9 +312,9 @@ async function healOversizedLocalStorageAvatars() {
           let updated = false;
           const healedStudents = await Promise.all(
             students.map(async (student: any) => {
-              if (student?.avatarUrl && student.avatarUrl.startsWith('data:image/') && student.avatarUrl.length > 25000) {
+              if (student?.avatarUrl && student.avatarUrl.startsWith('data:image/') && student.avatarUrl.length > 160000) {
                 try {
-                  const shrunk = await shrinkBase64Image(student.avatarUrl, 128, 0.6);
+                  const shrunk = await shrinkBase64Image(student.avatarUrl, 256, 0.8);
                   if (shrunk.length < student.avatarUrl.length) {
                     student.avatarUrl = shrunk;
                     updated = true;
@@ -436,7 +442,14 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<'wheel' | 'quiz' | 'groups' | 'stopwatch' | 'students' | 'student-lobby' | 'exams-room' | 'lessons' | 'smart-notes'>('wheel');
   const [wheelSubTab, setWheelSubTab] = useState<'wheel' | 'games' | 'pickers' | 'races'>('wheel');
-  const [wheelDisplayMode, setWheelDisplayMode] = useState<'profile' | 'emoji'>('profile');
+  const [wheelDisplayMode, setWheelDisplayMode] = useState<'profile' | 'emoji'>(() => {
+    try {
+      const saved = localStorage.getItem('khmer_teacher_wheel_display_mode');
+      return saved === 'emoji' ? 'emoji' : 'profile';
+    } catch {
+      return 'profile';
+    }
+  });
   const [funGameView, setFunGameView] = useState<'duck-race' | 'study-game'>('duck-race');
 
   // Automatically route any student-lobby navigation into wheel tab's 2nd sub-tab
@@ -448,18 +461,77 @@ export default function App() {
     }
   }, [activeTab]);
   const [showWheelBulk, setShowWheelBulk] = useState(false);
-  const [quizLeftView, setQuizLeftView] = useState<'wheel' | 'list'>('wheel');
+  const [quizLeftView, setQuizLeftView] = useState<'wheel' | 'list'>(() => {
+    try {
+      const saved = localStorage.getItem('khmer_teacher_quiz_left_view');
+      return saved === 'list' ? 'list' : 'wheel';
+    } catch {
+      return 'wheel';
+    }
+  });
   const [loadingCloudData, setLoadingCloudData] = useState(false);
+  const [cloudSyncIndicator, setCloudSyncIndicator] = useState<CloudSyncIndicatorState>(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
+    return getCurrentCloudSyncState().state;
+  });
+  const [cloudSyncErrorMsg, setCloudSyncErrorMsg] = useState<string>('');
   const [quotaExceeded, setQuotaExceededState] = useState<boolean>(() => isQuotaExceeded());
   const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+
+  // Persist wheel & quiz UI preferences automatically
+  useEffect(() => {
+    try {
+      localStorage.setItem('khmer_teacher_wheel_display_mode', wheelDisplayMode);
+      window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: 'khmer_teacher_wheel_display_mode' } }));
+    } catch {}
+  }, [wheelDisplayMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('khmer_teacher_quiz_left_view', quizLeftView);
+      window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: 'khmer_teacher_quiz_left_view' } }));
+    } catch {}
+  }, [quizLeftView]);
 
   useEffect(() => {
     const handleQuotaExceeded = () => {
       setQuotaExceededState(true);
     };
+    const handleCloudSyncState = (e: Event) => {
+      const detail = (e as CustomEvent<{ state?: CloudSyncIndicatorState; message?: string }>).detail;
+      if (detail?.state) {
+        setCloudSyncIndicator(detail.state);
+        setCloudSyncErrorMsg(detail.message || '');
+      }
+    };
+    const handleOnline = () => {
+      emitCloudSyncState('saving');
+      window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: 'network_online' } }));
+    };
+    const handleOffline = () => {
+      setCloudSyncIndicator('offline');
+      setCloudSyncErrorMsg('Offline / Saved locally');
+    };
+    const handleStorageQuotaError = () => {
+      const currLang = getSavedLanguage();
+      appToast(
+        currLang === 'km'
+          ? 'ទំហំផ្ទុកក្នុងកម្មវិធីរុករកជិតពេញ — ទិន្នន័យត្រូវបានរក្សាទុកបណ្ដោះអាសន្ន និង Sync ទៅ Cloud'
+          : 'Browser storage quota reached — data is kept safely in memory and synced to Cloud',
+        'warning'
+      );
+    };
     window.addEventListener('firestore-quota-exceeded', handleQuotaExceeded);
+    window.addEventListener('cloud-sync-state', handleCloudSyncState);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('storage-quota-error', handleStorageQuotaError);
     return () => {
       window.removeEventListener('firestore-quota-exceeded', handleQuotaExceeded);
+      window.removeEventListener('cloud-sync-state', handleCloudSyncState);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('storage-quota-error', handleStorageQuotaError);
     };
   }, []);
 
@@ -790,14 +862,14 @@ export default function App() {
     return null;
   });
 
-  // Keep teacher session in sync with Firebase Auth
+  // Keep teacher session in sync with Firebase Auth without ever wiping custom saved avatar/logo
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && user.email) {
         const cleanId = `email_${user.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
         setTeacher(prev => {
           if (prev && prev.id === cleanId) return prev;
-          const teacherData: TeacherAccount = {
+          const incomingData: TeacherAccount = {
             id: cleanId,
             name: user.displayName || `លោកគ្រូ (${user.email!.split('@')[0]})`,
             schoolName: prev?.schoolName || '',
@@ -806,8 +878,22 @@ export default function App() {
             avatarUrl: user.photoURL || undefined,
             authProvider: 'google'
           };
-          localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-          return teacherData;
+          // Check local saved teacher registry so custom uploaded profile photos are NEVER reset to Google default
+          let savedLocalMatch: TeacherAccount | null = null;
+          try {
+            const rawList = localStorage.getItem('khmer_teacher_accounts_list');
+            if (rawList) {
+              const arr = JSON.parse(rawList);
+              if (Array.isArray(arr)) {
+                savedLocalMatch = arr.find((a: any) => a && (a.id === cleanId || (a.email && String(a.email).toLowerCase() === user.email!.toLowerCase()))) || null;
+              }
+            }
+          } catch {}
+          const merged = savedLocalMatch ? mergeTeacherProfiles(savedLocalMatch, incomingData) : incomingData;
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
+          } catch {}
+          return merged;
         });
       }
     });
@@ -1033,7 +1119,7 @@ export default function App() {
     try {
       setLoadingCloudData(true);
 
-      // 1. Real-time Teacher Profile sync across devices
+      // 1. Real-time Teacher Profile sync across devices (never let an older Firestore doc overwrite newer Cloudflare profile photo/logo)
       const teacherDocRef = doc(db, 'teachers', teacher.id);
       unsubTeacher = safeOnSnapshot(teacherDocRef, (teacherSnap: any) => {
         if (teacherSnap && teacherSnap.exists && teacherSnap.exists()) {
@@ -1041,18 +1127,22 @@ export default function App() {
           if (cloudTeacher) {
             setTeacher(prev => {
               if (!prev) return cloudTeacher;
+              const merged = mergeTeacherProfiles(prev, cloudTeacher);
               if (
-                prev.schoolName === cloudTeacher.schoolName && 
-                prev.schoolLogoUrl === cloudTeacher.schoolLogoUrl &&
-                prev.name === cloudTeacher.name && 
-                prev.avatarUrl === cloudTeacher.avatarUrl && 
-                prev.id === cloudTeacher.id
+                prev.schoolName === merged.schoolName &&
+                prev.schoolLogoUrl === merged.schoolLogoUrl &&
+                prev.name === merged.name &&
+                prev.avatarUrl === merged.avatarUrl &&
+                prev.subjects === merged.subjects &&
+                prev.gender === merged.gender &&
+                prev.id === merged.id
               ) {
                 return prev;
               }
-              const updated = { ...prev, ...cloudTeacher };
-              localStorage.setItem('logged_in_teacher', JSON.stringify(updated));
-              return updated;
+              try {
+                localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
+              } catch {}
+              return merged;
             });
           }
         }
@@ -1244,12 +1334,33 @@ export default function App() {
       localStorage.setItem(`khmer_teacher_classes_${accountId}`, JSON.stringify(mergedList));
       return mergedList;
     });
-    setActiveClassId(curr => {
-      if (curr && cleaned.some(c => c.id === curr)) return curr;
+    let resolvedActiveId = latestCloudStateRef.current.activeClassId;
+    if (!resolvedActiveId || !cleaned.some(c => c.id === resolvedActiveId)) {
       const lastActive = localStorage.getItem(`khmer_teacher_active_class_id_${accountId}`);
-      if (lastActive && cleaned.some(c => c.id === lastActive)) return lastActive;
-      return cleaned[0].id;
-    });
+      resolvedActiveId = (lastActive && cleaned.some(c => c.id === lastActive)) ? lastActive : cleaned[0].id;
+    }
+    setActiveClassId(resolvedActiveId);
+
+    // Immediately hydrate active class students/subjects/cards from freshly restored localStorage
+    // even if activeClassId stayed the same across refresh or login
+    if (resolvedActiveId) {
+      try {
+        const rawStudents = localStorage.getItem(`students_class_${resolvedActiveId}`);
+        if (rawStudents) {
+          const parsedStudents = JSON.parse(rawStudents);
+          if (Array.isArray(parsedStudents)) {
+            const delStudents = getDeletedStudentIds();
+            const cleanStudents = parsedStudents.filter(
+              (s: any) => s && s.id && !isDemoStudentObject(s) && !delStudents.has(String(s.id))
+            );
+            if (cleanStudents.length > 0) {
+              studentsRef.current = cleanStudents;
+              setStudents(cleanStudents);
+            }
+          }
+        }
+      } catch {}
+    }
   }, []);
 
   const [cloudSessionReadySeq, setCloudSessionReadySeq] = useState(0);
@@ -1268,12 +1379,31 @@ export default function App() {
       const safeRemoteProfile = stripSensitiveAccountFields(workspace.teacherProfile);
       setTeacher((prev) => {
         if (!prev || prev.id !== account.id) return prev;
-        const merged = { ...prev, ...safeRemoteProfile };
+        const merged = mergeTeacherProfiles(prev, safeRemoteProfile);
         try {
           localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
         } catch {}
         return merged;
       });
+      // Apply synced preferences cleanly
+      const prefs = safeRemoteProfile.preferences;
+      if (prefs) {
+        if (typeof prefs.darkMode === 'boolean') setIsDarkMode(prefs.darkMode);
+        if (typeof prefs.soundEnabled === 'boolean') {
+          setSoundEnabled(prefs.soundEnabled);
+          setSoundOn(prefs.soundEnabled);
+        }
+        if (prefs.language === 'km' || prefs.language === 'en') {
+          saveLanguage(prefs.language);
+          setLanguage(prefs.language);
+        }
+        if (prefs.wheelDisplayMode === 'profile' || prefs.wheelDisplayMode === 'emoji') {
+          setWheelDisplayMode(prefs.wheelDisplayMode);
+        }
+        if (prefs.quizLeftView === 'wheel' || prefs.quizLeftView === 'list') {
+          setQuizLeftView(prefs.quizLeftView);
+        }
+      }
     }
 
     const currentActiveId = latestCloudStateRef.current.activeClassId;
@@ -1327,7 +1457,8 @@ export default function App() {
       const sessionRes = await cloudRestoreSession();
       if (cancelled || !sessionRes.ok || !sessionRes.account) return;
 
-      const safeAccount = stripSensitiveAccountFields(sessionRes.account);
+      suppressNextAutoSaveRef.current = true;
+      const safeAccount = mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile);
       const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
       setTeacher(prev => {
         if (!prev) {
@@ -1335,7 +1466,7 @@ export default function App() {
           return safeAccount;
         }
         if (prev.id === safeAccount.id) {
-          const mergedProfile = { ...prev, ...safeAccount };
+          const mergedProfile = mergeTeacherProfiles(prev, safeAccount);
           localStorage.setItem('logged_in_teacher', JSON.stringify(mergedProfile));
           return mergedProfile;
         }
@@ -1345,55 +1476,99 @@ export default function App() {
         applyMergedClassesToState(safeAccount.id, mergedClasses);
       }
       setCloudSessionReadySeq((s) => s + 1);
+      window.setTimeout(() => {
+        suppressNextAutoSaveRef.current = false;
+      }, 750);
     })();
     return () => {
       cancelled = true;
     };
   }, [applyMergedClassesToState]);
 
-  // Signed-in teacher sync: ensures accounts already signed in immediately sync & save all already-created data + counts
+  // Signed-in teacher sync: restores latest Cloudflare D1 profile & workspace first, then syncs any newer local data
   useEffect(() => {
     if (!teacher?.id) return;
     let cancelled = false;
     const currentTeacher = stripSensitiveAccountFields(teacher);
 
     (async () => {
-      // First claim any pre-login / guest classes into this teacher's account
-      const claimRes = applyCloudWorkspaceToLocal(currentTeacher, undefined);
-      if (!cancelled && claimRes.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-        applyMergedClassesToState(currentTeacher.id, claimRes.mergedClasses);
-      }
+      suppressNextAutoSaveRef.current = true;
+      try {
+        // First claim any pre-login / guest classes into this teacher's account
+        const claimRes = applyCloudWorkspaceToLocal(currentTeacher, undefined);
+        if (!cancelled && claimRes.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+          applyMergedClassesToState(currentTeacher.id, claimRes.mergedClasses);
+        }
 
-      if (!getCloudSessionToken()) {
-        // Attempt silent session restore first
-        const sessionRes = await cloudRestoreSession();
-        if (cancelled) return;
-        if (sessionRes.ok && sessionRes.account?.id === currentTeacher.id) {
-          if (sessionRes.workspace) {
-            const restored = applyCloudWorkspaceToLocal(currentTeacher, sessionRes.workspace);
-            if (!cancelled && restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-              applyMergedClassesToState(currentTeacher.id, restored.mergedClasses);
+        if (!getCloudSessionToken()) {
+          // Attempt silent session restore first
+          const sessionRes = await cloudRestoreSession();
+          if (cancelled) return;
+          if (sessionRes.ok && sessionRes.account?.id === currentTeacher.id) {
+            const mergedAcc = mergeTeacherProfiles(currentTeacher, mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile));
+            setTeacher((prev) => {
+              if (!prev || prev.id !== currentTeacher.id) return prev;
+              const next = mergeTeacherProfiles(prev, mergedAcc);
+              try {
+                localStorage.setItem('logged_in_teacher', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+            if (sessionRes.workspace) {
+              const restored = applyCloudWorkspaceToLocal(mergedAcc, sessionRes.workspace);
+              if (!cancelled && restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+                applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
+              }
+            }
+            if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+            return;
+          }
+
+          // For already-signed-in OAuth or previously local-only accounts without a cloud token yet, sync them now
+          const syncRes = await cloudOAuthSyncAccount(currentTeacher, latestCloudStateRef.current);
+          if (!cancelled && syncRes.ok) {
+            const mergedAcc = mergeTeacherProfiles(currentTeacher, mergeTeacherProfiles(syncRes.account, syncRes.workspace?.teacherProfile));
+            setTeacher((prev) => {
+              if (!prev || prev.id !== currentTeacher.id) return prev;
+              const next = mergeTeacherProfiles(prev, mergedAcc);
+              try {
+                localStorage.setItem('logged_in_teacher', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+            if (syncRes.workspace) {
+              const restored = applyCloudWorkspaceToLocal(mergedAcc, syncRes.workspace);
+              if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+                applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
+              }
             }
           }
-          // Immediately push any newer already-created local data + counts to cloud
-          await cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current);
           if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
-          return;
-        }
-
-        // For already-signed-in OAuth or previously local-only accounts without a cloud token yet, sync them now
-        const syncRes = await cloudOAuthSyncAccount(currentTeacher, latestCloudStateRef.current);
-        if (!cancelled && syncRes.ok && syncRes.workspace) {
-          const restored = applyCloudWorkspaceToLocal(currentTeacher, syncRes.workspace);
-          if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
-            applyMergedClassesToState(currentTeacher.id, restored.mergedClasses);
+        } else {
+          // Already authenticated in memory (e.g. right after Sign In on another device):
+          // pull & hydrate the latest cloud workspace first instead of pushing unhydrated empty state!
+          const latestRes = await cloudLoadLatestWorkspace(currentTeacher.id);
+          if (!cancelled && latestRes.ok && latestRes.workspace) {
+            const mergedAcc = mergeTeacherProfiles(currentTeacher, latestRes.workspace.teacherProfile);
+            setTeacher((prev) => {
+              if (!prev || prev.id !== currentTeacher.id) return prev;
+              const next = mergeTeacherProfiles(prev, mergedAcc);
+              try {
+                localStorage.setItem('logged_in_teacher', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+            const restored = applyCloudWorkspaceToLocal(mergedAcc, latestRes.workspace);
+            if (restored.mergedClasses.length > 0 && !isRestoringBackupRef.current) {
+              applyMergedClassesToState(mergedAcc.id, restored.mergedClasses);
+            }
           }
+          if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
         }
-        if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
-      } else {
-        // Already authenticated in memory — push latest data & counts immediately
-        await cloudSaveWorkspace(currentTeacher, latestCloudStateRef.current);
-        if (!cancelled) setCloudSessionReadySeq((s) => s + 1);
+      } finally {
+        window.setTimeout(() => {
+          suppressNextAutoSaveRef.current = false;
+        }, 750);
       }
     })();
 
@@ -1419,7 +1594,7 @@ export default function App() {
         const safeRemote = stripSensitiveAccountFields(remoteAccount);
         setTeacher((prev) => {
           if (!prev || prev.id !== currentTeacher.id) return prev;
-          const merged = { ...prev, ...safeRemote };
+          const merged = mergeTeacherProfiles(prev, safeRemote);
           try {
             localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
           } catch {}
@@ -1447,7 +1622,39 @@ export default function App() {
 
     realtimeSyncHandleRef.current = handle;
 
+    const handleLocalDataChanged = () => {
+      if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+      if (storageSyncTimerRef.current !== null) {
+        window.clearTimeout(storageSyncTimerRef.current);
+      }
+      storageSyncTimerRef.current = window.setTimeout(() => {
+        storageSyncTimerRef.current = null;
+        if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
+        const teacherWithPrefs: TeacherAccount = {
+          ...currentTeacher,
+          preferences: {
+            ...(currentTeacher.preferences || {}),
+            darkMode: localStorage.getItem('khmer_teacher_dark_mode') === 'true',
+            soundEnabled: localStorage.getItem('khmer_app_sound_enabled') !== 'false',
+            language: (localStorage.getItem('edu_spin_app_language') === 'en' ? 'en' : 'km') as 'km' | 'en',
+            wheelDisplayMode: (localStorage.getItem('khmer_teacher_wheel_display_mode') === 'emoji' ? 'emoji' : 'profile') as 'profile' | 'emoji',
+            quizLeftView: (localStorage.getItem('khmer_teacher_quiz_left_view') === 'list' ? 'list' : 'wheel') as 'wheel' | 'list',
+          },
+        };
+        saveAccountLocalSnapshot(teacherWithPrefs.id, teacherWithPrefs.username, teacherWithPrefs.email);
+        cloudSaveWorkspace(teacherWithPrefs, latestCloudStateRef.current)
+          .then((res) => {
+            if (res.ok && res.workspace) {
+              realtimeSyncHandleRef.current?.notifySameBrowserTabs(res.workspace);
+            }
+          })
+          .catch(() => {});
+      }, 400);
+    };
+    window.addEventListener('eduspin-local-data-changed', handleLocalDataChanged);
+
     return () => {
+      window.removeEventListener('eduspin-local-data-changed', handleLocalDataChanged);
       if (storageSyncTimerRef.current !== null) {
         window.clearTimeout(storageSyncTimerRef.current);
         storageSyncTimerRef.current = null;
@@ -1459,12 +1666,22 @@ export default function App() {
     };
   }, [teacher?.id, cloudSessionReadySeq, applyRemoteWorkspaceToLiveState]);
 
-  // Fast real-time debounced auto-save (350ms) of all data & counts so other devices update nearly instantaneously
+  // Fast real-time debounced auto-save (350ms) of all data, profile, settings & counts so refreshes and other devices stay 100% synced
   useEffect(() => {
     if (!teacher?.id || isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) {
       return;
     }
-    const currentTeacher = stripSensitiveAccountFields(teacher);
+    const currentTeacher: TeacherAccount = {
+      ...stripSensitiveAccountFields(teacher),
+      preferences: {
+        ...(teacher.preferences || {}),
+        darkMode: isDarkMode,
+        soundEnabled: soundOn,
+        language,
+        wheelDisplayMode,
+        quizLeftView,
+      },
+    };
     const timer = window.setTimeout(() => {
       if (isRestoringBackupRef.current || suppressNextAutoSaveRef.current || isApplyingRemoteSync()) return;
       saveAccountLocalSnapshot(currentTeacher.id, currentTeacher.username, currentTeacher.email);
@@ -1479,6 +1696,19 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [
     teacher?.id,
+    teacher?.name,
+    teacher?.schoolName,
+    teacher?.avatarUrl,
+    teacher?.schoolLogoUrl,
+    teacher?.subjects,
+    teacher?.role,
+    teacher?.gender,
+    teacher?.profileUpdatedAt,
+    isDarkMode,
+    soundOn,
+    language,
+    wheelDisplayMode,
+    quizLeftView,
     classes,
     activeClassId,
     students,
@@ -1781,16 +2011,30 @@ export default function App() {
               for (const std of parsedLocals) {
                 if (std && std.id && !isDemoStudentObject(std) && !deletedStudentsSet.has(std.id)) {
                   if (isStudentInClass(std, activeClassId, activeClassName)) {
-                    const match = loadedStudents.find(s => s.id === std.id || (s.name && s.name.trim() === std.name.trim()));
-                    if (match) {
-                      if (!match.avatarUrl && std.avatarUrl) {
-                        match.avatarUrl = std.avatarUrl;
-                      }
-                      if ((!match.monthlyScores || Object.keys(match.monthlyScores).length === 0) && std.monthlyScores) {
-                        match.monthlyScores = std.monthlyScores;
-                      }
-                      if ((!match.score || match.score === 0) && std.score) {
-                        match.score = std.score;
+                    const matchIdx = loadedStudents.findIndex(s => s.id === std.id || (s.name && s.name.trim() === std.name.trim()));
+                    if (matchIdx >= 0) {
+                      const match = loadedStudents[matchIdx];
+                      const locTs = Number(std.updatedAt || 0);
+                      const fsTs = Number(match.updatedAt || 0);
+                      if (locTs >= fsTs && locTs > 0) {
+                        loadedStudents[matchIdx] = {
+                          ...match,
+                          ...std,
+                          avatarUrl: std.avatarUrl !== undefined ? std.avatarUrl : match.avatarUrl,
+                          score: Math.max(Number(match.score || 0), Number(std.score || 0)),
+                        };
+                      } else {
+                        loadedStudents[matchIdx] = {
+                          ...std,
+                          ...match,
+                          avatarUrl: match.avatarUrl || std.avatarUrl,
+                          studentId: match.studentId || std.studentId,
+                          dateOfBirth: match.dateOfBirth || std.dateOfBirth,
+                          phoneNumber: match.phoneNumber || std.phoneNumber,
+                          notes: match.notes || std.notes,
+                          monthlyScores: (match.monthlyScores && Object.keys(match.monthlyScores).length > 0) ? match.monthlyScores : std.monthlyScores,
+                          score: Math.max(Number(match.score || 0), Number(std.score || 0)),
+                        };
                       }
                     } else {
                       loadedStudents.push(std.classId ? std : { ...std, classId: activeClassId });
@@ -1871,6 +2115,48 @@ export default function App() {
         }
         loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
       });
+
+      // Merge with existing local/Cloudflare students so stale Firestore docs never erase newer student avatars or profiles
+      try {
+        const localRaw = localStorage.getItem(`students_class_${activeClassId}`);
+        if (localRaw) {
+          const parsedLocals = JSON.parse(localRaw) as Student[];
+          if (Array.isArray(parsedLocals)) {
+            for (const loc of parsedLocals) {
+              if (!loc || !loc.id || isDemoStudentObject(loc) || deletedStudentsSet.has(loc.id)) continue;
+              const idx = loadedStudents.findIndex(s => s.id === loc.id);
+              if (idx >= 0) {
+                const fsStd = loadedStudents[idx];
+                const locTs = Number(loc.updatedAt || 0);
+                const fsTs = Number(fsStd.updatedAt || 0);
+                if (locTs >= fsTs && locTs > 0) {
+                  loadedStudents[idx] = {
+                    ...fsStd,
+                    ...loc,
+                    avatarUrl: loc.avatarUrl !== undefined ? loc.avatarUrl : fsStd.avatarUrl,
+                    score: Math.max(Number(fsStd.score || 0), Number(loc.score || 0)),
+                  };
+                } else {
+                  loadedStudents[idx] = {
+                    ...loc,
+                    ...fsStd,
+                    avatarUrl: fsStd.avatarUrl || loc.avatarUrl,
+                    studentId: fsStd.studentId || loc.studentId,
+                    dateOfBirth: fsStd.dateOfBirth || loc.dateOfBirth,
+                    phoneNumber: fsStd.phoneNumber || loc.phoneNumber,
+                    notes: fsStd.notes || loc.notes,
+                    score: Math.max(Number(fsStd.score || 0), Number(loc.score || 0)),
+                  };
+                }
+              } else {
+                loadedStudents.push(loc.classId ? loc : { ...loc, classId: activeClassId });
+              }
+            }
+          }
+        }
+      } catch {}
+
+      studentsRef.current = loadedStudents;
       setStudents(loadedStudents);
       localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(loadedStudents));
     }, (err) => {
@@ -3965,10 +4251,18 @@ export default function App() {
 
     const newClassId = fields.classId || studentToUpdate.classId || activeClassId;
     const oldClassId = studentToUpdate.classId || activeClassId;
-    const updatedStudent: Student = { ...studentToUpdate, ...fields, classId: newClassId };
+    const updatedStudent: Student = {
+      ...studentToUpdate,
+      ...fields,
+      classId: newClassId,
+      updatedAt: fields.updatedAt || Date.now(),
+    };
+
+    let nextStudentsForActiveClass = currentStudents;
 
     if (newClassId !== oldClassId) {
       const filtered = currentStudents.filter(s => s.id !== id);
+      nextStudentsForActiveClass = filtered;
       studentsRef.current = filtered;
       setStudents(filtered);
 
@@ -3996,6 +4290,7 @@ export default function App() {
       showToast(`បានផ្លាស់ប្ដូរថ្នាក់សិស្ស «${fields.name || studentToUpdate.name}» ទៅកាន់ថ្នាក់ផ្សេងជោគជ័យ!`);
     } else {
       const updatedList = currentStudents.map(s => (s.id === id ? updatedStudent : s));
+      nextStudentsForActiveClass = updatedList;
       studentsRef.current = updatedList;
       setStudents(updatedList);
 
@@ -4014,6 +4309,23 @@ export default function App() {
         });
       }
     }
+
+    // Immediately persist updated student profile & avatar to Cloudflare D1 / Cloud store so refresh & other devices see it right away
+    if (teacher?.id) {
+      const safeTeacher = stripSensitiveAccountFields(teacher);
+      saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
+      const nextLiveState = {
+        ...latestCloudStateRef.current,
+        students: nextStudentsForActiveClass,
+      };
+      latestCloudStateRef.current = nextLiveState;
+      try {
+        const res = await cloudSaveWorkspace(safeTeacher, nextLiveState, { keepalive: true });
+        if (res.ok && res.workspace) {
+          realtimeSyncHandleRef.current?.notifySameBrowserTabs(res.workspace);
+        }
+      } catch {}
+    }
   }, [activeClassId, teacher, showToast]);
 
   const removeStudent = useCallback((id: string) => {
@@ -4027,6 +4339,7 @@ export default function App() {
       variant: 'danger',
       onConfirm: async () => {
         const currentTeacherId = teacher?.id || 'local';
+        markStudentAsDeleted(id, activeClassId);
         try {
           await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', id));
         } catch (err) {
@@ -4034,8 +4347,11 @@ export default function App() {
         }
         setStudents(prev => {
           const filtered = prev.filter(s => s.id !== id);
+          studentsRef.current = filtered;
           if (activeClassId) {
-            localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(filtered));
+            try {
+              localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(filtered));
+            } catch {}
           }
           return filtered;
         });
@@ -4056,17 +4372,21 @@ export default function App() {
         const currentTeacherId = teacher?.id || 'local';
         try {
           for (const s of students) {
+            markStudentAsDeleted(s.id, activeClassId);
             safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', activeClassId, 'students', s.id)).catch(() => {});
           }
         } catch (err) {
           console.error(err);
         }
+        studentsRef.current = [];
         setStudents([]);
         setSelectedStudentId(null);
         setPickedIds([]);
         if (activeClassId) {
-          localStorage.removeItem(`students_class_${activeClassId}`);
-          localStorage.removeItem(`picked_students_class_${activeClassId}`);
+          try {
+            localStorage.setItem(`students_class_${activeClassId}`, '[]');
+            localStorage.setItem(`picked_students_class_${activeClassId}`, '[]');
+          } catch {}
         }
       }
     });
@@ -4207,19 +4527,34 @@ export default function App() {
     setIsLogoutModalOpen(true);
   };
 
-  const confirmLogout = () => {
+  const confirmLogout = async () => {
     setIsLogoutModalOpen(false);
     setIsProfileModalOpen(false);
 
-    // Save complete per-account snapshot & flush to Cloudflare/server BEFORE clearing session so zero data is lost
+    // Save complete per-account snapshot & flush BOTH profile + workspace to Cloudflare/server BEFORE clearing session so zero data is lost
     if (teacher) {
-      saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
-      const safeTeacher = stripSensitiveAccountFields(teacher);
-      cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current, { keepalive: true })
-        .catch(() => {})
-        .finally(() => {
-          cloudLogoutSession().catch(() => {});
-        });
+      const safeTeacher: TeacherAccount = {
+        ...stripSensitiveAccountFields(teacher),
+        preferences: {
+          ...(teacher.preferences || {}),
+          darkMode: isDarkMode,
+          soundEnabled: soundOn,
+          language,
+          wheelDisplayMode,
+          quizLeftView,
+        },
+      };
+      saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
+      try {
+        await Promise.race([
+          Promise.allSettled([
+            cloudSaveTeacherProfile(safeTeacher, { keepalive: true, silent: true }),
+            cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current, { keepalive: true, silent: true }),
+          ]),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      } catch {}
+      cloudLogoutSession().catch(() => {});
     } else {
       cloudLogoutSession().catch(() => {});
     }
@@ -4295,6 +4630,7 @@ export default function App() {
         fullScreen={true}
         onClose={() => {}}
         onLoginSuccess={(acc) => {
+          suppressNextAutoSaveRef.current = true;
           const safeAcc = stripSensitiveAccountFields(acc);
           restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
           const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
@@ -4302,6 +4638,9 @@ export default function App() {
             applyMergedClassesToState(safeAcc.id, mergedClasses);
           }
           setTeacher(safeAcc);
+          window.setTimeout(() => {
+            suppressNextAutoSaveRef.current = false;
+          }, 900);
         }}
         initialMode={authModalMode}
       />
@@ -4692,18 +5031,86 @@ export default function App() {
             <Settings className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-blue-500 group-hover:rotate-90 transition-transform duration-300" />
           </button>
 
-          {/* Cloud Sync Status Indicator */}
-          <div 
-            title={quotaExceeded ? 'កូតា Cloud ដល់កម្រិតកំណត់ - កំពុងដំណើរការក្នុង Offline Local Mode ដោយសុវត្ថិភាព' : (teacher ? `បានភ្ជាប់គណនី ${teacher.username} ទៅកាន់ Cloud Firestore` : 'ទិន្នន័យរក្សាទុកក្នុង Local និងត្រៀម Sync ទៅកាន់ Cloud')}
-            className={`inline-flex items-center gap-1 font-bold text-[9.5px] px-2 py-1 rounded-xl border select-none shadow-2xs leading-none shrink-0 ${
-              quotaExceeded 
-                ? 'text-amber-600 dark:text-amber-400 bg-amber-50/90 dark:bg-amber-950/50 border-amber-200/60 dark:border-amber-800/40' 
-                : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200/60 dark:border-emerald-800/40'
-            }`}
-          >
-            <Cloud className={`w-3 h-3 ${quotaExceeded ? 'text-amber-500' : (loadingCloudData ? 'animate-pulse text-indigo-500' : 'text-emerald-500')}`} />
-            <span className="hidden sm:inline">{quotaExceeded ? 'Offline' : (loadingCloudData ? 'Syncing...' : 'Cloud')}</span>
-          </div>
+          {/* Accurate Cloud Sync Status Indicator ("Saving...", "Saved", "Offline / Saved locally", "Sync failed") */}
+          {(() => {
+            const effectiveSyncState: CloudSyncIndicatorState =
+              cloudSyncIndicator === 'saving' || loadingCloudData
+                ? 'saving'
+                : cloudSyncIndicator === 'error'
+                ? 'error'
+                : cloudSyncIndicator === 'offline' || quotaExceeded
+                ? 'offline'
+                : 'saved';
+
+            const badgeConfig =
+              effectiveSyncState === 'saving'
+                ? {
+                    label: language === 'km' ? 'កំពុងរក្សាទុក...' : 'Saving...',
+                    tooltip: language === 'km' ? 'កំពុងរក្សាទុកទិន្នន័យទៅលើ Cloud...' : 'Saving changes to Cloud...',
+                    classes: 'text-indigo-600 dark:text-indigo-300 bg-indigo-50/90 dark:bg-indigo-950/50 border-indigo-200/70 dark:border-indigo-800/50',
+                  }
+                : effectiveSyncState === 'error'
+                ? {
+                    label: language === 'km' ? 'Sync បរាជ័យ' : 'Sync failed',
+                    tooltip: cloudSyncErrorMsg || (language === 'km' ? 'រក្សាទុកលើ Cloud បរាជ័យ — ចុចដើម្បីសាកល្បងម្ដងទៀត' : 'Cloud sync failed — click to retry'),
+                    classes: 'text-red-600 dark:text-red-400 bg-red-50/90 dark:bg-red-950/50 border-red-200/70 dark:border-red-800/50 hover:bg-red-100/80',
+                  }
+                : effectiveSyncState === 'offline'
+                ? {
+                    label: language === 'km' ? 'Offline / ក្នុងឧបករណ៍' : 'Offline / Saved locally',
+                    tooltip: language === 'km' ? 'គ្មានអ៊ីនធឺណិត — ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍ដោយសុវត្ថិភាព (ចុចដើម្បីសាកល្បង Sync)' : 'Offline — changes saved locally (click to retry Cloud sync)',
+                    classes: 'text-amber-600 dark:text-amber-400 bg-amber-50/90 dark:bg-amber-950/50 border-amber-200/60 dark:border-amber-800/40 hover:bg-amber-100/70',
+                  }
+                : {
+                    label: language === 'km' ? 'បានរក្សាទុក' : 'Saved',
+                    tooltip: teacher
+                      ? (language === 'km' ? `បានរក្សាទុកគណនី ${teacher.username} លើ Cloud រួចរាល់ (ចុចដើម្បី Sync ឥឡូវ)` : `Saved account ${teacher.username} to Cloud (click to sync now)`)
+                      : (language === 'km' ? 'បានរក្សាទុកក្នុងឧបករណ៍' : 'Saved locally'),
+                    classes: 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200/60 dark:border-emerald-800/40 hover:bg-emerald-100/70',
+                  };
+
+            return (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!teacher) return;
+                  const safeTeacher: TeacherAccount = {
+                    ...stripSensitiveAccountFields(teacher),
+                    preferences: {
+                      ...(teacher.preferences || {}),
+                      darkMode: isDarkMode,
+                      soundEnabled: soundOn,
+                      language,
+                      wheelDisplayMode,
+                      quizLeftView,
+                    },
+                  };
+                  saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
+                  const res = await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
+                  if (res.ok) {
+                    showToast(language === 'km' ? 'បានរក្សាទុកទិន្នន័យទាំងអស់ទៅលើ Cloud រួចរាល់!' : 'All data saved to Cloud!');
+                  } else {
+                    showToast(
+                      res.error === 'Offline' || res.error === 'Network unreachable'
+                        ? (language === 'km' ? 'គ្មានអ៊ីនធឺណិត — ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍' : 'Offline — saved locally')
+                        : (language === 'km' ? 'រក្សាទុកលើ Cloud បរាជ័យ សូមព្យាយាមម្ដងទៀត' : 'Cloud sync failed, please retry')
+                    );
+                  }
+                }}
+                title={badgeConfig.tooltip}
+                className={`inline-flex items-center gap-1.5 font-bold text-[10px] px-2.5 py-1 rounded-xl border select-none shadow-2xs leading-none shrink-0 cursor-pointer transition-colors ${badgeConfig.classes}`}
+              >
+                {effectiveSyncState === 'saving' ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : effectiveSyncState === 'saved' ? (
+                  <Check className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Cloud className="w-3 h-3 shrink-0" />
+                )}
+                <span className="hidden sm:inline whitespace-nowrap">{badgeConfig.label}</span>
+              </button>
+            );
+          })()}
         </div>
       </header>
 
@@ -5642,6 +6049,7 @@ export default function App() {
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         onLoginSuccess={(acc) => {
+          suppressNextAutoSaveRef.current = true;
           const safeAcc = stripSensitiveAccountFields(acc);
           restoreAccountLocalSnapshot(safeAcc.id, safeAcc.username, safeAcc.email);
           const { mergedClasses } = applyCloudWorkspaceToLocal(safeAcc, undefined);
@@ -5649,6 +6057,9 @@ export default function App() {
             applyMergedClassesToState(safeAcc.id, mergedClasses);
           }
           setTeacher(safeAcc);
+          window.setTimeout(() => {
+            suppressNextAutoSaveRef.current = false;
+          }, 900);
         }}
         initialMode={authModalMode}
       />
@@ -5658,7 +6069,11 @@ export default function App() {
           isOpen={isProfileModalOpen}
           onClose={() => setIsProfileModalOpen(false)}
           teacher={teacher}
-          onUpdateTeacher={(updated) => setTeacher(updated)}
+          onUpdateTeacher={(updated) => {
+            const safeUpdated = stripSensitiveAccountFields(updated);
+            setTeacher(safeUpdated);
+            saveAccountLocalSnapshot(safeUpdated.id, safeUpdated.username, safeUpdated.email);
+          }}
           onLogout={() => {
             setIsProfileModalOpen(false);
             setIsLogoutModalOpen(true);

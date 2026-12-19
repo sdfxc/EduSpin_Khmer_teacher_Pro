@@ -37,6 +37,14 @@ export interface CloudAuthResult {
   error?: string;
 }
 
+export type CloudSyncIndicatorState = "idle" | "saving" | "saved" | "offline" | "error";
+
+export interface CloudSyncLifecycleEvent {
+  state: CloudSyncIndicatorState;
+  message?: string;
+  updatedAt?: string;
+}
+
 export interface CloudSyncStatusSnapshot {
   syncedAt: string | null;
   storageBackend: string;
@@ -50,6 +58,9 @@ export interface CloudSyncStatusSnapshot {
 
 let memoryBearerToken: string | null = null;
 let lastSyncStatus: CloudSyncStatusSnapshot | null = null;
+let currentSyncIndicator: CloudSyncLifecycleEvent = {
+  state: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "saved",
+};
 let lastKnownCloudVersion = 0;
 let remoteSyncApplyingDepth = 0;
 
@@ -60,6 +71,23 @@ const SYNC_CLIENT_ID =
 
 export function getSyncClientId(): string {
   return SYNC_CLIENT_ID;
+}
+
+export function getCurrentCloudSyncState(): CloudSyncLifecycleEvent {
+  return currentSyncIndicator;
+}
+
+export function emitCloudSyncState(state: CloudSyncIndicatorState, message?: string) {
+  currentSyncIndicator = {
+    state,
+    message,
+    updatedAt: state === "saved" ? new Date().toISOString() : currentSyncIndicator.updatedAt,
+  };
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("cloud-sync-state", { detail: currentSyncIndicator }));
+    } catch {}
+  }
 }
 
 export function getLastKnownCloudVersion(): number {
@@ -114,6 +142,70 @@ export function stripSensitiveAccountFields(account: TeacherAccount): TeacherAcc
   return safe;
 }
 
+/**
+ * Merges two TeacherAccount profiles cleanly using profileUpdatedAt so a stale
+ * record without avatarUrl / schoolLogoUrl never overwrites a newer saved photo.
+ */
+export function mergeTeacherProfiles(
+  base: TeacherAccount | null | undefined,
+  incoming: Partial<TeacherAccount> | null | undefined
+): TeacherAccount {
+  if (!base && !incoming) {
+    return { id: "local", name: "គ្រូបង្រៀន", schoolName: "", username: "local" };
+  }
+  if (!base) return stripSensitiveAccountFields(incoming as TeacherAccount);
+  if (!incoming) return stripSensitiveAccountFields(base);
+
+  const safeBase = stripSensitiveAccountFields(base);
+  const safeInc = stripSensitiveAccountFields(incoming as TeacherAccount);
+  const baseTs = Number(safeBase.profileUpdatedAt || 0);
+  const incTs = Number(safeInc.profileUpdatedAt || 0);
+  const incomingIsNewer = incTs > 0 && incTs >= baseTs;
+
+  const pickImage = (incVal: string | undefined | null, baseVal: string | undefined): string | undefined => {
+    if (incVal === undefined || incVal === null) return baseVal;
+    if (incVal.trim() !== "") return incVal;
+    if (incomingIsNewer) return "";
+    return baseVal !== undefined ? baseVal : incVal;
+  };
+
+  const mergedPreferences =
+    safeBase.preferences || safeInc.preferences
+      ? { ...(safeBase.preferences || {}), ...(safeInc.preferences || {}) }
+      : undefined;
+
+  if (baseTs > incTs && baseTs > 0) {
+    // Base is strictly newer: only fill missing fields from incoming
+    return {
+      ...safeInc,
+      ...safeBase,
+      id: safeBase.id || safeInc.id,
+      avatarUrl: safeBase.avatarUrl !== undefined && safeBase.avatarUrl !== "" ? safeBase.avatarUrl : (safeBase.avatarUrl === "" ? "" : safeInc.avatarUrl),
+      schoolLogoUrl: safeBase.schoolLogoUrl !== undefined && safeBase.schoolLogoUrl !== "" ? safeBase.schoolLogoUrl : (safeBase.schoolLogoUrl === "" ? "" : safeInc.schoolLogoUrl),
+      preferences: mergedPreferences,
+      profileUpdatedAt: baseTs,
+    };
+  }
+
+  return {
+    ...safeBase,
+    ...safeInc,
+    id: safeBase.id || safeInc.id,
+    name: (safeInc.name && safeInc.name.trim()) ? safeInc.name : safeBase.name,
+    schoolName: (safeInc.schoolName && safeInc.schoolName.trim())
+      ? safeInc.schoolName
+      : (incomingIsNewer && safeInc.schoolName === "" ? "" : safeBase.schoolName),
+    subjects: safeInc.subjects !== undefined && safeInc.subjects !== null ? safeInc.subjects : safeBase.subjects,
+    role: safeInc.role !== undefined && safeInc.role !== null ? (safeInc.role || (incomingIsNewer ? undefined : safeBase.role)) : safeBase.role,
+    gender: safeInc.gender || safeBase.gender,
+    title: safeInc.title || safeBase.title,
+    avatarUrl: pickImage(safeInc.avatarUrl, safeBase.avatarUrl),
+    schoolLogoUrl: pickImage(safeInc.schoolLogoUrl, safeBase.schoolLogoUrl),
+    preferences: mergedPreferences,
+    profileUpdatedAt: Math.max(baseTs, incTs) || undefined,
+  };
+}
+
 // =========================================================================
 // FULL LOCAL WORKSPACE COLLECTION (CAPTURES ALREADY-CREATED & SIGNED-IN DATA)
 // =========================================================================
@@ -129,12 +221,21 @@ const PER_CLASS_KEY_PREFIXES = [
   "active_room_id_",
   "smart_notes_",
   "groupsData_",
+  "khmer_teacher_divided_groups_",
+  "khmer_teacher_divided_num_groups_",
+  "khmer_teacher_divided_members_",
+  "khmer_teacher_divided_mode_",
+  "avg_divisor_",
+  "google_sheets_id_",
+  "last_google_sheets_sync_",
   "edu_spin_attendance_",
   "khmer_exams_",
   "khmer_lesson_materials_",
   "attendance_class_counts_",
   "attendance_custom_subject_",
   "study_time_",
+  "khmer_deleted_students_",
+  "khmer_deleted_exams_",
 ];
 
 const GLOBAL_DATA_KEYS = [
@@ -144,6 +245,16 @@ const GLOBAL_DATA_KEYS = [
   "teacher_gender",
   "khmer_teacher_gender",
   "teacher_custom_logo",
+  "khmer_teacher_dark_mode",
+  "khmer_app_sound_enabled",
+  "edu_spin_app_language",
+  "khmer_teacher_wheel_display_mode",
+  "khmer_teacher_quiz_left_view",
+  "khmer_deleted_students_global",
+  "khmer_deleted_exams_global",
+  "khmer_deleted_subjects_global",
+  "khmer_deleted_chapters_global",
+  "khmer_deleted_rooms_global",
 ];
 
 export function isSyncedWorkspaceStorageKey(key: string): boolean {
@@ -153,6 +264,7 @@ export function isSyncedWorkspaceStorageKey(key: string): boolean {
   if (key.startsWith("edu_spin_")) return true;
   if (key.startsWith("khmer_teacher_classes_")) return true;
   if (key.startsWith("khmer_teacher_deleted_classes_")) return true;
+  if (key.startsWith("khmer_deleted_")) return true;
   return PER_CLASS_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
@@ -313,21 +425,29 @@ export function collectFullLocalWorkspace(
     }
   }
 
-  // Overlay freshest live React state for activeClassId so unsaved state is never missed
+  // Overlay freshest live React state for activeClassId so unsaved state is never missed,
+  // while never letting an unhydrated empty live array wipe non-empty restored localStorage data.
   if (liveState?.activeClassId && realClassIdSet.has(liveState.activeClassId)) {
     const cid = liveState.activeClassId;
     if (Array.isArray(liveState.students)) {
-      storageDump[`students_class_${cid}`] = liveState.students.filter(
+      const cleanLiveStudents = liveState.students.filter(
         (s) => s && s.id && !isDemoStudentObject(s) && !deletedStudentIds.has(String(s.id))
       );
+      const existingDumpStudents = storageDump[`students_class_${cid}`];
+      if (cleanLiveStudents.length > 0 || !Array.isArray(existingDumpStudents) || existingDumpStudents.length === 0) {
+        storageDump[`students_class_${cid}`] = cleanLiveStudents;
+      }
     }
-    if (Array.isArray(liveState.subjects)) {
+    if (Array.isArray(liveState.subjects) && liveState.subjects.length > 0) {
       storageDump[`subjects_class_${cid}`] = liveState.subjects;
     }
     if (Array.isArray(liveState.cards)) {
-      storageDump[`quiz_cards_class_${cid}`] = liveState.cards;
+      const existingDumpCards = storageDump[`quiz_cards_class_${cid}`];
+      if (liveState.cards.length > 0 || !Array.isArray(existingDumpCards) || existingDumpCards.length === 0) {
+        storageDump[`quiz_cards_class_${cid}`] = liveState.cards;
+      }
     }
-    if (Array.isArray(liveState.chapters)) {
+    if (Array.isArray(liveState.chapters) && liveState.chapters.length > 0) {
       storageDump[`chapters_class_${cid}`] = liveState.chapters;
     }
     if (Array.isArray(liveState.pickedIds)) {
@@ -461,7 +581,7 @@ export function applyCloudWorkspaceToLocal(
         const existingRaw = localStorage.getItem(key);
         const existingVal = safeParseJson(existingRaw);
 
-        // Smart-merge student lists by ID preserving avatars and highest score
+        // Smart-merge student lists by ID preserving newest profile edits, avatars, and highest score
         if (key.startsWith("students_class_") && Array.isArray(cloudVal)) {
           const map = new Map<string, any>();
           for (const s of cloudVal) {
@@ -476,11 +596,27 @@ export function applyCloudWorkspaceToLocal(
               if (!prev) {
                 map.set(String(loc.id), loc);
               } else {
+                const cloudTs = Number(prev.updatedAt || 0);
+                const locTs = Number(loc.updatedAt || 0);
+                const locIsStrictlyNewer = locTs > cloudTs;
+                const primary = locIsStrictlyNewer ? loc : prev;
+                const secondary = locIsStrictlyNewer ? prev : loc;
+                const primaryAvatar =
+                  typeof primary.avatarUrl === "string" && primary.avatarUrl.trim() !== ""
+                    ? primary.avatarUrl
+                    : locIsStrictlyNewer && primary.avatarUrl === ""
+                    ? ""
+                    : secondary.avatarUrl || primary.avatarUrl;
                 map.set(String(loc.id), {
-                  ...prev,
-                  ...loc,
-                  avatarUrl: loc.avatarUrl || prev.avatarUrl,
+                  ...secondary,
+                  ...primary,
+                  avatarUrl: primaryAvatar,
+                  studentId: primary.studentId || secondary.studentId,
+                  dateOfBirth: primary.dateOfBirth || secondary.dateOfBirth,
+                  phoneNumber: primary.phoneNumber || secondary.phoneNumber,
+                  notes: primary.notes || secondary.notes,
                   score: Math.max(Number(prev.score || 0), Number(loc.score || 0)),
+                  updatedAt: Math.max(cloudTs, locTs) || undefined,
                 });
               }
             }
@@ -592,6 +728,11 @@ export function applyRemoteWorkspaceAuthoritative(
       "khmer_teacher_ai_lessons_v1",
       "smart_notes_",
       "groupsData_",
+      "khmer_teacher_divided_groups_",
+      "khmer_teacher_divided_num_groups_",
+      "khmer_teacher_divided_members_",
+      "khmer_teacher_divided_mode_",
+      "avg_divisor_",
       "edu_spin_attendance_",
       "attendance_class_counts_",
       "attendance_custom_subject_",
@@ -753,8 +894,10 @@ export async function cloudLoginAccount(params: {
 
   if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
     setCloudSessionToken(data.token);
+    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
     if (data.workspace) {
-      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      setLastKnownCloudVersion(data.workspace.version);
+      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
         storageBackend: data.storageBackend || "local-cloud-server",
@@ -764,7 +907,7 @@ export async function cloudLoginAccount(params: {
     }
     return {
       ok: true,
-      account: data.account,
+      account: mergedAccount,
       token: data.token,
       workspace: data.workspace,
       storageBackend: data.storageBackend,
@@ -790,8 +933,10 @@ export async function cloudOAuthSyncAccount(
 
   if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
     setCloudSessionToken(data.token);
+    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
     if (data.workspace) {
-      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      setLastKnownCloudVersion(data.workspace.version);
+      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
         storageBackend: data.storageBackend || "local-cloud-server",
@@ -801,7 +946,7 @@ export async function cloudOAuthSyncAccount(
     }
     return {
       ok: true,
-      account: data.account,
+      account: mergedAccount,
       token: data.token,
       workspace: data.workspace,
       storageBackend: data.storageBackend,
@@ -823,8 +968,10 @@ export async function cloudRestoreSession(): Promise<CloudAuthResult> {
   });
   if (status === 200 && data?.authenticated && data.account && data.token) {
     setCloudSessionToken(data.token);
+    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
     if (data.workspace) {
-      applyCloudWorkspaceToLocal(data.account, data.workspace);
+      setLastKnownCloudVersion(data.workspace.version);
+      applyCloudWorkspaceToLocal(mergedAccount, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
         storageBackend: data.storageBackend || "local-cloud-server",
@@ -833,7 +980,7 @@ export async function cloudRestoreSession(): Promise<CloudAuthResult> {
     }
     return {
       ok: true,
-      account: data.account,
+      account: mergedAccount,
       token: data.token,
       workspace: data.workspace,
       storageBackend: data.storageBackend,
@@ -882,15 +1029,23 @@ export async function cloudFetchPublicAccounts(): Promise<{
 export async function cloudSaveWorkspace(
   teacher: TeacherAccount,
   liveState?: Parameters<typeof collectFullLocalWorkspace>[1],
-  options?: { keepalive?: boolean }
+  options?: { keepalive?: boolean; silent?: boolean }
 ): Promise<{
   ok: boolean;
   workspace?: CloudWorkspacePayload;
   dataCounts?: SavedAccountDataCounts;
   updatedAt?: string;
   storageBackend?: string;
+  error?: string;
 }> {
   if (!teacher?.id) return { ok: false };
+
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    return { ok: false, error: "Offline" };
+  }
+
+  if (!options?.silent) emitCloudSyncState("saving");
 
   const collected = collectFullLocalWorkspace(teacher, liveState, false);
   const safeProfile = stripSensitiveAccountFields(teacher);
@@ -922,6 +1077,7 @@ export async function cloudSaveWorkspace(
       storageBackend: data.storageBackend || "local-cloud-server",
       dataCounts: counts,
     });
+    if (!options?.silent) emitCloudSyncState("saved");
     return {
       ok: true,
       workspace: data.workspace,
@@ -930,7 +1086,15 @@ export async function cloudSaveWorkspace(
       storageBackend: data.storageBackend,
     };
   }
-  return { ok: false };
+
+  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    return { ok: false, error: "Network unreachable" };
+  }
+
+  const errMsg = data?.error || `Sync failed (HTTP ${status})`;
+  if (!options?.silent) emitCloudSyncState("error", errMsg);
+  return { ok: false, error: errMsg };
 }
 
 export async function cloudLoadLatestWorkspace(accountId: string): Promise<{
@@ -953,15 +1117,33 @@ export async function cloudLoadLatestWorkspace(accountId: string): Promise<{
   return { ok: false };
 }
 
-export async function cloudSaveTeacherProfile(teacher: TeacherAccount): Promise<boolean> {
+export async function cloudSaveTeacherProfile(
+  teacher: TeacherAccount,
+  options?: { keepalive?: boolean; silent?: boolean }
+): Promise<boolean> {
   if (!teacher?.id) return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+    return false;
+  }
+  if (!options?.silent) emitCloudSyncState("saving");
   const safeProfile = stripSensitiveAccountFields(teacher);
   const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
     method: "POST",
     body: { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile },
-    timeoutMs: 6000,
+    timeoutMs: 9000,
+    keepalive: options?.keepalive,
   });
-  return status === 200 && !!data?.ok;
+  if (status === 200 && !!data?.ok) {
+    if (!options?.silent) emitCloudSyncState("saved");
+    return true;
+  }
+  if (status === 0) {
+    if (!options?.silent) emitCloudSyncState("offline", "Offline / Saved locally");
+  } else {
+    if (!options?.silent) emitCloudSyncState("error", data?.error || `Profile sync failed (HTTP ${status})`);
+  }
+  return false;
 }
 
 let hasMigratedLocalAccountsThisBoot = false;

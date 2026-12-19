@@ -44,8 +44,25 @@ function stripHeavyBase64FromStudentsJson(jsonStr: string): string {
   return jsonStr;
 }
 
+let lastStorageWarningAt = 0;
+
+function notifyStorageWarning(key: string, reason: 'quota' | 'error') {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastStorageWarningAt < 8000) return;
+  lastStorageWarningAt = now;
+  try {
+    window.dispatchEvent(
+      new CustomEvent('storage-quota-error', {
+        detail: { key, reason },
+      })
+    );
+  } catch {}
+}
+
 /**
- * Attempt to free up storage space by clearing expendable caches
+ * Attempt to free up storage space by clearing ONLY genuinely expendable temporary/duplicate caches.
+ * NEVER evicts user profile, classes, students, quiz cards, subjects, chapters, groups, or exams.
  */
 export function evictExpendableStorage(): number {
   let freedCount = 0;
@@ -53,55 +70,47 @@ export function evictExpendableStorage(): number {
 
   try {
     const keysToRemove: string[] = [];
-    const studentKeysToCompact: string[] = [];
 
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key) continue;
 
-      // Protected keys that should never be evicted during auto-cleanup
+      // Protected user data keys that must NEVER be evicted
       if (
         key === 'logged_in_teacher' ||
         key.startsWith('khmer_teacher_classes') ||
         key.startsWith('khmer_teacher_active_class_id') ||
         key.startsWith('khmer_teacher_deleted_') ||
-        key.startsWith('khmer_deleted_')
+        key.startsWith('khmer_deleted_') ||
+        key.startsWith('students_class_') ||
+        key.startsWith('quiz_cards_class_') ||
+        key.startsWith('subjects_class_') ||
+        key.startsWith('chapters_class_') ||
+        key.startsWith('khmer_exams_') ||
+        key === 'khmer_teacher_exams' ||
+        key.startsWith('khmer_teacher_divided_') ||
+        key.startsWith('groupsData_') ||
+        key.startsWith('edu_spin_')
       ) {
         continue;
       }
 
-      // Expendable temporary or derivative cache keys
+      // Only truly temporary caches or redundant snapshot aliases can be evicted under quota pressure
       if (
-        key.startsWith('quiz_cards_class_') ||
-        key.startsWith('khmer_exams_') ||
-        key.startsWith('chapters_class_') ||
         key.startsWith('external_docs_') ||
         key.startsWith('pdf_preview_') ||
-        key.includes('_temp_')
+        key.includes('_temp_') ||
+        key.startsWith('khmer_teacher_account_snapshot_user_') ||
+        key.startsWith('khmer_teacher_account_snapshot_email_')
       ) {
         keysToRemove.push(key);
-      } else if (key.startsWith('students_class_')) {
-        studentKeysToCompact.push(key);
       }
     }
 
-    // Remove expendable caches first
     for (const key of keysToRemove) {
       try {
         nativeStorage.removeItem.call(localStorage, key);
         freedCount++;
-      } catch {}
-    }
-
-    // If needed, compact students caches by stripping oversized base64 images
-    for (const key of studentKeysToCompact) {
-      try {
-        const val = nativeStorage.getItem.call(localStorage, key);
-        if (val && val.includes('data:image/')) {
-          const compacted = stripHeavyBase64FromStudentsJson(val);
-          nativeStorage.setItem.call(localStorage, key, compacted);
-          freedCount++;
-        }
       } catch {}
     }
   } catch (err) {
@@ -155,13 +164,15 @@ export function safeLocalStorageSet(key: string, value: string): void {
           } catch {}
         }
 
-        // Step 4: Fallback to in-memory store so the application does not crash
+        // Step 4: Fallback to in-memory store so the application does not crash, and alert the user
         memoryFallback.set(key, value);
         console.warn(`[SafeStorage] Storage still full. Stored "${key}" in session memory fallback.`);
+        notifyStorageWarning(key, 'quota');
       }
     } else {
       // Non-quota error (e.g. security disabled in private browsing)
       memoryFallback.set(key, value);
+      notifyStorageWarning(key, 'error');
     }
   }
 }
@@ -248,11 +259,7 @@ export function installSafeStoragePatch(): void {
   }
 }
 
-// Auto-run patch immediately on module load
+// Auto-run patch immediately on module load (do NOT evict user data on boot)
 if (typeof window !== 'undefined') {
   installSafeStoragePatch();
-  // Clean up any old bloat on initial boot
-  setTimeout(() => {
-    evictExpendableStorage();
-  }, 1000);
 }

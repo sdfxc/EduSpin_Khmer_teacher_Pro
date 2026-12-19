@@ -170,6 +170,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
       dateOfBirth: dateOfBirth.trim() || undefined,
       phoneNumber: phoneNumber.trim() || undefined,
       notes: notes.trim() || undefined,
+      updatedAt: Date.now(),
     };
 
     try {

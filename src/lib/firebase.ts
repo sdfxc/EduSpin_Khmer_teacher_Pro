@@ -367,7 +367,26 @@ export function saveTeacherToLocalRegistry(teacher: any) {
         (a.username && teacher.username && String(a.username).toLowerCase() === String(teacher.username).toLowerCase())
     );
     if (existingIndex >= 0) {
-      accounts[existingIndex] = { ...accounts[existingIndex], ...teacher };
+      const prev = accounts[existingIndex] || {};
+      const prevTs = Number(prev.profileUpdatedAt || 0);
+      const nextTs = Number(teacher.profileUpdatedAt || 0);
+      const nextIsExplicitlyNewer = nextTs > 0 && nextTs >= prevTs;
+      const pickImg = (nextVal: any, prevVal: any) => {
+        if (nextVal === undefined || nextVal === null) return prevVal;
+        if (typeof nextVal === 'string' && nextVal.trim() !== '') return nextVal;
+        if (nextVal === '' && nextIsExplicitlyNewer) return '';
+        return prevVal !== undefined ? prevVal : nextVal;
+      };
+      accounts[existingIndex] = {
+        ...prev,
+        ...teacher,
+        name: teacher.name || prev.name,
+        schoolName: teacher.schoolName !== undefined && teacher.schoolName !== '' ? teacher.schoolName : (nextIsExplicitlyNewer && teacher.schoolName === '' ? '' : prev.schoolName),
+        avatarUrl: pickImg(teacher.avatarUrl, prev.avatarUrl),
+        schoolLogoUrl: pickImg(teacher.schoolLogoUrl, prev.schoolLogoUrl),
+        preferences: prev.preferences || teacher.preferences ? { ...(prev.preferences || {}), ...(teacher.preferences || {}) } : undefined,
+        profileUpdatedAt: Math.max(prevTs, nextTs) || undefined,
+      };
     } else {
       accounts.push(teacher);
     }
@@ -476,8 +495,17 @@ export function saveAccountLocalSnapshot(teacherId: string, username?: string, e
       'active_room_id_',
       'smart_notes_',
       'groupsData_',
+      'khmer_teacher_divided_groups_',
+      'khmer_teacher_divided_num_groups_',
+      'khmer_teacher_divided_members_',
+      'khmer_teacher_divided_mode_',
+      'avg_divisor_',
       'edu_spin_attendance_',
       'khmer_exams_',
+      'khmer_lesson_materials_',
+      'attendance_class_counts_',
+      'attendance_custom_subject_',
+      'study_time_',
     ];
 
     parsedClasses.forEach(cls => {
@@ -503,6 +531,17 @@ export function saveAccountLocalSnapshot(teacherId: string, username?: string, e
     const examsRaw = localStorage.getItem('khmer_teacher_exams');
     const lessonPlansRaw = localStorage.getItem('khmer_teacher_lesson_plans_v1');
     const aiLessonsRaw = localStorage.getItem('khmer_teacher_ai_lessons_v1');
+    const settingsRaw: Record<string, string> = {};
+    [
+      'khmer_teacher_dark_mode',
+      'khmer_app_sound_enabled',
+      'edu_spin_app_language',
+      'khmer_teacher_wheel_display_mode',
+      'khmer_teacher_quiz_left_view',
+    ].forEach((sk) => {
+      const sv = localStorage.getItem(sk);
+      if (sv !== null) settingsRaw[sk] = sv;
+    });
 
     const snapshot = {
       teacherId,
@@ -513,7 +552,8 @@ export function saveAccountLocalSnapshot(teacherId: string, username?: string, e
       perClassData,
       examsRaw: examsRaw || null,
       lessonPlansRaw: lessonPlansRaw || null,
-      aiLessonsRaw: aiLessonsRaw || null
+      aiLessonsRaw: aiLessonsRaw || null,
+      settingsRaw,
     };
 
     const payload = JSON.stringify(snapshot);
@@ -601,6 +641,13 @@ export function restoreAccountLocalSnapshot(teacherId: string, username?: string
     }
     if (snapshot.aiLessonsRaw && !localStorage.getItem('khmer_teacher_ai_lessons_v1')) {
       localStorage.setItem('khmer_teacher_ai_lessons_v1', snapshot.aiLessonsRaw);
+    }
+    if (snapshot.settingsRaw && typeof snapshot.settingsRaw === 'object') {
+      Object.entries(snapshot.settingsRaw).forEach(([sk, sv]) => {
+        if (typeof sv === 'string' && !localStorage.getItem(sk)) {
+          localStorage.setItem(sk, sv);
+        }
+      });
     }
 
     return restoredClasses;

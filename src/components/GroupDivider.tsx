@@ -176,14 +176,18 @@ export default function GroupDivider({
     };
   }, [activeClassId, teacher]);
 
-  // Helper to save groups to localstorage and firestore
+  // Helper to save groups to localstorage, Cloudflare cloud sync, and firestore
   const saveGroupsState = async (updatedGroups: Group[], numG = numGroups) => {
-    // Save to local storage
+    // Save to local storage safely
     const localGroupsKey = `khmer_teacher_divided_groups_${activeClassId}`;
     const localNumGroupsKey = `khmer_teacher_divided_num_groups_${activeClassId}`;
-    
-    localStorage.setItem(localGroupsKey, JSON.stringify(updatedGroups));
-    localStorage.setItem(localNumGroupsKey, String(numG));
+    try {
+      localStorage.setItem(localGroupsKey, JSON.stringify(updatedGroups));
+      localStorage.setItem(localNumGroupsKey, String(numG));
+      window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: localGroupsKey } }));
+    } catch (err) {
+      console.warn('Failed to write groups to localStorage:', err);
+    }
 
     // Save to Firestore if teacher is logged in
     if (teacher && activeClassId) {
@@ -207,14 +211,20 @@ export default function GroupDivider({
     if (divisionMode === 'by-groups') {
       const nextNum = Math.min(numGroups + 1, students.length || 10);
       setNumGroups(nextNum);
-      localStorage.setItem(`khmer_teacher_divided_num_groups_${activeClassId}`, String(nextNum));
+      try {
+        localStorage.setItem(`khmer_teacher_divided_num_groups_${activeClassId}`, String(nextNum));
+        window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: `khmer_teacher_divided_num_groups_${activeClassId}` } }));
+      } catch {}
       if (groups.length > 0) {
         saveGroupsState(groups, nextNum);
       }
     } else {
       const nextMembers = Math.min(membersPerGroup + 1, students.length || 15);
       setMembersPerGroup(nextMembers);
-      localStorage.setItem(`khmer_teacher_divided_members_${activeClassId}`, String(nextMembers));
+      try {
+        localStorage.setItem(`khmer_teacher_divided_members_${activeClassId}`, String(nextMembers));
+        window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: `khmer_teacher_divided_members_${activeClassId}` } }));
+      } catch {}
     }
   };
 
@@ -222,14 +232,20 @@ export default function GroupDivider({
     if (divisionMode === 'by-groups') {
       const nextNum = Math.max(2, numGroups - 1);
       setNumGroups(nextNum);
-      localStorage.setItem(`khmer_teacher_divided_num_groups_${activeClassId}`, String(nextNum));
+      try {
+        localStorage.setItem(`khmer_teacher_divided_num_groups_${activeClassId}`, String(nextNum));
+        window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: `khmer_teacher_divided_num_groups_${activeClassId}` } }));
+      } catch {}
       if (groups.length > 0) {
         saveGroupsState(groups, nextNum);
       }
     } else {
       const nextMembers = Math.max(2, membersPerGroup - 1);
       setMembersPerGroup(nextMembers);
-      localStorage.setItem(`khmer_teacher_divided_members_${activeClassId}`, String(nextMembers));
+      try {
+        localStorage.setItem(`khmer_teacher_divided_members_${activeClassId}`, String(nextMembers));
+        window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: `khmer_teacher_divided_members_${activeClassId}` } }));
+      } catch {}
     }
   };
 

@@ -19,10 +19,17 @@ export function useImageDropAndPaste({
 
   // Process a File or Blob image
   const processImageFile = useCallback(async (file: File | Blob, source: 'drop' | 'paste' | 'upload') => {
+    if (file.size > 15 * 1024 * 1024) {
+      setStatusMsg({
+        type: 'error',
+        text: 'រូបភាពមានទំហំធំពេក (>15MB)។ សូមជ្រើសរើសរូបភាពដែលមានទំហំតូចជាងនេះ!'
+      });
+      return;
+    }
     setIsProcessing(true);
     setStatusMsg(null);
     try {
-      const compressed = await compressAndResizeImage(file as File, 192, 0.65);
+      const compressed = await compressAndResizeImage(file as File, 256, 0.8);
       onImageReady(compressed);
       setStatusMsg({
         type: 'success',

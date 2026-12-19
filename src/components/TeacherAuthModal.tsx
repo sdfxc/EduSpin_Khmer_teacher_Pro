@@ -52,6 +52,7 @@ import {
   cloudOAuthSyncAccount,
   cloudRegisterAccount,
   cloudResetPassword,
+  mergeTeacherProfiles,
   stripSensitiveAccountFields,
 } from '../lib/cloudflareAccountClient';
 import { CloudflareHumanVerifyWidget } from './CloudflareHumanVerifyWidget';
@@ -153,7 +154,7 @@ function saveLocalAccount(account: TeacherAccount) {
              (cleanId && (aU === cleanId || aId === cleanId));
     });
     if (existingIndex >= 0) {
-      accounts[existingIndex] = stripSensitiveAccountFields({ ...accounts[existingIndex], ...safeAccount });
+      accounts[existingIndex] = mergeTeacherProfiles(accounts[existingIndex], safeAccount);
     } else {
       accounts.push(safeAccount);
     }

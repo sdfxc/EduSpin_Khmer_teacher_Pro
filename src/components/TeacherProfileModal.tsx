@@ -71,6 +71,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
     return 'ប្រុស';
   });
   const [subjects, setSubjects] = useState<string>(teacher.subjects || '');
+  const [role, setRole] = useState<string>(teacher.role || '');
   
   const [linkInput, setLinkInput] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -93,6 +94,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       setName(teacher.name || '');
       setSchoolName(teacher.schoolName || '');
       setSubjects(teacher.subjects || '');
+      setRole(teacher.role || '');
       setStatusMsg(null);
       setLinkInput('');
       setIsSaving(false);
@@ -289,6 +291,15 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
     setIsSaving(true);
     setStatusMsg(null);
 
+    const currentPreferences = {
+      ...(teacher.preferences || {}),
+      darkMode: localStorage.getItem('khmer_teacher_dark_mode') === 'true',
+      soundEnabled: localStorage.getItem('khmer_app_sound_enabled') !== 'false',
+      language: (localStorage.getItem('edu_spin_app_language') === 'en' ? 'en' : 'km') as 'km' | 'en',
+      wheelDisplayMode: (localStorage.getItem('khmer_teacher_wheel_display_mode') === 'emoji' ? 'emoji' : 'profile') as 'profile' | 'emoji',
+      quizLeftView: (localStorage.getItem('khmer_teacher_quiz_left_view') === 'list' ? 'list' : 'wheel') as 'wheel' | 'list',
+    };
+
     const updatedTeacher: TeacherAccount & { profileUpdatedAt?: number } = {
       ...teacher,
       name: name.trim(),
@@ -296,12 +307,16 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       title: gender === 'ស្រី' ? 'អ្នកគ្រូ' : 'លោកគ្រូ',
       schoolName: schoolName.trim(),
       subjects: subjects.trim(),
+      role: role.trim() || teacher.role || (gender === 'ស្រី' ? 'អ្នកគ្រូ' : 'លោកគ្រូ'),
       avatarUrl: avatarUrl.trim(),
       schoolLogoUrl: schoolLogoUrl.trim(),
+      preferences: currentPreferences,
       profileUpdatedAt: Date.now(),
     };
-    localStorage.setItem('teacher_gender', gender);
-    localStorage.setItem('khmer_teacher_gender', gender);
+    try {
+      localStorage.setItem('teacher_gender', gender);
+      localStorage.setItem('khmer_teacher_gender', gender);
+    } catch {}
 
     try {
       // 1. Save to local storage & local registry immediately
@@ -314,37 +329,60 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       // 2. Immediately update parent state so UI reacts instantly
       onUpdateTeacher(updatedTeacher);
 
-      // 3. Persist profile + full workspace to Cloudflare / Server account store
-      cloudSaveTeacherProfile(updatedTeacher).catch(() => {});
-      cloudSaveWorkspace(updatedTeacher).then((res) => {
-        if (res.ok && res.dataCounts) setSavedCounts(res.dataCounts);
-      }).catch(() => {});
+      // 3. Persist profile + full workspace to Cloudflare / Server account store BEFORE closing
+      // so refreshing immediately or signing in on another device always shows the saved photo & logo
+      let cloudProfileOk = false;
+      let cloudWorkspaceOk = false;
+      const syncPromise = Promise.allSettled([
+        cloudSaveTeacherProfile(updatedTeacher, { keepalive: true }).then((ok) => {
+          cloudProfileOk = ok;
+          return ok;
+        }),
+        cloudSaveWorkspace(updatedTeacher, undefined, { keepalive: true }).then((res) => {
+          cloudWorkspaceOk = res.ok;
+          if (res.ok && res.dataCounts) setSavedCounts(res.dataCounts);
+          return res;
+        }),
+      ]);
 
-      // 4. Sync to Firestore in background without blocking UI
-      if (teacher.id) {
-        const teacherDocRef = doc(db, 'teachers', teacher.id);
-        safeSetDoc(teacherDocRef, updatedTeacher, { merge: true }).catch(err => {
-          console.warn('Background teacher profile sync error:', err);
-        });
-      }
+      // 4. Also mirror to Firestore in parallel
+      const firestorePromise = teacher.id
+        ? safeSetDoc(doc(db, 'teachers', teacher.id), updatedTeacher, { merge: true }).catch(err => {
+            console.warn('Background teacher profile sync error:', err);
+          })
+        : Promise.resolve();
 
+      await Promise.race([
+        Promise.allSettled([syncPromise, firestorePromise]),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+
+      const syncedToCloud = cloudProfileOk || cloudWorkspaceOk;
       setStatusMsg({
         type: 'success',
-        text: language === 'km' 
-          ? 'បានរក្សាទុកព័ត៌មាន និងឡូហ្គោសាលារៀនជោគជ័យ!' 
-          : 'Successfully saved profile information & school logo!'
+        text: syncedToCloud
+          ? (language === 'km'
+              ? 'បានរក្សាទុកព័ត៌មាន និងរូបភាព Profile ទៅលើ Cloud ជោគជ័យ!'
+              : 'Successfully saved profile photo & details to Cloud!')
+          : (language === 'km'
+              ? 'បានរក្សាទុកក្នុងឧបករណ៍ (Offline) — នឹង Sync ទៅ Cloud ពេលមានអ៊ីនធឺណិត!'
+              : 'Saved locally (Offline) — will sync to Cloud automatically when online!'),
       });
 
-      // Finish saving and close modal quickly (after 150ms)
       setTimeout(() => {
         setIsSaving(false);
         onClose();
-      }, 150);
+      }, 260);
     } catch (err) {
       console.error('Teacher profile save error:', err);
       onUpdateTeacher(updatedTeacher);
       setIsSaving(false);
-      onClose();
+      setStatusMsg({
+        type: 'error',
+        text: language === 'km'
+          ? 'មានបញ្ហាក្នុងការរក្សាទុក។ សូមព្យាយាមម្ដងទៀត!'
+          : 'Failed to save profile changes. Please try again.',
+      });
     }
   };
 

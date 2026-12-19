@@ -2,11 +2,20 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 
+export interface TeacherPreferencesRecord {
+  darkMode?: boolean;
+  soundEnabled?: boolean;
+  language?: "km" | "en";
+  wheelDisplayMode?: "profile" | "emoji";
+  quizLeftView?: "wheel" | "list";
+}
+
 export interface TeacherProfileRecord {
   id: string;
   name: string;
   schoolName: string;
   subjects?: string;
+  role?: string;
   username?: string;
   email?: string;
   gender?: "ប្រុស" | "ស្រី";
@@ -15,6 +24,8 @@ export interface TeacherProfileRecord {
   schoolLogoUrl?: string;
   telegramUsername?: string;
   authProvider?: "username" | "email" | "google" | "facebook" | "telegram";
+  preferences?: TeacherPreferencesRecord;
+  profileUpdatedAt?: number;
 }
 
 export interface SavedAccountDataCounts {
@@ -61,9 +72,17 @@ interface AccountIndexFile {
 // SECURITY: SESSION SIGNING & SCRYPT PASSWORD HASHING
 // =========================================================================
 
+const SESSION_ENV_SEED =
+  process.env.ACCOUNT_SESSION_SECRET?.trim() ||
+  process.env.CLOUDFLARE_API_TOKEN?.trim() ||
+  process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
+  process.env.TURNSTILE_SECRET?.trim() ||
+  process.env.VERCEL_PROJECT_ID?.trim() ||
+  "";
+
 const SESSION_SECRET =
-  process.env.ACCOUNT_SESSION_SECRET && process.env.ACCOUNT_SESSION_SECRET.trim().length >= 16
-    ? process.env.ACCOUNT_SESSION_SECRET.trim()
+  SESSION_ENV_SEED.length >= 12
+    ? crypto.createHash("sha256").update(`eduspin-session-v1:${SESSION_ENV_SEED}`).digest("hex")
     : crypto.randomBytes(32).toString("hex");
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
@@ -160,15 +179,30 @@ function sanitizeImageUrl(val: unknown): string | undefined {
   const trimmed = val.trim();
   if (!trimmed) return "";
   if (trimmed === "__none__") return "__none__";
-  // Allow safe http(s), relative /assets, and data:image/* (up to 400KB)
+  // Allow safe http(s), relative /assets, and data:image/* (up to 800KB)
   if (
     /^https?:\/\//i.test(trimmed) ||
     trimmed.startsWith("/assets/") ||
-    (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed) && trimmed.length <= 450_000)
+    (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed) && trimmed.length <= 850_000)
   ) {
     return trimmed;
   }
   return undefined;
+}
+
+function sanitizePreferences(input: any): TeacherPreferencesRecord | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const prefs: TeacherPreferencesRecord = {};
+  if (typeof input.darkMode === "boolean") prefs.darkMode = input.darkMode;
+  if (typeof input.soundEnabled === "boolean") prefs.soundEnabled = input.soundEnabled;
+  if (input.language === "km" || input.language === "en") prefs.language = input.language;
+  if (input.wheelDisplayMode === "profile" || input.wheelDisplayMode === "emoji") {
+    prefs.wheelDisplayMode = input.wheelDisplayMode;
+  }
+  if (input.quizLeftView === "wheel" || input.quizLeftView === "list") {
+    prefs.quizLeftView = input.quizLeftView;
+  }
+  return Object.keys(prefs).length > 0 ? prefs : undefined;
 }
 
 export function sanitizeProfile(input: any, fallbackId?: string): TeacherProfileRecord {
@@ -178,12 +212,17 @@ export function sanitizeProfile(input: any, fallbackId?: string): TeacherProfile
   const gender = input?.gender === "ស្រី" ? "ស្រី" : input?.gender === "ប្រុស" ? "ប្រុស" : undefined;
   const allowedProviders = new Set(["username", "email", "google", "facebook", "telegram"]);
   const authProvider = allowedProviders.has(input?.authProvider) ? input.authProvider : "username";
+  const profileUpdatedAt =
+    typeof input?.profileUpdatedAt === "number" && Number.isFinite(input.profileUpdatedAt)
+      ? input.profileUpdatedAt
+      : undefined;
 
   return {
     id,
     name: sanitizeString(input?.name || username || "គ្រូបង្រៀន", 160),
     schoolName: sanitizeString(input?.schoolName || "", 240),
     subjects: sanitizeString(input?.subjects || "", 200) || undefined,
+    role: sanitizeString(input?.role || "", 120) || undefined,
     username,
     email,
     gender,
@@ -192,6 +231,73 @@ export function sanitizeProfile(input: any, fallbackId?: string): TeacherProfile
     schoolLogoUrl: sanitizeImageUrl(input?.schoolLogoUrl),
     telegramUsername: sanitizeString(input?.telegramUsername || "", 100) || undefined,
     authProvider,
+    preferences: sanitizePreferences(input?.preferences),
+    profileUpdatedAt,
+  };
+}
+
+function mergeTeacherProfileRecords(
+  base: TeacherProfileRecord | null | undefined,
+  incoming: Partial<TeacherProfileRecord> | null | undefined,
+  fallbackId?: string
+): TeacherProfileRecord {
+  const safeBase = base ? sanitizeProfile(base, fallbackId) : null;
+  if (!incoming) {
+    return safeBase || sanitizeProfile({ id: fallbackId || "local" }, fallbackId);
+  }
+  const safeInc = sanitizeProfile({ ...(safeBase || {}), ...incoming, id: safeBase?.id || incoming.id || fallbackId }, fallbackId);
+  if (!safeBase) return safeInc;
+
+  const baseTs = Number(safeBase.profileUpdatedAt || 0);
+  const incTs = Number(incoming.profileUpdatedAt || 0);
+  const incomingIsExplicitlyNewer = incTs > 0 && incTs >= baseTs;
+
+  const resolveImageField = (
+    incRaw: unknown,
+    incSanitized: string | undefined,
+    baseVal: string | undefined
+  ): string | undefined => {
+    if (incRaw === undefined || incRaw === null) return baseVal;
+    if (incSanitized && incSanitized !== "") return incSanitized;
+    // Only allow clearing an existing image if the incoming profile explicitly carries a newer timestamp
+    if (incSanitized === "" && incomingIsExplicitlyNewer) return "";
+    return baseVal !== undefined ? baseVal : incSanitized;
+  };
+
+  const mergedPreferences: TeacherPreferencesRecord | undefined =
+    safeBase.preferences || safeInc.preferences
+      ? { ...(safeBase.preferences || {}), ...(safeInc.preferences || {}) }
+      : undefined;
+
+  // If base has a strictly newer timestamp, keep base's core fields and only backfill missing values
+  if (baseTs > incTs && baseTs > 0) {
+    return {
+      ...safeInc,
+      ...safeBase,
+      id: safeBase.id,
+      avatarUrl: safeBase.avatarUrl !== undefined && safeBase.avatarUrl !== "" ? safeBase.avatarUrl : (safeBase.avatarUrl === "" ? "" : safeInc.avatarUrl),
+      schoolLogoUrl: safeBase.schoolLogoUrl !== undefined && safeBase.schoolLogoUrl !== "" ? safeBase.schoolLogoUrl : (safeBase.schoolLogoUrl === "" ? "" : safeInc.schoolLogoUrl),
+      preferences: mergedPreferences,
+      profileUpdatedAt: baseTs,
+    };
+  }
+
+  return {
+    ...safeBase,
+    ...safeInc,
+    id: safeBase.id,
+    name: safeInc.name || safeBase.name,
+    schoolName: incoming.schoolName !== undefined && incoming.schoolName !== null && String(incoming.schoolName).trim() !== ""
+      ? safeInc.schoolName
+      : (incomingIsExplicitlyNewer && incoming.schoolName === "" ? "" : safeBase.schoolName),
+    subjects: incoming.subjects !== undefined && incoming.subjects !== null ? safeInc.subjects : safeBase.subjects,
+    role: incoming.role !== undefined && incoming.role !== null ? (safeInc.role || (incomingIsExplicitlyNewer ? undefined : safeBase.role)) : safeBase.role,
+    gender: safeInc.gender || safeBase.gender,
+    title: safeInc.title || safeBase.title,
+    avatarUrl: resolveImageField(incoming.avatarUrl, safeInc.avatarUrl, safeBase.avatarUrl),
+    schoolLogoUrl: resolveImageField(incoming.schoolLogoUrl, safeInc.schoolLogoUrl, safeBase.schoolLogoUrl),
+    preferences: mergedPreferences,
+    profileUpdatedAt: Math.max(baseTs, incTs) || undefined,
   };
 }
 
@@ -492,9 +598,12 @@ function loadAccountsIndexFromDisk(): Record<string, StoredAccountRecord> {
   return accountsCache;
 }
 
-async function hydrateAccountsFromCloudflareIfNeeded(): Promise<Record<string, StoredAccountRecord>> {
+async function hydrateAccountsFromCloudflareIfNeeded(forceRefresh = true): Promise<Record<string, StoredAccountRecord>> {
   const local = loadAccountsIndexFromDisk();
-  if (remoteIndexHydrated || getActiveStorageBackend() === "local-cloud-server") {
+  if (getActiveStorageBackend() === "local-cloud-server") {
+    return local;
+  }
+  if (!forceRefresh && remoteIndexHydrated) {
     return local;
   }
   remoteIndexHydrated = true;
@@ -503,25 +612,65 @@ async function hydrateAccountsFromCloudflareIfNeeded(): Promise<Record<string, S
     let changed = false;
     for (const [k, rec] of Object.entries(remote.accounts)) {
       const existing = local[k];
-      if (!existing || (rec.updatedAt && rec.updatedAt > existing.updatedAt)) {
+      if (!existing) {
         local[k] = rec;
         changed = true;
+      } else {
+        const recProfileTs = Number(rec.profile?.profileUpdatedAt || 0);
+        const existingProfileTs = Number(existing.profile?.profileUpdatedAt || 0);
+        const remoteIsNewer =
+          recProfileTs > existingProfileTs ||
+          ((rec.updatedAt || "") >= (existing.updatedAt || "") && recProfileTs >= existingProfileTs);
+        if (remoteIsNewer) {
+          local[k] = {
+            ...existing,
+            ...rec,
+            profile: mergeTeacherProfileRecords(existing.profile, rec.profile, rec.id),
+          };
+          changed = true;
+        }
       }
     }
     if (changed) {
-      atomicWriteJson(INDEX_FILE, { accounts: local, updatedAt: new Date().toISOString() });
+      try {
+        atomicWriteJson(INDEX_FILE, { accounts: local, updatedAt: new Date().toISOString() });
+      } catch {}
     }
   }
   return local;
 }
 
 async function persistAccountsIndex(accounts: Record<string, StoredAccountRecord>): Promise<void> {
+  // Always merge with latest remote accounts before writing so warm serverless instances never overwrite each other
+  if (getActiveStorageBackend() !== "local-cloud-server") {
+    const remote = await cloudflareGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
+    if (remote && remote.accounts && typeof remote.accounts === "object") {
+      for (const [k, remoteRec] of Object.entries(remote.accounts)) {
+        const current = accounts[k];
+        if (!current) {
+          accounts[k] = remoteRec;
+        } else {
+          const curTs = Number(current.profile?.profileUpdatedAt || 0);
+          const remTs = Number(remoteRec.profile?.profileUpdatedAt || 0);
+          if (remTs > curTs || ((remoteRec.updatedAt || "") > (current.updatedAt || "") && remTs >= curTs)) {
+            accounts[k] = {
+              ...current,
+              ...remoteRec,
+              profile: mergeTeacherProfileRecords(current.profile, remoteRec.profile, current.id),
+            };
+          }
+        }
+      }
+    }
+  }
   accountsCache = accounts;
   const payload: AccountIndexFile = {
     accounts,
     updatedAt: new Date().toISOString(),
   };
-  atomicWriteJson(INDEX_FILE, payload);
+  try {
+    atomicWriteJson(INDEX_FILE, payload);
+  } catch {}
   // Mirror to Cloudflare KV/D1 if configured (non-fatal if offline)
   await cloudflarePutJson("eduspin:accounts:index:v1", payload);
 }
@@ -564,7 +713,12 @@ export async function loadWorkspace(accountId: string): Promise<AccountWorkspace
 
   if (getActiveStorageBackend() !== "local-cloud-server") {
     const remoteSnap = await cloudflareGetJson<AccountWorkspaceSnapshot>(`eduspin:workspace:${normId}`);
-    if (remoteSnap && (!localSnap || (remoteSnap.updatedAt || "") > (localSnap.updatedAt || ""))) {
+    if (
+      remoteSnap &&
+      (!localSnap ||
+        (remoteSnap.version || 0) >= (localSnap.version || 0) ||
+        (remoteSnap.updatedAt || "") >= (localSnap.updatedAt || ""))
+    ) {
       localSnap = remoteSnap;
       workspaceCache.set(normId, remoteSnap);
       try {
@@ -574,6 +728,39 @@ export async function loadWorkspace(accountId: string): Promise<AccountWorkspace
   }
 
   return localSnap;
+}
+
+function mergeStudentArray(prevList: any[], nextList: any[]): any[] {
+  const prevById = new Map<string, any>();
+  for (const s of prevList) {
+    if (s && s.id) prevById.set(String(s.id), s);
+  }
+  return nextList.map((inc) => {
+    if (!inc || !inc.id) return inc;
+    const prev = prevById.get(String(inc.id));
+    if (!prev) return inc;
+    const prevTs = Number(prev.updatedAt || 0);
+    const incTs = Number(inc.updatedAt || 0);
+    // If incoming explicitly has a newer updatedAt, trust incoming (including intentional photo deletion)
+    if (incTs > 0 && incTs >= prevTs) {
+      return {
+        ...prev,
+        ...inc,
+        score: inc.score !== undefined ? inc.score : prev.score,
+      };
+    }
+    // Otherwise preserve richer profile fields (avatarUrl, studentId, phoneNumber, dateOfBirth, notes)
+    return {
+      ...prev,
+      ...inc,
+      avatarUrl: inc.avatarUrl || prev.avatarUrl,
+      studentId: inc.studentId || prev.studentId,
+      dateOfBirth: inc.dateOfBirth || prev.dateOfBirth,
+      phoneNumber: inc.phoneNumber || prev.phoneNumber,
+      notes: inc.notes || prev.notes,
+      updatedAt: Math.max(prevTs, incTs) || undefined,
+    };
+  });
 }
 
 function mergeWorkspaces(
@@ -590,18 +777,46 @@ function mergeWorkspaces(
   const prevDump = existing?.storageDump && typeof existing.storageDump === "object" ? existing.storageDump : {};
   const nextDump = incoming.storageDump && typeof incoming.storageDump === "object" ? incoming.storageDump : {};
 
+  // Collect deleted student IDs across prev & next dumps so explicit deletions are respected
+  const deletedStudentIds = new Set<string>();
+  for (const dumpObj of [prevDump, nextDump]) {
+    for (const [k, v] of Object.entries(dumpObj)) {
+      if (k.startsWith("khmer_deleted_students_") && Array.isArray(v)) {
+        v.forEach((id) => {
+          if (id) deletedStudentIds.add(String(id));
+        });
+      }
+    }
+  }
+
   // Merge storageDump keys intelligently so existing data isn't accidentally erased by an empty client
   const mergedDump: Record<string, any> = { ...prevDump };
   for (const [k, v] of Object.entries(nextDump)) {
     if (v === undefined || v === null) continue;
-    // If incoming is an empty array but we already had saved items and client explicitly has other data, keep incoming
-    // only when incoming is non-empty OR key wasn't present before; for explicit deletions client tracks deletion registry.
+    // Merge deletion registry lists as unions so deletions never get lost
+    if (k.startsWith("khmer_deleted_") || k.startsWith("khmer_teacher_deleted_classes")) {
+      const prevArr = Array.isArray(prevDump[k]) ? prevDump[k].map(String) : [];
+      const nextArr = Array.isArray(v) ? v.map(String) : [];
+      mergedDump[k] = Array.from(new Set([...prevArr, ...nextArr]));
+      continue;
+    }
+    // If incoming is an empty array for students_class_*, only allow emptying if all previous students were explicitly marked deleted
     if (Array.isArray(v) && v.length === 0 && Array.isArray(prevDump[k]) && prevDump[k].length > 0) {
-      // Preserve previously saved non-empty arrays unless deletion registry explicitly removed them
-      const incomingClasses = Array.isArray(incoming.classes) ? incoming.classes : [];
-      if (incomingClasses.length === 0 && (existing?.classes?.length || 0) > 0) {
-        continue;
+      if (k.startsWith("students_class_")) {
+        const allPrevDeleted = prevDump[k].every((s: any) => s?.id && deletedStudentIds.has(String(s.id)));
+        if (!allPrevDeleted) continue;
+      } else {
+        const incomingClasses = Array.isArray(incoming.classes) ? incoming.classes : [];
+        if (incomingClasses.length === 0 && (existing?.classes?.length || 0) > 0) {
+          continue;
+        }
       }
+    }
+    if (k.startsWith("students_class_") && Array.isArray(v) && Array.isArray(prevDump[k])) {
+      mergedDump[k] = mergeStudentArray(prevDump[k], v).filter(
+        (s: any) => s && s.id && !deletedStudentIds.has(String(s.id))
+      );
+      continue;
     }
     mergedDump[k] = v;
   }
@@ -634,10 +849,7 @@ function mergeWorkspaces(
     mergedClasses = Array.from(classById.values());
   }
 
-  const mergedProfile = sanitizeProfile(
-    { ...(existing?.teacherProfile || {}), ...(incoming.teacherProfile || {}), id: existing?.teacherProfile?.id || accountId },
-    accountId
-  );
+  const mergedProfile = mergeTeacherProfileRecords(existing?.teacherProfile, incoming.teacherProfile, accountId);
 
   const computedCounts = computeDataCounts(mergedClasses, mergedDump);
   // Keep maximum accurate counts if client also sent detailed counts
@@ -688,15 +900,18 @@ export async function saveWorkspace(
   const merged = mergeWorkspaces(existing, incoming, accountId);
 
   workspaceCache.set(normId, merged);
-  atomicWriteJson(safeWorkspacePath(normId), merged);
+  try {
+    atomicWriteJson(safeWorkspacePath(normId), merged);
+  } catch {}
   await cloudflarePutJson(`eduspin:workspace:${normId}`, merged);
 
   // Also keep account index profile synced
-  const accounts = await hydrateAccountsFromCloudflareIfNeeded();
-  if (accounts[normId]) {
-    accounts[normId] = {
-      ...accounts[normId],
-      profile: { ...accounts[normId].profile, ...merged.teacherProfile },
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+  const existingRec = findAccountRecord(accounts, normId);
+  if (existingRec) {
+    accounts[existingRec.normalizedId] = {
+      ...existingRec,
+      profile: mergeTeacherProfileRecords(existingRec.profile, merged.teacherProfile, existingRec.id),
       updatedAt: merged.updatedAt,
     };
     await persistAccountsIndex(accounts);
@@ -871,12 +1086,17 @@ export async function loginCloudAccount(params: {
     rec.passwordHash = hashPassword(password);
   }
 
+  let workspace = await loadWorkspace(rec.normalizedId);
+  // Ensure rec.profile always includes the freshest teacherProfile (avatarUrl / schoolLogoUrl) saved in workspace
+  if (workspace?.teacherProfile) {
+    rec.profile = mergeTeacherProfileRecords(rec.profile, workspace.teacherProfile, rec.id);
+  }
+
   rec.lastLoginAt = new Date().toISOString();
   rec.updatedAt = rec.lastLoginAt;
   accounts[rec.normalizedId] = rec;
   await persistAccountsIndex(accounts);
 
-  let workspace = await loadWorkspace(rec.normalizedId);
   if (
     params.initialWorkspace &&
     ((Array.isArray(params.initialWorkspace.classes) && params.initialWorkspace.classes.length > 0) ||
@@ -1074,9 +1294,14 @@ export async function migrateLocalAccountsBatch(items: Array<{ account: any; wor
 }
 
 export async function getAccountProfileById(accountId: string): Promise<TeacherProfileRecord | null> {
-  const accounts = await hydrateAccountsFromCloudflareIfNeeded();
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
   const rec = findAccountRecord(accounts, accountId);
-  return rec ? rec.profile : null;
+  if (!rec) return null;
+  const ws = await loadWorkspace(rec.normalizedId);
+  if (ws?.teacherProfile) {
+    return mergeTeacherProfileRecords(rec.profile, ws.teacherProfile, rec.id);
+  }
+  return rec.profile;
 }
 
 export async function resetCloudAccountPassword(params: {
@@ -1136,24 +1361,46 @@ export async function updateCloudAccountProfile(
   profilePatch: any
 ): Promise<TeacherProfileRecord | null> {
   const normId = normalizeKey(accountId);
-  const accounts = await hydrateAccountsFromCloudflareIfNeeded();
-  const rec = accounts[normId];
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+  const rec = findAccountRecord(accounts, normId);
   if (!rec) return null;
 
-  const updated = sanitizeProfile({ ...rec.profile, ...profilePatch, id: rec.profile.id }, rec.profile.id);
+  const patchWithTs = {
+    ...(profilePatch || {}),
+    profileUpdatedAt:
+      typeof profilePatch?.profileUpdatedAt === "number" && Number.isFinite(profilePatch.profileUpdatedAt)
+        ? profilePatch.profileUpdatedAt
+        : Date.now(),
+  };
+  const updated = mergeTeacherProfileRecords(rec.profile, patchWithTs, rec.profile.id);
+  const nowIso = new Date().toISOString();
   rec.profile = updated;
-  rec.updatedAt = new Date().toISOString();
-  accounts[normId] = rec;
+  rec.updatedAt = nowIso;
+  accounts[rec.normalizedId] = rec;
   await persistAccountsIndex(accounts);
 
-  const existingWs = await loadWorkspace(normId);
-  if (existingWs) {
-    existingWs.teacherProfile = updated;
-    existingWs.updatedAt = rec.updatedAt;
-    workspaceCache.set(normId, existingWs);
-    atomicWriteJson(safeWorkspacePath(normId), existingWs);
-    await cloudflarePutJson(`eduspin:workspace:${normId}`, existingWs);
-  }
+  const existingWs = await loadWorkspace(rec.normalizedId);
+  const nextWs: AccountWorkspaceSnapshot = existingWs
+    ? {
+        ...existingWs,
+        teacherProfile: updated,
+        updatedAt: nowIso,
+        version: (existingWs.version || 0) + 1,
+      }
+    : {
+        accountId: rec.normalizedId,
+        teacherProfile: updated,
+        classes: [],
+        storageDump: {},
+        dataCounts: computeDataCounts([], {}),
+        updatedAt: nowIso,
+        version: 1,
+      };
+  workspaceCache.set(rec.normalizedId, nextWs);
+  try {
+    atomicWriteJson(safeWorkspacePath(rec.normalizedId), nextWs);
+  } catch {}
+  await cloudflarePutJson(`eduspin:workspace:${rec.normalizedId}`, nextWs);
 
   return updated;
 }

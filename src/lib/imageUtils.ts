@@ -7,27 +7,31 @@
 
 export function compressAndResizeImage(
   file: File,
-  maxDimension: number = 240,
-  quality: number = 0.75
+  maxDimension: number = 256,
+  quality: number = 0.8
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = reject;
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = (readerEvent) => {
       const img = new Image();
-      img.onerror = reject;
+      img.onerror = () => reject(new Error('Invalid or unsupported image file.'));
       img.onload = () => {
         let { width, height } = img;
+        if (!width || !height) {
+          reject(new Error('Image has invalid dimensions.'));
+          return;
+        }
 
-        // Calculate aspect ratio preserving bounds
+        // Calculate aspect ratio preserving bounds (max 256x256 by default)
         if (width > height) {
           if (width > maxDimension) {
-            height = Math.round((height * maxDimension) / width);
+            height = Math.max(1, Math.round((height * maxDimension) / width));
             width = maxDimension;
           }
         } else {
           if (height > maxDimension) {
-            width = Math.round((width * maxDimension) / height);
+            width = Math.max(1, Math.round((width * maxDimension) / height));
             height = maxDimension;
           }
         }
@@ -42,15 +46,40 @@ export function compressAndResizeImage(
           return;
         }
 
-        // Draw image smoothly
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
 
-        // Convert to high-efficiency JPEG or WebP data URL
+        const encodeWithCap = (mime: 'image/webp' | 'image/jpeg', startQuality: number): string => {
+          let q = startQuality;
+          let out = canvas.toDataURL(mime, q);
+          // Keep payload compact (< 110KB base64) for localStorage & Cloudflare D1 SQL reliability
+          while (out.length > 110_000 && q > 0.45) {
+            q = Math.max(0.45, Number((q - 0.1).toFixed(2)));
+            out = canvas.toDataURL(mime, q);
+          }
+          return out;
+        };
+
         try {
-          const dataUrl = canvas.toDataURL('image/jpeg', quality);
-          resolve(dataUrl);
+          // Prefer WebP (supports transparency for school logos AND delivers smaller payloads than JPEG)
+          ctx.clearRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const webpProbe = canvas.toDataURL('image/webp', quality);
+          if (webpProbe.startsWith('data:image/webp')) {
+            const webpFinal = encodeWithCap('image/webp', quality);
+            resolve(webpFinal);
+            return;
+          }
+        } catch {
+          // Fall through to JPEG
+        }
+
+        // JPEG fallback: fill white background first so transparent PNGs don't render with black matte
+        try {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(encodeWithCap('image/jpeg', quality));
         } catch {
           resolve(canvas.toDataURL('image/png'));
         }

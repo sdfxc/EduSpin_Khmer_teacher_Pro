@@ -44,6 +44,7 @@ export interface Student {
   currentAnswerIndex?: number;
   currentAnswerIsCorrect?: boolean;
   isApproved?: boolean;
+  updatedAt?: number;
 }
 
 export interface Question {
@@ -104,11 +105,20 @@ export interface ClassInfo {
   isPinned?: boolean;
 }
 
+export interface TeacherPreferences {
+  darkMode?: boolean;
+  soundEnabled?: boolean;
+  language?: 'km' | 'en';
+  wheelDisplayMode?: 'profile' | 'emoji';
+  quizLeftView?: 'wheel' | 'list';
+}
+
 export interface TeacherAccount {
   id: string;
   name: string;
   schoolName: string;
   subjects?: string;
+  role?: string;
   username: string;
   password?: string;
   avatarUrl?: string;
@@ -119,6 +129,8 @@ export interface TeacherAccount {
   telegramUsername?: string;
   gender?: 'ប្រុស' | 'ស្រី';
   title?: 'លោកគ្រូ' | 'អ្នកគ្រូ';
+  preferences?: TeacherPreferences;
+  profileUpdatedAt?: number;
 }
 
 export interface GroupMember extends Student {
