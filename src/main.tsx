@@ -1,3 +1,4 @@
+import './lib/legacyPolyfills.ts';
 import './lib/safeStorage.ts';
 import './lib/suppressQuotaErrors.ts';
 import 'firebase/auth';

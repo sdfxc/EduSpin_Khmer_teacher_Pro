@@ -546,9 +546,13 @@ export default function VisualPowerPointViewer({
       }
     };
     updateSize();
-    const ro = new ResizeObserver(updateSize);
-    ro.observe(mainStageRef.current);
-    return () => ro.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize);
+      ro.observe(mainStageRef.current);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
   }, []);
 
   // Load raw PPTX file and structured slides from IndexedDB or file URL

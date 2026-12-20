@@ -125,8 +125,11 @@ export function preprocessText(text: string): string {
   processed = processed.replace(/(\d+)\s*[xX]\s*(\d+)/g, "$1 × $2");
 
   // 5. Handle division slash (/) -> clean it up as " / "
-  // Avoid replacing html tag closing slashes, URLs, or dates (thanks to shielding)
-  processed = processed.replace(/\s*(?<!<)\/(?![a-zA-Z0-9]*>)\s*/g, " / ");
+  // Avoid replacing html tag closing slashes, URLs, or dates (without regex lookbehind for iOS < 16.4 compatibility)
+  processed = processed.replace(/(\s*)([^<\s])?(\s*)\/(?![a-zA-Z0-9]*>)(\s*)/g, function (_m, sp1, prev, sp2) {
+    if (prev === "<") return _m;
+    return (prev ? sp1 + prev : "") + " / ";
+  });
 
   // 6. Support standard and LaTeX subscripts & superscripts
   // Convert ^{...} -> <sup>...</sup>

@@ -108,6 +108,17 @@ const PdfThumbnailItem = React.memo(({
     const el = containerRef.current;
     if (!el) return;
 
+    if (typeof IntersectionObserver === 'undefined') {
+      renderThumbnail();
+      return () => {
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {}
+        }
+      };
+    }
+
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
@@ -272,6 +283,17 @@ const PdfPageItem = React.memo(({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      renderPage();
+      return () => {
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {}
+        }
+      };
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {

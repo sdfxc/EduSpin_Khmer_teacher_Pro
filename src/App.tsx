@@ -775,9 +775,14 @@ export default function App() {
     const handleScroll = () => checkNavScrollOverflow();
     el.addEventListener('scroll', handleScroll, { passive: true });
 
-    // Window resize observer
-    const resizeObserver = new ResizeObserver(() => checkNavScrollOverflow());
-    resizeObserver.observe(el);
+    // Window resize observer (safe fallback for older iOS Safari < 13.4)
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => checkNavScrollOverflow());
+      resizeObserver.observe(el);
+    } else {
+      window.addEventListener('resize', handleScroll);
+    }
 
     // Mousewheel vertical to horizontal
     const handleWheel = (e: WheelEvent) => {
@@ -791,7 +796,11 @@ export default function App() {
     return () => {
       el.removeEventListener('scroll', handleScroll);
       el.removeEventListener('wheel', handleWheel);
-      resizeObserver.disconnect();
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      } else {
+        window.removeEventListener('resize', handleScroll);
+      }
     };
   }, [checkNavScrollOverflow]);
 
@@ -4825,7 +4834,7 @@ export default function App() {
   }
 
   return (
-    <div className={`flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden pb-[env(safe-area-inset-bottom)] ${isDarkMode ? 'bg-[#272525] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
+    <div className={`flex flex-col h-screen h-[100dvh] w-full max-w-full overflow-x-hidden pb-[env(safe-area-inset-bottom)] ${isDarkMode ? 'bg-[#272525] text-slate-100 dark' : 'bg-[#f8fafc] text-slate-900'}`}>
       {/* Header */}
       <header className={`min-h-[4.5rem] sm:min-h-[5rem] pt-[env(safe-area-inset-top)] flex items-center justify-between px-3 sm:px-6 lg:px-8 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
         isDarkMode ? 'bg-[#272525] border-[#333333]' : 'bg-gradient-to-r from-sky-50/70 via-white to-purple-50/70 border-slate-200/80 shadow-xs'

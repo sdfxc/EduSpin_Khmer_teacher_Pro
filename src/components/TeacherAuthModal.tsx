@@ -2053,7 +2053,7 @@ export default function TeacherAuthModal({
 
     return (
       <div
-        className="min-h-[100dvh] w-full bg-white text-slate-900 grid grid-cols-1 lg:grid-cols-12"
+        className="min-h-screen min-h-[100dvh] w-full bg-white text-slate-900 grid grid-cols-1 lg:grid-cols-12"
         style={{ fontFamily: "'Times New Roman', 'Tinos', Times, 'Battambang', serif" }}
       >
         {/* Left Visual Showcase Panel (Desktop) */}
@@ -2128,7 +2128,7 @@ export default function TeacherAuthModal({
         </section>
 
         {/* Right Full-Height Auth Workspace */}
-        <section className="auth-form-kantumruy-latin col-span-12 lg:col-span-6 xl:col-span-5 flex flex-col min-h-[100dvh] bg-white">
+        <section className="auth-form-kantumruy-latin col-span-12 lg:col-span-6 xl:col-span-5 flex flex-col min-h-screen min-h-[100dvh] bg-white">
           {/* Compact Mobile / Tablet Brand Header (Preserved original Plus Jakarta Sans + Kantumruy Pro font) */}
           <div
             className="lg:hidden flex items-center justify-between px-5 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top))] pb-4 border-b border-slate-200 bg-white"
