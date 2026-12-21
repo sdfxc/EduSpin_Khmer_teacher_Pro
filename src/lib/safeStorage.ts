@@ -49,7 +49,7 @@ let lastStorageWarningAt = 0;
 function notifyStorageWarning(key: string, reason: 'quota' | 'error') {
   if (typeof window === 'undefined') return;
   const now = Date.now();
-  if (now - lastStorageWarningAt < 8000) return;
+  if (now - lastStorageWarningAt < 60000) return;
   lastStorageWarningAt = now;
   try {
     window.dispatchEvent(

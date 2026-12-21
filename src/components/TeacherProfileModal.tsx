@@ -140,18 +140,34 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       const res = await cloudSaveWorkspace(teacher);
       const counts = res.dataCounts || collectFullLocalWorkspace(teacher, undefined, true).dataCounts;
       setSavedCounts(counts);
-      setStatusMsg({
-        type: 'success',
-        text: language === 'km'
-          ? `បានរក្សាទុកទិន្នន័យគណនីទាំងអស់ (${counts.totalClassesCount} ថ្នាក់, ${counts.totalStudentsCount} សិស្ស, ${counts.totalQuestionsCount} សំណួរ) ជោគជ័យ!`
-          : `Saved all account data (${counts.totalClassesCount} classes, ${counts.totalStudentsCount} students, ${counts.totalQuestionsCount} questions)!`,
-      });
+      if (res.ok) {
+        setStatusMsg({
+          type: 'success',
+          text: language === 'km'
+            ? `ទិន្នន័យត្រូវបានរក្សាទុកក្នុង Cloud រួចរាល់! (${counts.totalClassesCount} ថ្នាក់, ${counts.totalStudentsCount} សិស្ស, ${counts.totalQuestionsCount} សំណួរ)`
+            : `Data saved in the Cloud! (${counts.totalClassesCount} classes, ${counts.totalStudentsCount} students, ${counts.totalQuestionsCount} questions)`,
+        });
+      } else if (res.error === 'Offline' || res.error === 'Network unreachable') {
+        setStatusMsg({
+          type: 'error',
+          text: language === 'km'
+            ? 'គ្មានអ៊ីនធឺណិត — ការកែប្រែនឹង Sync ទៅ Cloud ពេលមានអ៊ីនធឺណិតវិញ។'
+            : 'Offline — changes will sync to Cloud automatically when back online.',
+        });
+      } else {
+        setStatusMsg({
+          type: 'error',
+          text: language === 'km'
+            ? `ការរក្សាទុកទៅ Cloud មិនជោគជ័យ៖ ${res.error || 'សូមព្យាយាមម្ដងទៀត'}`
+            : `Cloud save failed: ${res.error || 'please try again'}`,
+        });
+      }
     } catch {
       setStatusMsg({
         type: 'error',
         text: language === 'km'
-          ? 'មិនអាចភ្ជាប់ Cloud Sync បានទេនៅពេលនេះ។ ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍។'
-          : 'Could not reach cloud sync right now. Data remains saved locally.',
+          ? 'មិនអាចភ្ជាប់ទៅ Cloud បានទេនៅពេលនេះ។ សូមព្យាយាមម្ដងទៀត!'
+          : 'Could not reach the Cloud right now. Please try again.',
       });
     } finally {
       setIsSyncingCloud(false);
@@ -352,22 +368,46 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
           })
         : Promise.resolve();
 
+      let timedOut = false;
       await Promise.race([
         Promise.allSettled([syncPromise, firestorePromise]),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        new Promise<void>((resolve) => setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, 8000)),
       ]);
 
       const syncedToCloud = cloudProfileOk || cloudWorkspaceOk;
-      setStatusMsg({
-        type: 'success',
-        text: syncedToCloud
-          ? (language === 'km'
-              ? 'បានរក្សាទុកព័ត៌មាន និងរូបភាព Profile ទៅលើ Cloud ជោគជ័យ!'
-              : 'Successfully saved profile photo & details to Cloud!')
-          : (language === 'km'
-              ? 'បានរក្សាទុកក្នុងឧបករណ៍ (Offline) — នឹង Sync ទៅ Cloud ពេលមានអ៊ីនធឺណិត!'
-              : 'Saved locally (Offline) — will sync to Cloud automatically when online!'),
-      });
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setStatusMsg(
+        syncedToCloud
+          ? {
+              type: 'success',
+              text: language === 'km'
+                ? 'ទិន្នន័យ និងរូបភាព Profile ត្រូវបានរក្សាទុកក្នុង Cloud រួចរាល់!'
+                : 'Profile photo & details have been saved in the Cloud!',
+            }
+          : isOffline
+          ? {
+              type: 'error',
+              text: language === 'km'
+                ? 'គ្មានអ៊ីនធឺណិត — ការកែប្រែនឹង Sync ទៅ Cloud ពេលមានអ៊ីនធឺណិតវិញ!'
+                : 'Offline — changes will sync to Cloud automatically when online!',
+            }
+          : timedOut
+          ? {
+              type: 'success',
+              text: language === 'km'
+                ? 'កំពុងរក្សាទុកទិន្នន័យទៅក្នុង Cloud...'
+                : 'Saving profile changes to Cloud...',
+            }
+          : {
+              type: 'error',
+              text: language === 'km'
+                ? 'ការរក្សាទុកទៅ Cloud មិនទាន់ជោគជ័យ។ សូមចុច Retry Sync ម្ដងទៀត!'
+                : 'Could not save to Cloud yet. Please try Retry Sync.',
+            }
+      );
 
       setTimeout(() => {
         setIsSaving(false);

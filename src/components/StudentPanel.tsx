@@ -437,7 +437,7 @@ export default function StudentPanel({
               <div className="flex items-center gap-3.5 min-w-0">
                 <div 
                   onClick={() => setEditingProfileStudent(student)}
-                  className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all group-hover:scale-105 overflow-hidden shrink-0 cursor-pointer relative shadow-xs border ${
+                  className={`w-12 h-12 rounded-xl flex items-center justify-center transition-transform duration-200 ease-out group-hover:scale-110 overflow-hidden shrink-0 cursor-pointer relative shadow-xs border ${
                     selectedStudent?.id === student.id 
                       ? 'bg-indigo-600 text-white border-indigo-400 ring-2 ring-indigo-400' 
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-200/80 dark:border-slate-700/80'
@@ -449,7 +449,7 @@ export default function StudentPanel({
                       <img
                         src={student.avatarUrl}
                         alt={student.name}
-                        className="w-full h-full object-cover select-none"
+                        className="w-full h-full object-cover select-none transition-transform duration-200 ease-out group-hover:scale-110"
                       />
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 relative select-none">
@@ -463,11 +463,6 @@ export default function StudentPanel({
                     <span className="text-3xl select-none">
                       {student.emoji || '😊'}
                     </span>
-                  )}
-                  {displayMode === 'profile' && student.avatarUrl && (
-                    <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
-                      <Camera className="w-4 h-4 text-white" />
-                    </div>
                   )}
                 </div>
 

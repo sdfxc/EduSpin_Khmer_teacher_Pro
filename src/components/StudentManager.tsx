@@ -4,7 +4,7 @@ import {
   Search, Plus, FileSpreadsheet, Download, Upload, UserPlus, Users, Trash2, 
   Award, ShieldAlert, Sparkles, TrendingUp, HelpCircle, Pencil, ClipboardList,
   UserCheck, Trophy, Medal, Star, Flame, ArrowUpDown, RotateCcw, CheckCircle2, ChevronUp, ChevronDown,
-  Camera, ArrowUpAZ, Hash, UserX, Clock, FileText, Share2, BookOpen, Check, X, ExternalLink
+  ArrowUpAZ, Hash, UserX, Clock, FileText, Share2, BookOpen, Check, X, ExternalLink
 } from 'lucide-react';
 import { Student, ClassInfo, TeacherAccount, isStudentInClass, QuizSubject } from '../types';
 import { KHMER_MONTHS, getStudentTotalScoreForSubject } from '../lib/scoreUtils';
@@ -1653,10 +1653,10 @@ export default function StudentManager({
                   }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    {/* Avatar with image display and camera hover to edit profile */}
+                    {/* Avatar with image display and smooth zoom on hover */}
                     <div 
                       onClick={() => setProfileStudent(student)}
-                      className="relative group/avatar cursor-pointer shrink-0"
+                      className="relative group/avatar cursor-pointer shrink-0 transition-transform duration-200 ease-out hover:scale-110"
                       title="ចុចដើម្បីដាក់រូបភាព & កែប្រែព័ត៌មាន Profile"
                     >
                       {student.avatarUrl ? (
@@ -1664,7 +1664,7 @@ export default function StudentManager({
                           <img
                             src={student.avatarUrl}
                             alt={student.name}
-                            className="w-full h-full object-cover select-none"
+                            className="w-full h-full object-cover select-none transition-transform duration-200 ease-out group-hover/avatar:scale-110"
                           />
                         </div>
                       ) : (
@@ -1672,9 +1672,6 @@ export default function StudentManager({
                           {getKhmerInitial(student.name)}
                         </div>
                       )}
-                      <div className="absolute inset-0 rounded-2xl bg-black/45 opacity-0 group-hover/avatar:opacity-100 transition-opacity flex items-center justify-center text-white shadow-xs">
-                        <Camera className="w-4 h-4" />
-                      </div>
                     </div>
 
                     <div className="min-w-0">

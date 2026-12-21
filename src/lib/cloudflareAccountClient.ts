@@ -1127,12 +1127,34 @@ export function applyRemoteWorkspaceAuthoritative(
 // HTTP CLIENT HELPERS (SAME-ORIGIN, BEARER AUTH + CSRF HEADER)
 // =========================================================================
 
+let refreshSessionInFlight: Promise<boolean> | null = null;
+
+async function tryRefreshSessionOnce(): Promise<boolean> {
+  if (refreshSessionInFlight) return refreshSessionInFlight;
+  refreshSessionInFlight = cloudRestoreSession()
+    .then((res) => Boolean(res.ok && getCloudSessionToken()))
+    .catch(() => false)
+    .finally(() => {
+      refreshSessionInFlight = null;
+    });
+  return refreshSessionInFlight;
+}
+
+function notifyAuthRequired(accountId?: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("eduspin-auth-required", { detail: { accountId: accountId || null } })
+    );
+  } catch {}
+}
+
 async function cloudFetchJson<T>(
   url: string,
   options: { method?: "GET" | "POST"; body?: any; timeoutMs?: number; keepalive?: boolean } = {}
 ): Promise<{ status: number; data: T | null }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 8000);
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 10000);
   try {
     const headers: Record<string, string> = {
       "X-Requested-With": "EduSpinPro",
@@ -1141,16 +1163,19 @@ async function cloudFetchJson<T>(
     if (memoryBearerToken) {
       headers["Authorization"] = `Bearer ${memoryBearerToken}`;
     }
-    if (options.body !== undefined) {
+    const serializedBody = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+    if (serializedBody !== undefined) {
       headers["Content-Type"] = "application/json";
     }
+    // Browsers reject fetch requests with keepalive:true if body exceeds 64 KiB (throws TypeError -> status 0)
+    const canKeepalive = Boolean(options.keepalive && (!serializedBody || serializedBody.length < 60_000));
     const res = await fetch(url, {
       method: options.method || "GET",
       headers,
       credentials: "include",
       cache: "no-store",
-      keepalive: options.keepalive,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      keepalive: canKeepalive,
+      body: serializedBody,
       signal: controller.signal,
     });
     const ct = res.headers.get("content-type") || "";
@@ -1405,6 +1430,8 @@ export async function cloudSaveWorkspace(
   dataCounts?: SavedAccountDataCounts;
   updatedAt?: string;
   storageBackend?: string;
+  status?: number;
+  needsReauth?: boolean;
   error?: string;
 }> {
   if (!teacher?.id) return { ok: false };
@@ -1420,21 +1447,46 @@ export async function cloudSaveWorkspace(
   const collected = collectFullLocalWorkspace(teacher, liveState, false);
   const safeProfile = stripSensitiveAccountFields(teacher);
   const keyTimestamps = getLocalKeyTimestampsForDump(collected.storageDump, teacher.id);
+  const payload = {
+    accountId: teacher.id,
+    clientId: SYNC_CLIENT_ID,
+    teacherProfile: safeProfile,
+    classes: collected.classes,
+    storageDump: collected.storageDump,
+    keyTimestamps,
+    dataCounts: collected.dataCounts,
+  };
 
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
+  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
+
+  let { status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
     method: "POST",
-    body: {
-      accountId: teacher.id,
-      clientId: SYNC_CLIENT_ID,
-      teacherProfile: safeProfile,
-      classes: collected.classes,
-      storageDump: collected.storageDump,
-      keyTimestamps,
-      dataCounts: collected.dataCounts,
-    },
-    timeoutMs: 12000,
+    body: payload,
+    timeoutMs: 25000,
     keepalive: options?.keepalive,
   });
+
+  if (isTransientGateway(status)) {
+    await new Promise((r) => setTimeout(r, 800));
+    ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
+      method: "POST",
+      body: payload,
+      timeoutMs: 25000,
+      keepalive: options?.keepalive,
+    }));
+  }
+
+  if (status === 401) {
+    const recovered = await tryRefreshSessionOnce();
+    if (recovered) {
+      ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
+        method: "POST",
+        body: payload,
+        timeoutMs: 25000,
+        keepalive: options?.keepalive,
+      }));
+    }
+  }
 
   if (status === 200 && data?.ok) {
     if (typeof data.version === "number") {
@@ -1470,21 +1522,31 @@ export async function cloudSaveWorkspace(
       dataCounts: counts,
       updatedAt,
       storageBackend: data.storageBackend,
+      status,
     };
   }
 
-  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    enqueueOfflineSync(teacher.id, "workspace", undefined, "Network unreachable");
-    console.warn("[CloudSync] Workspace save queued (offline/network unreachable)");
+  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    const msg = status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})`;
+    enqueueOfflineSync(teacher.id, "workspace", undefined, msg);
+    console.warn("[CloudSync] Workspace save queued:", msg);
     if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
-    return { ok: false, error: "Network unreachable" };
+    return { ok: false, status, error: "Network unreachable" };
+  }
+
+  if (status === 401) {
+    const authErr = "Session expired — please sign in again";
+    enqueueOfflineSync(teacher.id, "workspace", undefined, authErr);
+    if (!options?.silent) emitCloudSyncState("error", authErr, true);
+    notifyAuthRequired(teacher.id);
+    return { ok: false, status: 401, needsReauth: true, error: authErr };
   }
 
   const errMsg = data?.error || `Sync failed (HTTP ${status})`;
   enqueueOfflineSync(teacher.id, "workspace", undefined, errMsg);
   console.error("[CloudSync] Workspace save error:", status, errMsg);
   if (!options?.silent) emitCloudSyncState("error", errMsg, true);
-  return { ok: false, error: errMsg };
+  return { ok: false, status, error: errMsg };
 }
 
 export async function cloudLoadLatestWorkspace(
@@ -1497,6 +1559,8 @@ export async function cloudLoadLatestWorkspace(
   workspace?: CloudWorkspacePayload | null;
   storageBackend?: string;
   offline?: boolean;
+  status?: number;
+  needsReauth?: boolean;
   error?: string;
 }> {
   if (!accountId) return { ok: false };
@@ -1517,10 +1581,21 @@ export async function cloudLoadLatestWorkspace(
     params.set("sinceVersion", String(Math.floor(options.sinceVersion)));
   }
 
-  const { status, data } = await cloudFetchJson<any>(
-    `/api/cloud-sync/workspace?${params.toString()}`,
-    { method: "GET", timeoutMs: 8000 }
-  );
+  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
+  const url = `/api/cloud-sync/workspace?${params.toString()}`;
+  let { status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 });
+
+  if (isTransientGateway(status)) {
+    await new Promise((r) => setTimeout(r, 800));
+    ({ status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 }));
+  }
+
+  if (status === 401) {
+    const recovered = await tryRefreshSessionOnce();
+    if (recovered) {
+      ({ status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 }));
+    }
+  }
 
   if (status === 200 && data?.ok) {
     if (data.workspace?.accountId && normUserId(data.workspace.accountId) !== normUserId(accountId)) {
@@ -1528,7 +1603,7 @@ export async function cloudLoadLatestWorkspace(
       if (options?.showIndicator) {
         emitCloudSyncState("error", "Account ownership mismatch", false);
       }
-      return { ok: false, error: "Account ownership mismatch" };
+      return { ok: false, status: 403, error: "Account ownership mismatch" };
     }
     if (typeof data.version === "number" && data.version > 0) {
       setLastKnownCloudVersion(data.version);
@@ -1545,14 +1620,24 @@ export async function cloudLoadLatestWorkspace(
       version: typeof data.version === "number" ? data.version : data.workspace?.version,
       workspace: data.unchanged ? null : data.workspace || null,
       storageBackend: data.storageBackend,
+      status,
     };
   }
 
-  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
     if (options?.showIndicator) {
       emitCloudSyncState("offline", "Offline - Queued", hasPendingOfflineSync(accountId));
     }
-    return { ok: false, offline: true, error: "Network unreachable" };
+    return { ok: false, status, offline: true, error: status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})` };
+  }
+
+  if (status === 401) {
+    const authErr = "Session expired — please sign in again";
+    if (options?.showIndicator) {
+      emitCloudSyncState("error", authErr, hasPendingOfflineSync(accountId));
+    }
+    notifyAuthRequired(accountId);
+    return { ok: false, status: 401, needsReauth: true, error: authErr };
   }
 
   const errMsg = data?.error || `Cloud fetch failed (HTTP ${status})`;
@@ -1560,7 +1645,7 @@ export async function cloudLoadLatestWorkspace(
   if (options?.showIndicator) {
     emitCloudSyncState("error", errMsg, hasPendingOfflineSync(accountId));
   }
-  return { ok: false, error: errMsg };
+  return { ok: false, status, error: errMsg };
 }
 
 export async function cloudSaveTeacherProfile(
@@ -1577,12 +1662,36 @@ export async function cloudSaveTeacherProfile(
   }
 
   if (!options?.silent) emitCloudSyncState("syncing");
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
+  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
+  const body = { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile };
+  let { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
     method: "POST",
-    body: { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile },
-    timeoutMs: 12000,
+    body,
+    timeoutMs: 20000,
     keepalive: options?.keepalive,
   });
+
+  if (isTransientGateway(status)) {
+    await new Promise((r) => setTimeout(r, 800));
+    ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
+      method: "POST",
+      body,
+      timeoutMs: 20000,
+      keepalive: options?.keepalive,
+    }));
+  }
+
+  if (status === 401) {
+    const recovered = await tryRefreshSessionOnce();
+    if (recovered) {
+      ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
+        method: "POST",
+        body,
+        timeoutMs: 20000,
+        keepalive: options?.keepalive,
+      }));
+    }
+  }
 
   if (status === 200 && !!data?.ok) {
     if (!hasPendingOfflineSync(teacher.id)) {
@@ -1592,10 +1701,16 @@ export async function cloudSaveTeacherProfile(
     return true;
   }
 
-  if (status === 0 || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    enqueueOfflineSync(teacher.id, "profile", safeProfile, "Network unreachable");
-    console.warn("[CloudSync] Profile save queued (offline/network unreachable)");
+  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    const msg = status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})`;
+    enqueueOfflineSync(teacher.id, "profile", safeProfile, msg);
+    console.warn("[CloudSync] Profile save queued:", msg);
     if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
+  } else if (status === 401) {
+    const authErr = "Session expired — please sign in again";
+    enqueueOfflineSync(teacher.id, "profile", safeProfile, authErr);
+    if (!options?.silent) emitCloudSyncState("error", authErr, true);
+    notifyAuthRequired(teacher.id);
   } else {
     const errMsg = data?.error || `Profile sync failed (HTTP ${status})`;
     enqueueOfflineSync(teacher.id, "profile", safeProfile, errMsg);
@@ -1616,6 +1731,7 @@ export async function flushOfflineSyncQueue(
   ok: boolean;
   syncedAnything: boolean;
   workspace?: CloudWorkspacePayload;
+  needsReauth?: boolean;
   error?: string;
 }> {
   if (!teacher?.id) return { ok: true, syncedAnything: false };
@@ -1640,13 +1756,24 @@ export async function flushOfflineSyncQueue(
         latestTeacher = mergeTeacherProfiles(teacher, entry.pendingProfile);
         const profOk = await cloudSaveTeacherProfile(latestTeacher);
         if (!profOk) {
-          return { ok: false, syncedAnything: false, error: "Profile flush failed" };
+          const authMissing = !getCloudSessionToken();
+          return {
+            ok: false,
+            syncedAnything: false,
+            needsReauth: authMissing,
+            error: authMissing ? "Session expired — please sign in again" : "Profile flush failed",
+          };
         }
       }
       if (entry.pendingWorkspace) {
         const wsRes = await cloudSaveWorkspace(latestTeacher, liveState);
         if (!wsRes.ok) {
-          return { ok: false, syncedAnything: false, error: wsRes.error || "Workspace flush failed" };
+          return {
+            ok: false,
+            syncedAnything: false,
+            needsReauth: wsRes.needsReauth,
+            error: wsRes.error || "Workspace flush failed",
+          };
         }
         clearOfflineSyncQueue(teacher.id);
         return { ok: true, syncedAnything: true, workspace: wsRes.workspace };

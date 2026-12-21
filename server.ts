@@ -167,47 +167,57 @@ app.use(["/api/cloud-auth", "/api/cloud-sync"], (_req, res, next) => {
 });
 
 app.all("/api/cloud-auth/:action", async (req, res) => {
-  const result = await handleCloudAuthRoute({
-    method: req.method,
-    action: String(req.params.action || ""),
-    body: req.body,
-    query: req.query as Record<string, string | string[] | undefined>,
-    headers: req.headers as Record<string, string | string[] | undefined>,
-    ip: req.ip,
-  });
-  if (result.setCookie) {
-    res.setHeader("Set-Cookie", result.setCookie);
+  try {
+    const result = await handleCloudAuthRoute({
+      method: req.method,
+      action: String(req.params.action || ""),
+      body: req.body,
+      query: req.query as Record<string, string | string[] | undefined>,
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      ip: req.ip,
+    });
+    if (result.setCookie) {
+      res.setHeader("Set-Cookie", result.setCookie);
+    }
+    return res.status(result.status).json(result.payload);
+  } catch (err: any) {
+    console.error("[CloudAuth] Unhandled route error:", err?.message || String(err));
+    return res.status(503).json({ error: "Cloud auth temporarily unavailable" });
   }
-  return res.status(result.status).json(result.payload);
 });
 
 app.all("/api/cloud-sync/:action", async (req, res) => {
-  const result = await handleCloudSyncRoute({
-    method: req.method,
-    action: String(req.params.action || ""),
-    body: req.body,
-    query: req.query as Record<string, string | string[] | undefined>,
-    headers: req.headers as Record<string, string | string[] | undefined>,
-    ip: req.ip,
-  });
-  if (result.setCookie) {
-    res.setHeader("Set-Cookie", result.setCookie);
+  try {
+    const result = await handleCloudSyncRoute({
+      method: req.method,
+      action: String(req.params.action || ""),
+      body: req.body,
+      query: req.query as Record<string, string | string[] | undefined>,
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      ip: req.ip,
+    });
+    if (result.setCookie) {
+      res.setHeader("Set-Cookie", result.setCookie);
+    }
+    if (result.broadcastWorkspace) {
+      broadcastWorkspaceUpdate(
+        result.broadcastWorkspace.accountId,
+        result.broadcastWorkspace.workspace,
+        result.broadcastWorkspace.originClientId
+      );
+    }
+    if (result.broadcastProfile) {
+      broadcastProfileUpdate(
+        result.broadcastProfile.accountId,
+        result.broadcastProfile.account,
+        result.broadcastProfile.originClientId
+      );
+    }
+    return res.status(result.status).json(result.payload);
+  } catch (err: any) {
+    console.error("[CloudSync] Unhandled route error:", err?.message || String(err));
+    return res.status(503).json({ error: "Cloud sync temporarily unavailable" });
   }
-  if (result.broadcastWorkspace) {
-    broadcastWorkspaceUpdate(
-      result.broadcastWorkspace.accountId,
-      result.broadcastWorkspace.workspace,
-      result.broadcastWorkspace.originClientId
-    );
-  }
-  if (result.broadcastProfile) {
-    broadcastProfileUpdate(
-      result.broadcastProfile.accountId,
-      result.broadcastProfile.account,
-      result.broadcastProfile.originClientId
-    );
-  }
-  return res.status(result.status).json(result.payload);
 });
 
 async function startServer() {

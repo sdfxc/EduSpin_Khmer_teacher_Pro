@@ -475,6 +475,7 @@ export function getActiveStorageBackend(): CloudflareConfig["mode"] {
 }
 
 let d1SchemaReady = false;
+let d1SchemaPromise: Promise<void> | null = null;
 const accountWriteLocks = new Map<string, Promise<unknown>>();
 
 function withAccountLock<T>(normId: string, fn: () => Promise<T>): Promise<T> {
@@ -490,6 +491,29 @@ function withAccountLock<T>(normId: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function withCanonicalAccountId(profile: TeacherProfileRecord, normId: string): TeacherProfileRecord {
+  if (!normId || normalizeKey(profile.id) === normId) return profile;
+  return { ...profile, id: normId };
+}
+
+function hasCoreProfileChanged(
+  prev: TeacherProfileRecord | undefined | null,
+  next: TeacherProfileRecord | undefined | null
+): boolean {
+  if (!prev && !next) return false;
+  if (!prev || !next) return true;
+  return (
+    prev.name !== next.name ||
+    prev.schoolName !== next.schoolName ||
+    prev.subjects !== next.subjects ||
+    prev.avatarUrl !== next.avatarUrl ||
+    prev.schoolLogoUrl !== next.schoolLogoUrl ||
+    prev.role !== next.role ||
+    prev.gender !== next.gender ||
+    Number(prev.profileUpdatedAt || 0) !== Number(next.profileUpdatedAt || 0)
+  );
+}
+
 async function cfD1Query(sql: string, params: any[] = []): Promise<any[] | null> {
   const cfg = getCloudflareConfig();
   if (cfg.mode !== "cloudflare-d1") return null;
@@ -498,31 +522,42 @@ async function cfD1Query(sql: string, params: any[] = []): Promise<any[] | null>
     cfg.accountId
   )}/d1/database/${encodeURIComponent(cfg.d1DatabaseId)}/query`;
 
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${cfg.apiToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ sql, params }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      console.error(`[Cloudflare D1] HTTP ${res.status} on query:`, errText.slice(0, 260));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ sql, params }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        console.error(`[Cloudflare D1] HTTP ${res.status} on query (attempt ${attempt + 1}):`, errText.slice(0, 260));
+        if (attempt === 0 && (res.status >= 500 || res.status === 429)) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        return null;
+      }
+      const json: any = await res.json();
+      if (!json?.success || !Array.isArray(json.result)) {
+        console.error("[Cloudflare D1] Query failed:", JSON.stringify(json?.errors || json).slice(0, 260));
+        return null;
+      }
+      return json.result[0]?.results || [];
+    } catch (err: any) {
+      console.error(`[Cloudflare D1] Network/timeout error (attempt ${attempt + 1}):`, err?.message || String(err));
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
       return null;
     }
-    const json: any = await res.json();
-    if (!json?.success || !Array.isArray(json.result)) {
-      console.error("[Cloudflare D1] Query failed:", JSON.stringify(json?.errors || json).slice(0, 260));
-      return null;
-    }
-    return json.result[0]?.results || [];
-  } catch (err: any) {
-    console.error("[Cloudflare D1] Network/timeout error:", err?.message || String(err));
-    return null;
   }
+  return null;
 }
 
 async function cloudflareKvGetJson<T>(key: string): Promise<T | null> {
@@ -584,24 +619,34 @@ async function cloudflareKvPutJson(key: string, value: unknown): Promise<boolean
 async function ensureD1Tables(): Promise<void> {
   const cfg = getCloudflareConfig();
   if (cfg.mode !== "cloudflare-d1" || d1SchemaReady) return;
-  const legacyRes = await cfD1Query(
-    "CREATE TABLE IF NOT EXISTS eduspin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
-    []
-  );
-  const scopedRes = await cfD1Query(
-    `CREATE TABLE IF NOT EXISTS eduspin_user_data (
-      user_id TEXT NOT NULL,
-      data_key TEXT NOT NULL,
-      value TEXT NOT NULL,
-      version INTEGER NOT NULL DEFAULT 1,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (user_id, data_key)
-    )`,
-    []
-  );
-  if (legacyRes !== null && scopedRes !== null) {
-    d1SchemaReady = true;
-  }
+  if (d1SchemaPromise) return d1SchemaPromise;
+
+  d1SchemaPromise = (async () => {
+    const [legacyRes, scopedRes] = await Promise.all([
+      cfD1Query(
+        "CREATE TABLE IF NOT EXISTS eduspin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        []
+      ),
+      cfD1Query(
+        `CREATE TABLE IF NOT EXISTS eduspin_user_data (
+          user_id TEXT NOT NULL,
+          data_key TEXT NOT NULL,
+          value TEXT NOT NULL,
+          version INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (user_id, data_key)
+        )`,
+        []
+      ),
+    ]);
+    if (legacyRes !== null && scopedRes !== null) {
+      d1SchemaReady = true;
+    }
+  })().finally(() => {
+    d1SchemaPromise = null;
+  });
+
+  return d1SchemaPromise;
 }
 
 function userKvKey(userId: string, scope: "profile" | "data" | "version"): string {
@@ -1262,12 +1307,14 @@ export async function saveWorkspace(
         console.error(`[CloudSync] Primary write failed on ${backend} for user_id=${normId}`);
         throw new Error(`Failed to persist workspace to ${backend}`);
       }
-      await cloudflareUserPutJson(normId, "profile", merged.teacherProfile, merged.version, merged.updatedAt);
-      await putWorkspaceVersionMeta(normId, {
-        version: merged.version,
-        updatedAt: merged.updatedAt,
-        profileUpdatedAt: merged.teacherProfile?.profileUpdatedAt,
-      });
+      await Promise.allSettled([
+        cloudflareUserPutJson(normId, "profile", merged.teacherProfile, merged.version, merged.updatedAt),
+        putWorkspaceVersionMeta(normId, {
+          version: merged.version,
+          updatedAt: merged.updatedAt,
+          profileUpdatedAt: merged.teacherProfile?.profileUpdatedAt,
+        }),
+      ]);
     }
 
     workspaceCache.set(normId, merged);
@@ -1275,16 +1322,21 @@ export async function saveWorkspace(
       atomicWriteJson(safeWorkspacePath(normId), merged);
     } catch {}
 
-    // Also keep account index profile synced
-    const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
-    const existingRec = findAccountRecord(accounts, normId);
-    if (existingRec) {
-      accounts[existingRec.normalizedId] = {
-        ...existingRec,
-        profile: mergeTeacherProfileRecords(existingRec.profile, merged.teacherProfile, existingRec.id),
-        updatedAt: merged.updatedAt,
-      };
-      await persistAccountsIndex(accounts);
+    // Only sync the shared accounts index when core profile fields actually changed to avoid 2 extra D1 round-trips per spin/edit
+    if (hasCoreProfileChanged(existing?.teacherProfile, merged.teacherProfile)) {
+      const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+      const existingRec = findAccountRecord(accounts, normId);
+      if (existingRec) {
+        accounts[existingRec.normalizedId] = {
+          ...existingRec,
+          profile: withCanonicalAccountId(
+            mergeTeacherProfileRecords(existingRec.profile, merged.teacherProfile, existingRec.normalizedId),
+            existingRec.normalizedId
+          ),
+          updatedAt: merged.updatedAt,
+        };
+        await persistAccountsIndex(accounts);
+      }
     }
 
     return merged;
@@ -1483,7 +1535,7 @@ export async function loginCloudAccount(params: {
 
   return {
     ok: true,
-    account: rec.profile,
+    account: withCanonicalAccountId(rec.profile, rec.normalizedId),
     token: createSessionToken(rec.normalizedId),
     workspace,
     storageBackend: getActiveStorageBackend(),
@@ -1587,7 +1639,7 @@ export async function oauthOrSessionSyncAccount(params: {
 
   return {
     ok: true,
-    account: finalRecord.profile,
+    account: withCanonicalAccountId(finalRecord.profile, finalRecord.normalizedId),
     token: createSessionToken(finalRecord.normalizedId),
     workspace,
     storageBackend: getActiveStorageBackend(),
@@ -1659,9 +1711,12 @@ export async function getAccountProfileById(accountId: string): Promise<TeacherP
   if (!rec) return null;
   const ws = await loadWorkspace(rec.normalizedId);
   if (ws?.teacherProfile) {
-    return mergeTeacherProfileRecords(rec.profile, ws.teacherProfile, rec.id);
+    return withCanonicalAccountId(
+      mergeTeacherProfileRecords(rec.profile, ws.teacherProfile, rec.normalizedId),
+      rec.normalizedId
+    );
   }
-  return rec.profile;
+  return withCanonicalAccountId(rec.profile, rec.normalizedId);
 }
 
 export async function resetCloudAccountPassword(params: {
@@ -1711,7 +1766,7 @@ export async function resetCloudAccountPassword(params: {
 
   return {
     ok: true,
-    account: rec.profile,
+    account: withCanonicalAccountId(rec.profile, rec.normalizedId),
     token: createSessionToken(rec.normalizedId),
   };
 }
@@ -1795,7 +1850,7 @@ export async function updateCloudAccountProfile(
       atomicWriteJson(safeWorkspacePath(rec.normalizedId), nextWs);
     } catch {}
 
-    return updated;
+    return withCanonicalAccountId(updated, rec.normalizedId);
   });
 }
 

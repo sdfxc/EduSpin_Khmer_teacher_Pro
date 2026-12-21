@@ -125,8 +125,8 @@ export const translations: Record<AppLanguage, Record<string, string>> = {
     moveLeft: 'រំកិលទៅឆ្វេង',
     moveRight: 'រំកិលទៅស្ដាំ',
     dragSort: 'អូសដើម្បីតម្រៀបលំដាប់ថ្នាក់',
-    offlineBannerTitle: 'ម៉ូដក្រៅបណ្ដាញ (Offline Mode)៖',
-    offlineBannerDesc: 'កូតាឥតគិតថ្លៃប្រចាំថ្ងៃរបស់ Firestore បានដល់កម្រិតកំណត់។ ទិន្នន័យត្រូវបានរក្សាទុកក្នុងម៉ាស៊ីននេះដោយសុវត្ថិភាព ហើយកូតានឹង reset នៅថ្ងៃស្អែក។',
+    offlineBannerTitle: 'ស្ថានភាព Cloud Sync៖',
+    offlineBannerDesc: 'កូតាឥតគិតថ្លៃប្រចាំថ្ងៃរបស់ Firestore បម្រុងបានដល់កម្រិតកំណត់ ប៉ុន្តែទិន្នន័យរបស់អ្នកត្រូវបានរក្សាទុកក្នុង Cloud ចម្បង (Cloudflare)។',
     upgradePlan: 'ដំឡើងគម្រោង (Upgrade)',
     dismiss: 'បិទ (Dismiss)',
 
@@ -491,8 +491,8 @@ export const translations: Record<AppLanguage, Record<string, string>> = {
     moveLeft: 'Move Left',
     moveRight: 'Move Right',
     dragSort: 'Drag to reorder classes',
-    offlineBannerTitle: 'Offline Mode:',
-    offlineBannerDesc: 'Firestore daily free quota limit reached. Data is securely stored on this device and quota will reset tomorrow.',
+    offlineBannerTitle: 'Cloud Sync Notice:',
+    offlineBannerDesc: 'Backup Firestore daily free quota limit reached, while your primary data remains saved in the Cloud.',
     upgradePlan: 'Upgrade Plan',
     dismiss: 'Dismiss',
 

@@ -193,10 +193,12 @@ export function connectRealtimeAccountSync(
 
   let httpPollInFlight = false;
   let lastHttpPollAt = 0;
+  let authPaused = false;
 
   const fetchLatestOverHttp = async (force = false, showIndicator = false): Promise<boolean> => {
     if (disposed) return false;
     if (!force && document.visibilityState === "hidden") return false;
+    if (authPaused && !force && !getCloudSessionToken()) return false;
     if (httpPollInFlight && !force) return false;
     httpPollInFlight = true;
     lastHttpPollAt = Date.now();
@@ -206,6 +208,7 @@ export function connectRealtimeAccountSync(
         showIndicator,
       });
       if (!disposed && res.ok) {
+        authPaused = false;
         if (!res.unchanged && res.workspace) {
           if (res.workspace.accountId && !matchesAccountId(res.workspace.accountId)) {
             console.warn("[RealtimeSync] Ignored mismatched HTTP workspace for another account");
@@ -221,6 +224,9 @@ export function connectRealtimeAccountSync(
           }
         }
         return true;
+      }
+      if (res.needsReauth) {
+        authPaused = true;
       }
       return false;
     } finally {
@@ -257,6 +263,10 @@ export function connectRealtimeAccountSync(
     }
 
     const token = getCloudSessionToken();
+    if (!token || authPaused) {
+      wsConnected = false;
+      return;
+    }
     try {
       const socket = new WebSocket(buildAccountSyncWsUrl(token));
       ws = socket;
@@ -356,10 +366,14 @@ export function connectRealtimeAccountSync(
   // Mobile/iOS/Android wake-up & network recovery handlers
   const handleWakeUp = () => {
     if (disposed || document.visibilityState === "hidden") return;
+    if (getCloudSessionToken()) {
+      authPaused = false;
+    }
+    if (authPaused) return;
     Promise.resolve(callbacks.onReconnectOrFocus?.())
       .catch(() => {})
       .finally(() => {
-        if (disposed) return;
+        if (disposed || authPaused) return;
         if (!ws || ws.readyState !== WebSocket.OPEN) {
           reconnectAttempts = 0;
           openSocket();
@@ -372,6 +386,7 @@ export function connectRealtimeAccountSync(
 
   const handleOnline = () => {
     if (disposed) return;
+    authPaused = false;
     reconnectAttempts = 0;
     Promise.resolve(callbacks.onReconnectOrFocus?.())
       .catch(() => {})
@@ -391,6 +406,7 @@ export function connectRealtimeAccountSync(
   // plus a feather-light 12s safety heartbeat even while WS is open (multi-instance consistency).
   fallbackPollTimer = window.setInterval(() => {
     if (disposed || document.visibilityState !== "visible" || navigator.onLine === false) return;
+    if (authPaused && !getCloudSessionToken()) return;
     const now = Date.now();
     if (!wsConnected) {
       fetchLatestOverHttp(false, false).catch(() => {});
