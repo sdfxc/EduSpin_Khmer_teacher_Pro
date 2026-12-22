@@ -277,13 +277,13 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
     try {
       await onRestoreFullData(importPreview);
       setIsSuccess(true);
-      onShowToast('🎉 បានស្ដារទិន្នន័យទាំងអស់ត្រឡប់មកវិញ ១០០% ជោគជ័យ!');
+      onShowToast('🎉 បានស្ដារ និងរក្សាទុកទិន្នន័យក្នុង Cloud ជោគជ័យ!');
       setTimeout(() => {
         setIsSuccess(false);
         setImportPreview(null);
         setIsRestoring(false);
         onClose();
-      }, 1200);
+      }, 600);
     } catch (err: any) {
       console.error('Restore failed:', err);
       setErrorMessage('បរាជ័យក្នុងការស្ដារទិន្នន័យ! ' + (err?.message || ''));

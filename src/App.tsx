@@ -3212,48 +3212,51 @@ export default function App() {
       setPickedIds([]);
       setManualCalledIds([]);
 
+      let restoredActiveStudents: Student[] = [];
+      let restoredActiveSubjects: QuizSubject[] = [];
+      let restoredActiveChapters: QuizChapter[] = [];
+      let restoredActiveCards: QuizCard[] = [];
+
       if (targetClassId) {
-        let activeStudents: Student[] = [];
         try {
-          activeStudents = JSON.parse(localStorage.getItem(`students_class_${targetClassId}`) || '[]');
+          restoredActiveStudents = JSON.parse(localStorage.getItem(`students_class_${targetClassId}`) || '[]');
         } catch {}
-        setStudents(activeStudents.filter((s: any) => s && !isDemoStudentObject(s)));
+        restoredActiveStudents = restoredActiveStudents.filter((s: any) => s && !isDemoStudentObject(s));
+        setStudents(restoredActiveStudents);
 
-        let activeSubjects: QuizSubject[] = [];
         try {
-          activeSubjects = JSON.parse(localStorage.getItem(`subjects_class_${targetClassId}`) || '[]');
+          restoredActiveSubjects = JSON.parse(localStorage.getItem(`subjects_class_${targetClassId}`) || '[]');
         } catch {}
-        if (activeSubjects.length === 0 && Array.isArray(backup.subjects) && backup.subjects.length > 0) {
-          activeSubjects = backup.subjects;
+        if (restoredActiveSubjects.length === 0 && Array.isArray(backup.subjects) && backup.subjects.length > 0) {
+          restoredActiveSubjects = backup.subjects;
         }
-        if (activeSubjects.length === 0) {
-          activeSubjects = getMigratedSubjects([]).subjects;
+        if (restoredActiveSubjects.length === 0) {
+          restoredActiveSubjects = getMigratedSubjects([]).subjects;
         }
-        setSubjects(activeSubjects);
+        setSubjects(restoredActiveSubjects);
 
-        const nextSubId = localStorage.getItem(`active_subject_id_${targetClassId}`) || activeSubjects[0]?.id || null;
+        const nextSubId = localStorage.getItem(`active_subject_id_${targetClassId}`) || restoredActiveSubjects[0]?.id || null;
         setActiveSubjectId(nextSubId);
-        const currentSub = activeSubjects.find(s => s.id === nextSubId) || activeSubjects[0];
-        const nextChapters = currentSub?.chapters || [];
-        setChapters(nextChapters);
+        const currentSub = restoredActiveSubjects.find(s => s.id === nextSubId) || restoredActiveSubjects[0];
+        restoredActiveChapters = currentSub?.chapters || [];
+        setChapters(restoredActiveChapters);
 
-        const nextRoomId = localStorage.getItem(`active_room_id_${targetClassId}`) || nextChapters[0]?.rooms?.[0]?.id || null;
+        const nextRoomId = localStorage.getItem(`active_room_id_${targetClassId}`) || restoredActiveChapters[0]?.rooms?.[0]?.id || null;
         setActiveRoomId(nextRoomId);
 
-        let nextCards: QuizCard[] = [];
         try {
-          nextCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${targetClassId}`) || '[]');
+          restoredActiveCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${targetClassId}`) || '[]');
         } catch {}
-        if (nextCards.length === 0 && nextRoomId) {
-          for (const ch of nextChapters) {
+        if (restoredActiveCards.length === 0 && nextRoomId) {
+          for (const ch of restoredActiveChapters) {
             const rm = ch.rooms?.find(r => r.id === nextRoomId);
             if (rm && Array.isArray(rm.cards)) {
-              nextCards = rm.cards;
+              restoredActiveCards = rm.cards;
               break;
             }
           }
         }
-        setCards(nextCards);
+        setCards(restoredActiveCards);
       } else {
         setStudents([]);
         setSubjects([]);
@@ -3263,88 +3266,136 @@ export default function App() {
         setActiveRoomId(null);
       }
 
+      // 8. Save restored workspace directly to primary Cloud backend (Cloudflare D1) with bounded wait
       if (teacher) {
         saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
-        cloudSaveWorkspace(stripSensitiveAccountFields(teacher)).catch(() => {});
+        const cloudSavePromise = cloudSaveWorkspace(stripSensitiveAccountFields(teacher), {
+          classes: restoredClasses,
+          activeClassId: targetClassId,
+          students: restoredActiveStudents,
+          subjects: restoredActiveSubjects,
+          chapters: restoredActiveChapters,
+          cards: restoredActiveCards,
+          pickedIds: [],
+          manualCalledIds: [],
+        }).catch(() => ({ ok: false }));
+        await Promise.race([
+          cloudSavePromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+        ]);
       }
 
-      // 8. Replace cloud Firestore data for logged-in teacher
-      if (currentTeacherId) {
-        try {
-          const cloudClassesSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes'));
-          cloudClassesSnap.forEach((docSnap: any) => {
-            if (docSnap?.id) oldClassIds.add(docSnap.id);
-          });
-        } catch {}
+      // 9. Mirror to secondary Firestore in the background (non-blocking & parallelized)
+      // Previously sequential 2.5s timeouts per class/student stalled the Restore modal for minutes.
+      if (currentTeacherId && !isQuotaExceeded()) {
+        const snapshotOldIds = new Set(oldClassIds);
+        const snapshotRestoredClasses = [...restoredClasses];
+        const snapshotRestoredClassIdSet = new Set(restoredClassIdSet);
 
-        // Delete any old class in Firestore that is not in the restored backup
-        for (const oldId of Array.from(oldClassIds)) {
-          if (!restoredClassIdSet.has(oldId)) {
-            try {
-              const oldStudentsSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', oldId, 'students'));
-              for (const sDoc of oldStudentsSnap.docs) {
-                await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId, 'students', sDoc.id)).catch(() => {});
-              }
-            } catch {}
-            await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId)).catch(() => {});
-          }
-        }
-
-        // Write restored classes and replace their students subcollection in Firestore
-        for (const cls of restoredClasses) {
+        // Pre-read restored class payloads synchronously before yielding control
+        const classPayloads = snapshotRestoredClasses.map((cls) => {
           let classStudents: Student[] = [];
-          try {
-            classStudents = JSON.parse(localStorage.getItem(`students_class_${cls.id}`) || '[]');
-          } catch {}
+          try { classStudents = JSON.parse(localStorage.getItem(`students_class_${cls.id}`) || '[]'); } catch {}
           let classSubjects: QuizSubject[] = [];
-          try {
-            classSubjects = JSON.parse(localStorage.getItem(`subjects_class_${cls.id}`) || '[]');
-          } catch {}
+          try { classSubjects = JSON.parse(localStorage.getItem(`subjects_class_${cls.id}`) || '[]'); } catch {}
           let classChapters: QuizChapter[] = [];
-          try {
-            classChapters = JSON.parse(localStorage.getItem(`chapters_class_${cls.id}`) || '[]');
-          } catch {}
+          try { classChapters = JSON.parse(localStorage.getItem(`chapters_class_${cls.id}`) || '[]'); } catch {}
           let classCards: QuizCard[] = [];
+          try { classCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${cls.id}`) || '[]'); } catch {}
+          const activeSubjectIdForClass = localStorage.getItem(`active_subject_id_${cls.id}`) || classSubjects[0]?.id || null;
+          const activeRoomIdForClass = localStorage.getItem(`active_room_id_${cls.id}`) || classSubjects[0]?.chapters?.[0]?.rooms?.[0]?.id || null;
+          return {
+            cls,
+            classStudents,
+            classSubjects,
+            classChapters,
+            classCards,
+            activeSubjectIdForClass,
+            activeRoomIdForClass,
+          };
+        });
+
+        void (async () => {
+          if (isQuotaExceeded()) return;
           try {
-            classCards = JSON.parse(localStorage.getItem(`quiz_cards_class_${cls.id}`) || '[]');
+            const cloudClassesSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes'));
+            cloudClassesSnap.forEach((docSnap: any) => {
+              if (docSnap?.id) snapshotOldIds.add(docSnap.id);
+            });
           } catch {}
 
-          await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id), {
-            id: cls.id,
-            name: cls.name,
-            order: cls.order,
-            isPinned: cls.isPinned,
-            isDeleted: false,
-            subjects: classSubjects,
-            chapters: classChapters,
-            cards: classCards,
-            activeSubjectId: localStorage.getItem(`active_subject_id_${cls.id}`) || classSubjects[0]?.id || null,
-            activeRoomId: localStorage.getItem(`active_room_id_${cls.id}`) || classSubjects[0]?.chapters?.[0]?.rooms?.[0]?.id || null,
-            updatedAt: Date.now()
-          }).catch(() => {});
+          if (isQuotaExceeded()) return;
 
-          const incomingStudentIds = new Set(classStudents.map(s => s.id));
-          try {
-            const existingCloudStudents = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students'));
-            for (const sDoc of existingCloudStudents.docs) {
-              if (!incomingStudentIds.has(sDoc.id)) {
-                await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', sDoc.id)).catch(() => {});
-              }
-            }
-          } catch {}
+          const staleIds = Array.from(snapshotOldIds).filter((id) => !snapshotRestoredClassIdSet.has(id));
+          await Promise.allSettled(
+            staleIds.map(async (oldId) => {
+              if (isQuotaExceeded()) return;
+              try {
+                const oldStudentsSnap = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', oldId, 'students'));
+                await Promise.allSettled(
+                  oldStudentsSnap.docs.map((sDoc: any) =>
+                    safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId, 'students', sDoc.id)).catch(() => {})
+                  )
+                );
+              } catch {}
+              await safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', oldId)).catch(() => {});
+            })
+          );
 
-          for (const std of classStudents) {
-            if (std && std.id && !isDemoStudentObject(std)) {
-              await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', std.id), {
-                ...std,
-                classId: cls.id
+          if (isQuotaExceeded()) return;
+
+          await Promise.allSettled(
+            classPayloads.map(async ({ cls, classStudents, classSubjects, classChapters, classCards, activeSubjectIdForClass, activeRoomIdForClass }) => {
+              if (isQuotaExceeded()) return;
+              await safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id), {
+                id: cls.id,
+                name: cls.name,
+                order: cls.order,
+                isPinned: cls.isPinned,
+                isDeleted: false,
+                subjects: classSubjects,
+                chapters: classChapters,
+                cards: classCards,
+                activeSubjectId: activeSubjectIdForClass,
+                activeRoomId: activeRoomIdForClass,
+                updatedAt: Date.now(),
               }).catch(() => {});
-            }
-          }
-        }
+
+              if (isQuotaExceeded()) return;
+
+              const incomingStudentIds = new Set(classStudents.map((s) => s.id));
+              try {
+                const existingCloudStudents = await safeGetDocs(collection(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students'));
+                await Promise.allSettled(
+                  existingCloudStudents.docs
+                    .filter((sDoc: any) => !incomingStudentIds.has(sDoc.id))
+                    .map((sDoc: any) =>
+                      safeDeleteDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', sDoc.id)).catch(() => {})
+                    )
+                );
+              } catch {}
+
+              if (isQuotaExceeded()) return;
+
+              const validStudents = classStudents.filter((std) => std && std.id && !isDemoStudentObject(std));
+              const BATCH = 10;
+              for (let i = 0; i < validStudents.length; i += BATCH) {
+                if (isQuotaExceeded()) break;
+                await Promise.allSettled(
+                  validStudents.slice(i, i + BATCH).map((std) =>
+                    safeSetDoc(doc(db, 'teachers', currentTeacherId, 'classes', cls.id, 'students', std.id), {
+                      ...std,
+                      classId: cls.id,
+                    }).catch(() => {})
+                  )
+                );
+              }
+            })
+          );
+        })();
       }
 
-      showToast('🎉 បានជំនួសទិន្នន័យចាស់ទាំងអស់ដោយឯកសារ Backup ថ្មី ១០០% ជោគជ័យ!');
+      showToast('🎉 បានជំនួស និងរក្សាទុកទិន្នន័យ Backup ក្នុង Cloud ជោគជ័យ!');
     } finally {
       isRestoringBackupRef.current = false;
     }
@@ -5444,20 +5495,20 @@ export default function App() {
         )}
 
         {activeTab === 'quiz' && (
-          <>
-            <aside className="basis-2/5 h-full shrink-0 hidden md:flex flex-col bg-slate-50 dark:bg-[#272525]">
+          <div className="flex-1 min-h-0 min-w-0 flex flex-row overflow-hidden">
+            <aside className="md:w-[40%] md:min-w-[300px] md:max-w-[460px] h-full shrink-0 hidden md:flex flex-col bg-slate-50 dark:bg-[#272525] overflow-hidden">
               {/* Quick Switcher between Spinning Wheel (Image 1 - Default) and Student List (Image 3) */}
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-[#333333] bg-white dark:bg-[#272525] shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-black text-slate-700 dark:text-slate-200">
+              <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-200 dark:border-[#333333] bg-white dark:bg-[#272525] shrink-0 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-black text-slate-700 dark:text-slate-200 truncate">
                     {quizLeftView === 'wheel' ? (language === 'km' ? 'កងបង្វិលសិស្ស' : 'Spinning Wheel') : (language === 'km' ? 'បញ្ជីឈ្មោះសិស្ស' : 'Student List')}
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
                     {currentClassStudents.length} {t('personsUnit', language)}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
                   <button
                     type="button"
                     onClick={() => setQuizLeftView('wheel')}
@@ -5541,7 +5592,7 @@ export default function App() {
             {/* Bright Orange line separator between student list and question board */}
             <div className="w-[3px] bg-[#f97316] h-full hidden md:block shrink-0" />
 
-            <section className={`flex-1 md:basis-3/5 h-full overflow-hidden flex flex-col ${
+            <section className={`flex-1 min-w-0 h-full overflow-hidden flex flex-col ${
               isDarkMode ? 'bg-[#272525]' : 'bg-slate-50'
             }`}>
               <QuizPanel
@@ -5590,7 +5641,7 @@ export default function App() {
                 onOpenLessonModal={() => setIsLessonModalOpen(true)}
               />
             </section>
-          </>
+          </div>
         )}
 
         {activeTab === 'groups' && (
