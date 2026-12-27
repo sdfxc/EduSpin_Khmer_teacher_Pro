@@ -1199,8 +1199,9 @@ export async function cloudRegisterAccount(params: {
   humanToken?: string | null;
   requireHumanVerify?: boolean;
 }): Promise<CloudAuthResult> {
-  // STRICT ISOLATION: Never sweep leftover browser localStorage from a previous teacher into a newly registered account!
-  const emptyInitialWorkspace = {
+  // STRICT ISOLATION: Never sweep leftover keys from another teacher's account!
+  // Only carry over genuine guest-mode data created while logged out (khmer_guest_classes_v2).
+  let initialWorkspace = {
     classes: [] as ClassInfo[],
     storageDump: {} as Record<string, any>,
     dataCounts: {
@@ -1217,13 +1218,34 @@ export async function cloudRegisterAccount(params: {
     },
   };
 
+  if (typeof window !== "undefined") {
+    try {
+      const hasPreviousTeacher = Boolean(localStorage.getItem("logged_in_teacher"));
+      const rawGuestClasses = localStorage.getItem("khmer_guest_classes_v2");
+      if (!hasPreviousTeacher && rawGuestClasses) {
+        const parsedGuest = JSON.parse(rawGuestClasses);
+        if (Array.isArray(parsedGuest) && parsedGuest.length > 0) {
+          const validGuestClasses = parsedGuest.filter(
+            (c: any) => c && c.id && String(c.name || "").trim() !== "" && !c.isDeleted && !isDemoClassObject(c)
+          );
+          if (validGuestClasses.length > 0) {
+            const guestCollected = collectFullLocalWorkspace(null, { classes: validGuestClasses }, true);
+            if (guestCollected.classes.length > 0) {
+              initialWorkspace = guestCollected;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/register", {
     method: "POST",
     body: {
       ...params,
       humanToken: params.humanToken || undefined,
       requireHumanVerify: Boolean(params.requireHumanVerify),
-      initialWorkspace: emptyInitialWorkspace,
+      initialWorkspace,
     },
   });
 
@@ -1232,12 +1254,13 @@ export async function cloudRegisterAccount(params: {
     setCloudSessionToken(data.token);
     setActiveCachedUserId(data.account.id);
     if (data.workspace) {
+      setLastKnownCloudVersion(data.workspace.version);
       saveUserIsolatedCache(data.account, data.workspace);
       applyRemoteWorkspaceAuthoritative(data.account, data.workspace);
       updateLastSyncStatus({
         syncedAt: data.workspace.updatedAt || new Date().toISOString(),
         storageBackend: data.storageBackend || "cloudflare-d1",
-        dataCounts: data.workspace.dataCounts || emptyInitialWorkspace.dataCounts,
+        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
         totalAccountsCount: data.totalAccountsCount,
       });
     }
@@ -1850,4 +1873,163 @@ export async function syncAlreadySignedUpAccountsToCloud(): Promise<void> {
   } catch {
     // Non-blocking background migration
   }
+}
+
+// =========================================================================
+// ADMIN ACCOUNT MANAGEMENT CLIENT HELPERS
+// =========================================================================
+
+export interface AdminStatusResponse {
+  isAdmin: boolean;
+  hasAnyAdmin: boolean;
+  canClaimAdmin: boolean;
+  configuredByEnv: boolean;
+  storageBackend: string;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  username: string;
+  name: string;
+  email?: string;
+  schoolName: string;
+  subjects?: string;
+  gender?: "ប្រុស" | "ស្រី";
+  title?: string;
+  isAdmin: boolean;
+  isEnvAdmin: boolean;
+  authProvider?: string;
+  createdAt: string;
+  lastLoginAt: string;
+  updatedAt: string;
+}
+
+export async function cloudGetAdminStatusWithAuthState(): Promise<{
+  status: number;
+  data: AdminStatusResponse | null;
+}> {
+  let res = await cloudFetchJson<AdminStatusResponse>("/api/cloud-auth/admin-status", {
+    method: "GET",
+    timeoutMs: 8000,
+  });
+  if (res.status === 401) {
+    const refreshed = await tryRefreshSessionOnce();
+    if (refreshed) {
+      res = await cloudFetchJson<AdminStatusResponse>("/api/cloud-auth/admin-status", {
+        method: "GET",
+        timeoutMs: 8000,
+      });
+    }
+  }
+  return { status: res.status, data: res.status === 200 ? res.data : null };
+}
+
+export async function cloudGetAdminStatus(): Promise<AdminStatusResponse | null> {
+  const { status, data } = await cloudGetAdminStatusWithAuthState();
+  return status === 200 && data ? data : null;
+}
+
+export async function cloudClaimAdmin(): Promise<{ ok: true; account: TeacherAccount } | { ok: false; error: string }> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-claim", {
+    method: "POST",
+    body: {},
+    timeoutMs: 12000,
+  });
+  if (status === 200 && data?.ok && data?.account) {
+    return { ok: true, account: data.account };
+  }
+  return { ok: false, error: data?.error || `Failed (${status})` };
+}
+
+export async function cloudAdminListUsers(): Promise<
+  | { ok: true; accounts: AdminUserSummary[]; totalAccountsCount: number; storageBackend: string }
+  | { ok: false; error: string; status: number }
+> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-users", {
+    method: "GET",
+    timeoutMs: 12000,
+  });
+  if (status === 200 && data?.ok && Array.isArray(data.accounts)) {
+    return {
+      ok: true,
+      accounts: data.accounts,
+      totalAccountsCount: Number(data.totalAccountsCount || data.accounts.length),
+      storageBackend: String(data.storageBackend || "cloudflare-d1"),
+    };
+  }
+  return { ok: false, status, error: data?.error || `Failed (${status})` };
+}
+
+export async function cloudAdminCreateUser(payload: {
+  name: string;
+  username: string;
+  password: string;
+  email?: string;
+  schoolName?: string;
+  subjects?: string;
+  gender?: "ប្រុស" | "ស្រី";
+  title?: string;
+  makeAdmin?: boolean;
+}): Promise<{ ok: true; account: AdminUserSummary; totalAccountsCount: number } | { ok: false; error: string }> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-create-user", {
+    method: "POST",
+    body: payload,
+    timeoutMs: 15000,
+  });
+  if ((status === 201 || status === 200) && data?.ok && data?.account) {
+    return {
+      ok: true,
+      account: data.account,
+      totalAccountsCount: Number(data.totalAccountsCount || 1),
+    };
+  }
+  return { ok: false, error: data?.error || `Failed (${status})` };
+}
+
+export async function cloudAdminResetUserPassword(
+  accountId: string,
+  newPassword: string
+): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; error: string }> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-reset-password", {
+    method: "POST",
+    body: { accountId, newPassword },
+    timeoutMs: 12000,
+  });
+  if (status === 200 && data?.ok && data?.account) {
+    return { ok: true, account: data.account };
+  }
+  return { ok: false, error: data?.error || `Failed (${status})` };
+}
+
+export async function cloudAdminUpdateUserRole(
+  accountId: string,
+  makeAdmin: boolean
+): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; error: string }> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-update-role", {
+    method: "POST",
+    body: { accountId, makeAdmin },
+    timeoutMs: 12000,
+  });
+  if (status === 200 && data?.ok && data?.account) {
+    return { ok: true, account: data.account };
+  }
+  return { ok: false, error: data?.error || `Failed (${status})` };
+}
+
+export async function cloudAdminDeleteUser(
+  accountId: string
+): Promise<{ ok: true; deletedId: string; totalAccountsCount: number } | { ok: false; error: string }> {
+  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-delete-user", {
+    method: "POST",
+    body: { accountId },
+    timeoutMs: 15000,
+  });
+  if (status === 200 && data?.ok) {
+    return {
+      ok: true,
+      deletedId: String(data.deletedId || accountId),
+      totalAccountsCount: Number(data.totalAccountsCount || 0),
+    };
+  }
+  return { ok: false, error: data?.error || `Failed (${status})` };
 }

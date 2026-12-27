@@ -20,7 +20,8 @@ import {
   Image as ImageIcon,
   RotateCcw,
   Cloud,
-  RefreshCw
+  RefreshCw,
+  Crown
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
@@ -461,9 +462,21 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                 <Camera className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-black text-slate-900 dark:text-white">
-                  {language === 'km' ? 'ព័ត៌មាន & រូបភាព Profile គ្រូបង្រៀន' : 'Teacher Profile & Settings'}
-                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    {language === 'km' ? 'ព័ត៌មាន & រូបភាព Profile គ្រូបង្រៀន' : 'Teacher Profile & Settings'}
+                  </h3>
+                  {teacher.isAdmin ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                      <Crown className="w-2.5 h-2.5" />
+                      {language === 'km' ? 'Admin (អ្នកគ្រប់គ្រង)' : 'Admin'}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      {language === 'km' ? 'គ្រូទូទៅ (User)' : 'User'}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {language === 'km' ? 'គ្រប់គ្រងរូបថត Profile និងឡូហ្គោសាលារៀនបានយ៉ាងងាយស្រួល' : 'Manage your profile photo, school logo and teacher details'}
                 </p>

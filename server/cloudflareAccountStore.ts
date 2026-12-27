@@ -26,6 +26,7 @@ export interface TeacherProfileRecord {
   authProvider?: "username" | "email" | "google" | "facebook" | "telegram";
   preferences?: TeacherPreferencesRecord;
   profileUpdatedAt?: number;
+  isAdmin?: boolean;
 }
 
 export interface SavedAccountDataCounts {
@@ -66,6 +67,8 @@ interface StoredAccountRecord {
   normalizedEmail: string;
   profile: TeacherProfileRecord;
   passwordHash?: string; // scrypt "salt:derivedKey" — NEVER returned to clients
+  sessionVersion?: number; // Incremented on password reset to revoke old sessions
+  isAdmin?: boolean; // Server-authoritative admin flag — NEVER writable by regular client profile updates
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
@@ -80,18 +83,23 @@ interface AccountIndexFile {
 // SECURITY: SESSION SIGNING & SCRYPT PASSWORD HASHING
 // =========================================================================
 
-const SESSION_ENV_SEED =
-  process.env.ACCOUNT_SESSION_SECRET?.trim() ||
-  process.env.CLOUDFLARE_API_TOKEN?.trim() ||
-  process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
-  process.env.TURNSTILE_SECRET?.trim() ||
-  process.env.VERCEL_PROJECT_ID?.trim() ||
-  "";
-
-const SESSION_SECRET =
-  SESSION_ENV_SEED.length >= 12
-    ? crypto.createHash("sha256").update(`eduspin-session-v1:${SESSION_ENV_SEED}`).digest("hex")
-    : crypto.randomBytes(32).toString("hex");
+let cachedEphemeralSessionSecret: string | null = null;
+function getSessionSecret(): string {
+  const envSeed =
+    process.env.ACCOUNT_SESSION_SECRET?.trim() ||
+    process.env.CLOUDFLARE_API_TOKEN?.trim() ||
+    process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
+    process.env.TURNSTILE_SECRET?.trim() ||
+    process.env.VERCEL_PROJECT_ID?.trim() ||
+    "";
+  if (envSeed.length >= 12) {
+    return crypto.createHash("sha256").update(`eduspin-session-v1:${envSeed}`).digest("hex");
+  }
+  if (!cachedEphemeralSessionSecret) {
+    cachedEphemeralSessionSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return cachedEphemeralSessionSecret;
+}
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 
@@ -108,19 +116,23 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(padded, "base64").toString("utf8");
 }
 
-export function createSessionToken(accountId: string): string {
+export function createSessionToken(accountId: string, sessionVersion = 1): string {
+  const safeVersion = Math.max(1, Math.floor(Number(sessionVersion) || 1));
   const payload = {
     sub: normalizeKey(accountId),
+    sv: safeVersion,
     iat: Date.now(),
     exp: Date.now() + SESSION_TTL_MS,
     jti: crypto.randomBytes(8).toString("hex"),
   };
   const encodedPayload = base64UrlEncode(JSON.stringify(payload));
-  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(encodedPayload).digest();
+  const sig = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest();
   return `${encodedPayload}.${base64UrlEncode(sig)}`;
 }
 
-export function verifySessionToken(token: string | null | undefined): { accountId: string } | null {
+export function verifySessionToken(
+  token: string | null | undefined
+): { accountId: string; sessionVersion: number } | null {
   if (!token || typeof token !== "string") return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
@@ -128,7 +140,7 @@ export function verifySessionToken(token: string | null | undefined): { accountI
   if (!encodedPayload || !encodedSig) return null;
 
   try {
-    const expectedSig = crypto.createHmac("sha256", SESSION_SECRET).update(encodedPayload).digest();
+    const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest();
     const providedSig = Buffer.from(
       encodedSig.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((encodedSig.length + 3) % 4),
       "base64"
@@ -139,7 +151,11 @@ export function verifySessionToken(token: string | null | undefined): { accountI
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
     if (!payload || typeof payload.sub !== "string" || typeof payload.exp !== "number") return null;
     if (Date.now() > payload.exp) return null;
-    return { accountId: payload.sub };
+    const sv =
+      typeof payload.sv === "number" && Number.isFinite(payload.sv) && payload.sv >= 1
+        ? Math.floor(payload.sv)
+        : 1;
+    return { accountId: payload.sub, sessionVersion: sv };
   } catch {
     return null;
   }
@@ -153,6 +169,7 @@ function hashPassword(password: string): string {
 
 function verifyPassword(password: string, storedHash?: string): boolean {
   if (!storedHash || !storedHash.includes(":")) return false;
+  if (!password || password.length > 200) return false;
   const [salt, keyHex] = storedHash.split(":");
   if (!salt || !keyHex) return false;
   try {
@@ -187,11 +204,11 @@ function sanitizeImageUrl(val: unknown): string | undefined {
   const trimmed = val.trim();
   if (!trimmed) return "";
   if (trimmed === "__none__") return "__none__";
-  // Allow safe http(s), relative /assets, and data:image/* (up to 800KB)
+  // Allow safe http(s), relative /assets, and raster data:image/* (up to 800KB; SVG excluded)
   if (
     /^https?:\/\//i.test(trimmed) ||
     trimmed.startsWith("/assets/") ||
-    (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed) && trimmed.length <= 850_000)
+    (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) && trimmed.length <= 850_000)
   ) {
     return trimmed;
   }
@@ -491,9 +508,31 @@ function withAccountLock<T>(normId: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function getConfiguredAdminEmail(): string {
+  return normalizeKey(process.env.ADMIN_EMAIL || "");
+}
+
+function isAccountAdminRecord(rec: StoredAccountRecord | null | undefined): boolean {
+  if (!rec) return false;
+  const configuredEmail = getConfiguredAdminEmail();
+  if (configuredEmail && rec.normalizedEmail && rec.normalizedEmail === configuredEmail) {
+    return true;
+  }
+  return rec.isAdmin === true;
+}
+
 function withCanonicalAccountId(profile: TeacherProfileRecord, normId: string): TeacherProfileRecord {
-  if (!normId || normalizeKey(profile.id) === normId) return profile;
-  return { ...profile, id: normId };
+  const safeBase: TeacherProfileRecord = { ...profile };
+  delete safeBase.isAdmin;
+  if (!normId || normalizeKey(safeBase.id) === normId) return safeBase;
+  return { ...safeBase, id: normId };
+}
+
+function withServerAccountMeta(profile: TeacherProfileRecord, rec: StoredAccountRecord): TeacherProfileRecord {
+  return {
+    ...withCanonicalAccountId(profile, rec.normalizedId),
+    isAdmin: isAccountAdminRecord(rec),
+  };
 }
 
 function hasCoreProfileChanged(
@@ -905,6 +944,8 @@ export async function loadWorkspaceVersionMeta(accountId: string): Promise<Works
 let accountsCache: Record<string, StoredAccountRecord> | null = null;
 const workspaceCache = new Map<string, AccountWorkspaceSnapshot>();
 let remoteIndexHydrated = false;
+let remoteIndexHydratedAt = 0;
+const ACCOUNTS_INDEX_TTL_MS = 15_000;
 
 function loadAccountsIndexFromDisk(): Record<string, StoredAccountRecord> {
   if (accountsCache) return accountsCache;
@@ -923,16 +964,39 @@ function loadAccountsIndexFromDisk(): Record<string, StoredAccountRecord> {
   return accountsCache;
 }
 
+/**
+ * Keep the shared accounts index compact so it never hits Cloudflare D1's single-row size limit.
+ * Full base64 avatars/logos remain persisted inside each teacher's dedicated eduspin_user_data row.
+ */
+function compactAccountRecordForIndex(rec: StoredAccountRecord): StoredAccountRecord {
+  const prof = rec.profile ? { ...rec.profile } : ({ id: rec.id, name: rec.id, schoolName: "" } as TeacherProfileRecord);
+  if (typeof prof.avatarUrl === "string" && prof.avatarUrl.startsWith("data:") && prof.avatarUrl.length > 4096) {
+    delete prof.avatarUrl;
+  }
+  if (typeof prof.schoolLogoUrl === "string" && prof.schoolLogoUrl.startsWith("data:") && prof.schoolLogoUrl.length > 4096) {
+    delete prof.schoolLogoUrl;
+  }
+  return {
+    ...rec,
+    profile: prof,
+  };
+}
+
 async function hydrateAccountsFromCloudflareIfNeeded(forceRefresh = true): Promise<Record<string, StoredAccountRecord>> {
   const local = loadAccountsIndexFromDisk();
-  if (getActiveStorageBackend() === "local-cloud-server") {
+  const cfg = getCloudflareConfig();
+  if (cfg.mode === "local-cloud-server") {
     return local;
   }
-  if (!forceRefresh && remoteIndexHydrated) {
+  if (!forceRefresh && remoteIndexHydrated && Date.now() - remoteIndexHydratedAt < ACCOUNTS_INDEX_TTL_MS) {
     return local;
   }
   remoteIndexHydrated = true;
-  const remote = await cloudflareGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
+  remoteIndexHydratedAt = Date.now();
+  let remote = await cloudflareGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
+  if ((!remote || !remote.accounts) && cfg.mode === "cloudflare-d1" && cfg.kvNamespaceId) {
+    remote = await cloudflareKvGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
+  }
   if (remote && remote.accounts && typeof remote.accounts === "object") {
     let changed = false;
     for (const [k, rec] of Object.entries(remote.accounts)) {
@@ -957,6 +1021,7 @@ async function hydrateAccountsFromCloudflareIfNeeded(forceRefresh = true): Promi
       }
     }
     if (changed) {
+      accountsCache = local;
       try {
         atomicWriteJson(INDEX_FILE, { accounts: local, updatedAt: new Date().toISOString() });
       } catch {}
@@ -965,39 +1030,75 @@ async function hydrateAccountsFromCloudflareIfNeeded(forceRefresh = true): Promi
   return local;
 }
 
-async function persistAccountsIndex(accounts: Record<string, StoredAccountRecord>): Promise<void> {
-  // Always merge with latest remote accounts before writing so warm serverless instances never overwrite each other
-  if (getActiveStorageBackend() !== "local-cloud-server") {
-    const remote = await cloudflareGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
-    if (remote && remote.accounts && typeof remote.accounts === "object") {
-      for (const [k, remoteRec] of Object.entries(remote.accounts)) {
-        const current = accounts[k];
-        if (!current) {
-          accounts[k] = remoteRec;
-        } else {
-          const curTs = Number(current.profile?.profileUpdatedAt || 0);
-          const remTs = Number(remoteRec.profile?.profileUpdatedAt || 0);
-          if (remTs > curTs || ((remoteRec.updatedAt || "") > (current.updatedAt || "") && remTs >= curTs)) {
-            accounts[k] = {
-              ...current,
-              ...remoteRec,
-              profile: mergeTeacherProfileRecords(current.profile, remoteRec.profile, current.id),
-            };
+async function persistAccountsIndex(
+  accounts: Record<string, StoredAccountRecord>,
+  options?: { deletedIds?: string[] }
+): Promise<void> {
+  return withAccountLock("__accounts_index__", async () => {
+    const deletedSet = new Set((options?.deletedIds || []).map((id) => normalizeKey(id)).filter(Boolean));
+    const cfg = getCloudflareConfig();
+
+    // Merge with latest remote accounts before writing so warm serverless instances never overwrite each other
+    if (cfg.mode !== "local-cloud-server") {
+      const remote = await cloudflareGetJson<AccountIndexFile>("eduspin:accounts:index:v1");
+      if (remote && remote.accounts && typeof remote.accounts === "object") {
+        for (const [k, remoteRec] of Object.entries(remote.accounts)) {
+          const normKey = normalizeKey(k);
+          if (deletedSet.has(normKey) || deletedSet.has(normalizeKey(remoteRec.normalizedId))) {
+            continue;
+          }
+          const current = accounts[k];
+          if (!current) {
+            accounts[k] = remoteRec;
+          } else {
+            const curTs = Number(current.profile?.profileUpdatedAt || 0);
+            const remTs = Number(remoteRec.profile?.profileUpdatedAt || 0);
+            if (remTs > curTs || ((remoteRec.updatedAt || "") > (current.updatedAt || "") && remTs >= curTs)) {
+              accounts[k] = {
+                ...current,
+                ...remoteRec,
+                profile: mergeTeacherProfileRecords(current.profile, remoteRec.profile, current.id),
+              };
+            }
           }
         }
       }
     }
-  }
-  accountsCache = accounts;
-  const payload: AccountIndexFile = {
-    accounts,
-    updatedAt: new Date().toISOString(),
-  };
-  try {
-    atomicWriteJson(INDEX_FILE, payload);
-  } catch {}
-  // Mirror to Cloudflare KV/D1 if configured (non-fatal if offline)
-  await cloudflarePutJson("eduspin:accounts:index:v1", payload);
+
+    for (const delId of deletedSet) {
+      delete accounts[delId];
+    }
+
+    const compactAccounts: Record<string, StoredAccountRecord> = {};
+    for (const [k, rec] of Object.entries(accounts)) {
+      compactAccounts[k] = compactAccountRecordForIndex(rec);
+    }
+
+    accountsCache = compactAccounts;
+    const payload: AccountIndexFile = {
+      accounts: compactAccounts,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (cfg.mode !== "local-cloud-server") {
+      let ok = await cloudflarePutJson("eduspin:accounts:index:v1", payload);
+      if (!ok) {
+        await new Promise((r) => setTimeout(r, 250));
+        ok = await cloudflarePutJson("eduspin:accounts:index:v1", payload);
+      }
+      if (!ok) {
+        console.error(`[CloudAccounts] Failed to persist accounts index to ${cfg.mode}`);
+        throw new Error(`Failed to persist accounts index to ${cfg.mode}`);
+      }
+      if (cfg.mode === "cloudflare-d1" && cfg.kvNamespaceId) {
+        void cloudflareKvPutJson("eduspin:accounts:index:v1", payload);
+      }
+    }
+
+    try {
+      atomicWriteJson(INDEX_FILE, payload);
+    } catch {}
+  });
 }
 
 function findAccountRecord(
@@ -1019,6 +1120,21 @@ function findAccountRecord(
     }
   }
   return null;
+}
+
+export async function verifyActiveAccountSession(
+  accountId: string,
+  tokenSessionVersion: number,
+  options?: { forceRefresh?: boolean }
+): Promise<{ valid: boolean; account?: StoredAccountRecord }> {
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(options?.forceRefresh ?? false);
+  const rec = findAccountRecord(accounts, accountId);
+  if (!rec) return { valid: false };
+  const currentVersion = Math.max(1, Math.floor(Number(rec.sessionVersion) || 1));
+  if (tokenSessionVersion !== currentVersion) {
+    return { valid: false };
+  }
+  return { valid: true, account: rec };
 }
 
 export async function loadWorkspace(accountId: string): Promise<AccountWorkspaceSnapshot | null> {
@@ -1378,8 +1494,11 @@ export async function registerCloudAccount(params: {
   if (!cleanUsername || cleanUsername.length < 2) {
     return { ok: false, status: 400, error: "ឈ្មោះគណនីមិនត្រឹមត្រូវ (Username is required)" };
   }
-  if (!password || password.length < 4) {
-    return { ok: false, status: 400, error: "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៤ តួអក្សរ (Password min 4 chars)" };
+  if (!password || password.length < 6) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ (Password min 6 chars)" };
+  }
+  if (password.length > 200) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់វែងពេក (Password max 200 chars)" };
   }
 
   const accounts = await hydrateAccountsFromCloudflareIfNeeded();
@@ -1411,6 +1530,7 @@ export async function registerCloudAccount(params: {
     normalizedEmail: cleanEmail,
     profile,
     passwordHash: hashPassword(password),
+    sessionVersion: 1,
     createdAt: now,
     updatedAt: now,
     lastLoginAt: now,
@@ -1430,8 +1550,8 @@ export async function registerCloudAccount(params: {
 
   return {
     ok: true,
-    account: profile,
-    token: createSessionToken(accountId),
+    account: withServerAccountMeta(profile, accounts[accountId]),
+    token: createSessionToken(accountId, accounts[accountId].sessionVersion || 1),
     workspace,
     storageBackend: getActiveStorageBackend(),
     totalAccountsCount: Object.keys(accounts).length,
@@ -1460,7 +1580,7 @@ export async function loginCloudAccount(params: {
 > {
   const identifier = normalizeKey(params.identifier);
   const password = String(params.password || "");
-  if (!identifier || !password) {
+  if (!identifier || !password || password.length > 200) {
     return { ok: false, status: 400, error: "សូមបំពេញឈ្មោះគណនី និងលេខសម្ងាត់!" };
   }
 
@@ -1472,20 +1592,23 @@ export async function loginCloudAccount(params: {
     const legacyId = normalizeKey(
       params.legacyLocalAccount.id || params.legacyLocalAccount.username || identifier
     );
+    const legacyEmail = normalizeKey(params.legacyLocalAccount.email || "");
     const legacyPassword = params.legacyLocalAccount.password;
     const legacyMatches =
-      !legacyPassword || String(legacyPassword) === password || legacyId === "kheng.kheyz";
+      Boolean(legacyPassword) && String(legacyPassword) === password && password.length >= 4;
+    const emailConflict = Boolean(legacyEmail && findAccountRecord(accounts, legacyEmail));
 
-    if (legacyMatches && legacyId) {
+    if (legacyMatches && legacyId && !emailConflict) {
       const now = new Date().toISOString();
       const profile = sanitizeProfile(params.legacyLocalAccount, legacyId);
       rec = {
         id: profile.id,
         normalizedId: legacyId,
         normalizedUsername: normalizeKey(profile.username || legacyId),
-        normalizedEmail: normalizeKey(profile.email || ""),
+        normalizedEmail: legacyEmail,
         profile,
         passwordHash: hashPassword(password),
+        sessionVersion: 1,
         createdAt: now,
         updatedAt: now,
         lastLoginAt: now,
@@ -1499,14 +1622,17 @@ export async function loginCloudAccount(params: {
     return { ok: false, status: 404, error: "រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។" };
   }
 
-  if (rec.passwordHash) {
-    const valid = verifyPassword(password, rec.passwordHash);
-    if (!valid) {
-      return { ok: false, status: 401, error: "លេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមព្យាយាមម្ដងទៀត!" };
-    }
-  } else {
-    // Account was migrated without password hash (e.g. OAuth/legacy); bind hashed password now
-    rec.passwordHash = hashPassword(password);
+  if (!rec.passwordHash) {
+    return {
+      ok: false,
+      status: 401,
+      error: "គណនីនេះត្រូវបានបង្កើតតាម Google/Facebook/Telegram ឬមិនទាន់មានលេខសម្ងាត់ — សូមចូលតាមវិធីដើម ឬសុំ Admin កំណត់លេខសម្ងាត់!",
+    };
+  }
+
+  const valid = verifyPassword(password, rec.passwordHash);
+  if (!valid) {
+    return { ok: false, status: 401, error: "លេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមព្យាយាមម្ដងទៀត!" };
   }
 
   let workspace = await loadWorkspace(rec.normalizedId);
@@ -1535,8 +1661,8 @@ export async function loginCloudAccount(params: {
 
   return {
     ok: true,
-    account: withCanonicalAccountId(rec.profile, rec.normalizedId),
-    token: createSessionToken(rec.normalizedId),
+    account: withServerAccountMeta(rec.profile, rec),
+    token: createSessionToken(rec.normalizedId, rec.sessionVersion || 1),
     workspace,
     storageBackend: getActiveStorageBackend(),
     totalAccountsCount: Object.keys(accounts).length,
@@ -1571,14 +1697,24 @@ export async function oauthOrSessionSyncAccount(params: {
     (params.account?.email ? findAccountRecord(accounts, params.account.email) : null);
   const now = new Date().toISOString();
 
-  // Security check: if this account already exists with a password hash, never issue a session
-  // unless the caller is already authenticated as this account or provides the matching password.
-  if (existing && existing.passwordHash) {
-    const isAlreadyAuthed =
-      Boolean(params.authenticatedAccountId) &&
-      normalizeKey(params.authenticatedAccountId || "") === existing.normalizedId;
+  // Security check: if this account already exists with a password hash or uses username/email auth,
+  // never issue a session unless caller is already authenticated as this account or provides the matching password.
+  const isAlreadyAuthed = Boolean(
+    existing &&
+      params.authenticatedAccountId &&
+      normalizeKey(params.authenticatedAccountId) === existing.normalizedId
+  );
+  if (
+    existing &&
+    (existing.passwordHash ||
+      existing.profile.authProvider === "username" ||
+      existing.profile.authProvider === "email")
+  ) {
     const suppliedPassword = typeof params.account?.password === "string" ? params.account.password : "";
-    const passwordMatches = suppliedPassword ? verifyPassword(suppliedPassword, existing.passwordHash) : false;
+    const passwordMatches =
+      suppliedPassword && existing.passwordHash
+        ? verifyPassword(suppliedPassword, existing.passwordHash)
+        : false;
 
     if (!isAlreadyAuthed && !passwordMatches) {
       return {
@@ -1593,8 +1729,17 @@ export async function oauthOrSessionSyncAccount(params: {
   let finalRecord: StoredAccountRecord;
   if (existing) {
     const incomingProfile = sanitizeProfile(params.account, existing.id);
+    // Prevent unauthenticated OAuth sync from altering an existing account's identity fields
+    const protectedPatch: Partial<TeacherProfileRecord> = isAlreadyAuthed
+      ? incomingProfile
+      : {
+          ...incomingProfile,
+          email: existing.profile.email,
+          authProvider: existing.profile.authProvider,
+          username: existing.profile.username,
+        };
     // Preserve richer existing profile fields (e.g. avatarUrl, schoolLogoUrl, schoolName, role, preferences)
-    const mergedProfile = mergeTeacherProfileRecords(existing.profile, incomingProfile, existing.id);
+    const mergedProfile = mergeTeacherProfileRecords(existing.profile, protectedPatch, existing.id);
     finalRecord = {
       ...existing,
       profile: mergedProfile,
@@ -1604,9 +1749,12 @@ export async function oauthOrSessionSyncAccount(params: {
     accounts[existing.normalizedId] = finalRecord;
   } else {
     const profile = sanitizeProfile(params.account, normId);
-    const initialPassword = typeof params.account?.password === "string" && params.account.password.length >= 4
-      ? hashPassword(params.account.password)
-      : undefined;
+    const initialPassword =
+      typeof params.account?.password === "string" &&
+      params.account.password.length >= 6 &&
+      params.account.password.length <= 200
+        ? hashPassword(params.account.password)
+        : undefined;
     finalRecord = {
       id: profile.id,
       normalizedId: normId,
@@ -1614,6 +1762,7 @@ export async function oauthOrSessionSyncAccount(params: {
       normalizedEmail: normalizeKey(profile.email || ""),
       profile,
       passwordHash: initialPassword,
+      sessionVersion: 1,
       createdAt: now,
       updatedAt: now,
       lastLoginAt: now,
@@ -1639,8 +1788,8 @@ export async function oauthOrSessionSyncAccount(params: {
 
   return {
     ok: true,
-    account: withCanonicalAccountId(finalRecord.profile, finalRecord.normalizedId),
-    token: createSessionToken(finalRecord.normalizedId),
+    account: withServerAccountMeta(finalRecord.profile, finalRecord),
+    token: createSessionToken(finalRecord.normalizedId, finalRecord.sessionVersion || 1),
     workspace,
     storageBackend: getActiveStorageBackend(),
     totalAccountsCount: Object.keys(accounts).length,
@@ -1711,12 +1860,12 @@ export async function getAccountProfileById(accountId: string): Promise<TeacherP
   if (!rec) return null;
   const ws = await loadWorkspace(rec.normalizedId);
   if (ws?.teacherProfile) {
-    return withCanonicalAccountId(
+    return withServerAccountMeta(
       mergeTeacherProfileRecords(rec.profile, ws.teacherProfile, rec.normalizedId),
-      rec.normalizedId
+      rec
     );
   }
-  return withCanonicalAccountId(rec.profile, rec.normalizedId);
+  return withServerAccountMeta(rec.profile, rec);
 }
 
 export async function resetCloudAccountPassword(params: {
@@ -1728,8 +1877,11 @@ export async function resetCloudAccountPassword(params: {
 }): Promise<{ ok: true; account: TeacherProfileRecord; token: string } | { ok: false; status: number; error: string }> {
   const key = normalizeKey(params.identifier);
   const newPassword = String(params.newPassword || "");
-  if (!key || newPassword.length < 4) {
-    return { ok: false, status: 400, error: "លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៤ តួអក្សរ!" };
+  if (!key || newPassword.length < 6) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
+  }
+  if (newPassword.length > 200) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់ថ្មីវែងពេក!" };
   }
 
   const accounts = await hydrateAccountsFromCloudflareIfNeeded();
@@ -1738,7 +1890,7 @@ export async function resetCloudAccountPassword(params: {
     return { ok: false, status: 404, error: "រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។" };
   }
 
-  // Verify caller owns the account or knows registered email/school
+  // Require either authenticated owner OR exact email match (school name alone is shared across teachers)
   const isAuthedOwner =
     Boolean(params.authenticatedAccountId) &&
     normalizeKey(params.authenticatedAccountId || "") === rec.normalizedId;
@@ -1746,28 +1898,27 @@ export async function resetCloudAccountPassword(params: {
     Boolean(rec.normalizedEmail) &&
     Boolean(params.verifyEmail) &&
     normalizeKey(params.verifyEmail || "") === rec.normalizedEmail;
-  const schoolVerified =
-    Boolean(rec.profile.schoolName) &&
-    Boolean(params.verifySchoolName) &&
-    normalizeKey(params.verifySchoolName || "") === normalizeKey(rec.profile.schoolName);
 
-  if (!isAuthedOwner && !emailVerified && !schoolVerified && (rec.normalizedEmail || rec.profile.schoolName)) {
+  if (!isAuthedOwner && !emailVerified) {
     return {
       ok: false,
       status: 403,
-      error: "សូមបញ្ជាក់អ៊ីមែល ឬឈ្មោះសាលារៀនរបស់គណនី ដើម្បីផ្លាស់ប្តូរលេខសម្ងាត់! (Account verification required)",
+      error: rec.normalizedEmail
+        ? "សូមបញ្ជាក់អ៊ីមែលរបស់គណនីឱ្យបានត្រឹមត្រូវ ឬទាក់ទង Admin ដើម្បីផ្លាស់ប្តូរលេខសម្ងាត់!"
+        : "គណនីនេះមិនមានអ៊ីមែលសម្រាប់ផ្ទៀងផ្ទាត់ទេ — សូមទាក់ទង Admin ដើម្បីកំណត់លេខសម្ងាត់ថ្មី!",
     };
   }
 
   rec.passwordHash = hashPassword(newPassword);
+  rec.sessionVersion = Math.max(1, Math.floor(Number(rec.sessionVersion) || 1)) + 1;
   rec.updatedAt = new Date().toISOString();
   accounts[rec.normalizedId] = rec;
   await persistAccountsIndex(accounts);
 
   return {
     ok: true,
-    account: withCanonicalAccountId(rec.profile, rec.normalizedId),
-    token: createSessionToken(rec.normalizedId),
+    account: withServerAccountMeta(rec.profile, rec),
+    token: createSessionToken(rec.normalizedId, rec.sessionVersion),
   };
 }
 
@@ -1850,7 +2001,7 @@ export async function updateCloudAccountProfile(
       atomicWriteJson(safeWorkspacePath(rec.normalizedId), nextWs);
     } catch {}
 
-    return withCanonicalAccountId(updated, rec.normalizedId);
+    return withServerAccountMeta(updated, rec);
   });
 }
 
@@ -1880,5 +2031,330 @@ export async function listPublicAccountSummaries(): Promise<{
     accounts: list,
     totalAccountsCount: list.length,
     storageBackend: getActiveStorageBackend(),
+  };
+}
+
+// =========================================================================
+// ADMIN ACCOUNT MANAGEMENT (Server-Enforced RBAC)
+// =========================================================================
+
+export interface AdminUserSummary {
+  id: string;
+  username: string;
+  name: string;
+  email?: string;
+  schoolName: string;
+  subjects?: string;
+  gender?: "ប្រុស" | "ស្រី";
+  title?: string;
+  isAdmin: boolean;
+  isEnvAdmin: boolean;
+  authProvider?: string;
+  createdAt: string;
+  lastLoginAt: string;
+  updatedAt: string;
+}
+
+function toAdminUserSummary(rec: StoredAccountRecord): AdminUserSummary {
+  const configuredEmail = getConfiguredAdminEmail();
+  const isEnvAdmin = Boolean(configuredEmail && rec.normalizedEmail && rec.normalizedEmail === configuredEmail);
+  return {
+    id: rec.profile.id,
+    username: rec.profile.username || rec.id,
+    name: rec.profile.name || rec.profile.username || rec.id,
+    email: rec.profile.email || undefined,
+    schoolName: rec.profile.schoolName || "",
+    subjects: rec.profile.subjects || undefined,
+    gender: rec.profile.gender,
+    title: rec.profile.title || undefined,
+    isAdmin: isAccountAdminRecord(rec),
+    isEnvAdmin,
+    authProvider: rec.profile.authProvider || "username",
+    createdAt: rec.createdAt,
+    lastLoginAt: rec.lastLoginAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+function hasAnyAdminAccount(accounts: Record<string, StoredAccountRecord>): boolean {
+  return Object.values(accounts).some((rec) => isAccountAdminRecord(rec));
+}
+
+export async function getAdminStatusForAccount(accountId: string): Promise<{
+  isAdmin: boolean;
+  hasAnyAdmin: boolean;
+  canClaimAdmin: boolean;
+  configuredByEnv: boolean;
+  storageBackend: string;
+}> {
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+  const rec = findAccountRecord(accounts, accountId);
+  const configuredByEnv = Boolean(getConfiguredAdminEmail());
+  const anyAdmin = hasAnyAdminAccount(accounts);
+  const isAdmin = isAccountAdminRecord(rec);
+  return {
+    isAdmin,
+    hasAnyAdmin: anyAdmin,
+    canClaimAdmin: Boolean(rec) && !configuredByEnv && !anyAdmin,
+    configuredByEnv,
+    storageBackend: getActiveStorageBackend(),
+  };
+}
+
+export async function claimInitialAdmin(accountId: string): Promise<
+  | { ok: true; account: TeacherProfileRecord }
+  | { ok: false; status: number; error: string }
+> {
+  return withAccountLock("__admin_claim__", async () => {
+    const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+    const rec = findAccountRecord(accounts, accountId);
+    if (!rec) {
+      return { ok: false, status: 404, error: "រកមិនឃើញគណនីនេះឡើយ។" };
+    }
+    if (getConfiguredAdminEmail()) {
+      if (isAccountAdminRecord(rec)) {
+        return { ok: true, account: withServerAccountMeta(rec.profile, rec) };
+      }
+      return { ok: false, status: 403, error: "Admin ត្រូវបានកំណត់រួចហើយនៅក្នុង Server Secrets (ADMIN_EMAIL)។" };
+    }
+    if (hasAnyAdminAccount(accounts)) {
+      if (isAccountAdminRecord(rec)) {
+        return { ok: true, account: withServerAccountMeta(rec.profile, rec) };
+      }
+      return { ok: false, status: 403, error: "មានគណនី Admin រួចហើយនៅក្នុងប្រព័ន្ធ!" };
+    }
+    rec.isAdmin = true;
+    rec.updatedAt = new Date().toISOString();
+    accounts[rec.normalizedId] = rec;
+    await persistAccountsIndex(accounts);
+    return { ok: true, account: withServerAccountMeta(rec.profile, rec) };
+  });
+}
+
+async function requireAdminCaller(callerId: string): Promise<
+  | { ok: true; accounts: Record<string, StoredAccountRecord>; caller: StoredAccountRecord }
+  | { ok: false; status: number; error: string }
+> {
+  const accounts = await hydrateAccountsFromCloudflareIfNeeded(true);
+  const caller = findAccountRecord(accounts, callerId);
+  if (!caller) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  if (!isAccountAdminRecord(caller)) {
+    return { ok: false, status: 403, error: "Forbidden — Admin access required" };
+  }
+  return { ok: true, accounts, caller };
+}
+
+export async function adminListTeacherAccounts(callerId: string): Promise<
+  | { ok: true; accounts: AdminUserSummary[]; totalAccountsCount: number; storageBackend: string }
+  | { ok: false; status: number; error: string }
+> {
+  const authCheck = await requireAdminCaller(callerId);
+  if ("error" in authCheck) {
+    return { ok: false, status: authCheck.status, error: authCheck.error };
+  }
+
+  const list = Object.values(authCheck.accounts)
+    .map(toAdminUserSummary)
+    .sort((a, b) => {
+      if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+      return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    });
+
+  return {
+    ok: true,
+    accounts: list,
+    totalAccountsCount: list.length,
+    storageBackend: getActiveStorageBackend(),
+  };
+}
+
+export async function adminCreateTeacherAccount(
+  callerId: string,
+  params: {
+    name: string;
+    username: string;
+    password: string;
+    email?: string;
+    schoolName?: string;
+    subjects?: string;
+    gender?: "ប្រុស" | "ស្រី";
+    title?: string;
+    makeAdmin?: boolean;
+  }
+): Promise<
+  | { ok: true; account: AdminUserSummary; totalAccountsCount: number }
+  | { ok: false; status: number; error: string }
+> {
+  const authCheck = await requireAdminCaller(callerId);
+  if ("error" in authCheck) {
+    return { ok: false, status: authCheck.status, error: authCheck.error };
+  }
+
+  const cleanUsername = normalizeKey(params.username);
+  const cleanEmail = normalizeKey(params.email || "");
+  const password = String(params.password || "");
+  const cleanName = sanitizeString(params.name || "", 160);
+
+  if (!cleanName) {
+    return { ok: false, status: 400, error: "សូមបំពេញឈ្មោះគ្រូបង្រៀន!" };
+  }
+  if (!cleanUsername || cleanUsername.length < 3 || !/^[a-z0-9._-]+$/.test(cleanUsername)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "ឈ្មោះគណនីត្រូវមានយ៉ាងតិច ៣ តួអក្សរ (ប្រើបានតែ a-z, 0-9, ., _, -)!",
+    };
+  }
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { ok: false, status: 400, error: "ទម្រង់អ៊ីមែលមិនត្រឹមត្រូវ!" };
+  }
+  if (password.length < 6 || password.length > 200) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់ត្រូវមានចន្លោះ ៦ ដល់ ២០០ តួអក្សរ!" };
+  }
+
+  const accounts = authCheck.accounts;
+  if (findAccountRecord(accounts, cleanUsername) || (cleanEmail && findAccountRecord(accounts, cleanEmail))) {
+    return { ok: false, status: 409, error: "ឈ្មោះគណនី ឬអ៊ីមែលនេះមានរួចហើយនៅលើ Cloud!" };
+  }
+
+  const now = new Date().toISOString();
+  const profile = sanitizeProfile(
+    {
+      id: cleanUsername,
+      name: cleanName,
+      username: sanitizeString(params.username, 120),
+      email: cleanEmail || undefined,
+      schoolName: sanitizeString(params.schoolName || "", 240),
+      subjects: sanitizeString(params.subjects || "", 200) || undefined,
+      gender: params.gender === "ស្រី" ? "ស្រី" : params.gender === "ប្រុស" ? "ប្រុស" : undefined,
+      title: sanitizeString(params.title || "", 60) || undefined,
+      authProvider: cleanEmail ? "email" : "username",
+      profileUpdatedAt: Date.now(),
+    },
+    cleanUsername
+  );
+
+  const newRec: StoredAccountRecord = {
+    id: cleanUsername,
+    normalizedId: cleanUsername,
+    normalizedUsername: cleanUsername,
+    normalizedEmail: cleanEmail,
+    profile,
+    passwordHash: hashPassword(password),
+    sessionVersion: 1,
+    isAdmin: params.makeAdmin === true,
+    createdAt: now,
+    updatedAt: now,
+    lastLoginAt: now,
+  };
+
+  accounts[cleanUsername] = newRec;
+  await persistAccountsIndex(accounts);
+
+  // Initialize an isolated empty workspace in D1/KV scoped strictly to the new teacher's user_id
+  await saveWorkspace(cleanUsername, {
+    teacherProfile: profile,
+    classes: [],
+    storageDump: {},
+    dataCounts: computeDataCounts([], {}),
+  });
+
+  return {
+    ok: true,
+    account: toAdminUserSummary(newRec),
+    totalAccountsCount: Object.keys(accounts).length,
+  };
+}
+
+export async function adminResetTeacherPassword(
+  callerId: string,
+  targetAccountId: string,
+  newPassword: string
+): Promise<{ ok: true; account: AdminUserSummary; revokedAccountId: string } | { ok: false; status: number; error: string }> {
+  const authCheck = await requireAdminCaller(callerId);
+  if ("error" in authCheck) {
+    return { ok: false, status: authCheck.status, error: authCheck.error };
+  }
+
+  const password = String(newPassword || "");
+  if (password.length < 6 || password.length > 200) {
+    return { ok: false, status: 400, error: "លេខសម្ងាត់ថ្មីត្រូវមានចន្លោះ ៦ ដល់ ២០០ តួអក្សរ!" };
+  }
+
+  const target = findAccountRecord(authCheck.accounts, targetAccountId);
+  if (!target) {
+    return { ok: false, status: 404, error: "រកមិនឃើញគណនីគ្រូនេះឡើយ។" };
+  }
+
+  target.passwordHash = hashPassword(password);
+  target.sessionVersion = Math.max(1, Math.floor(Number(target.sessionVersion) || 1)) + 1;
+  target.updatedAt = new Date().toISOString();
+  authCheck.accounts[target.normalizedId] = target;
+  await persistAccountsIndex(authCheck.accounts);
+
+  return { ok: true, account: toAdminUserSummary(target), revokedAccountId: target.normalizedId };
+}
+
+export async function adminSetTeacherRole(
+  callerId: string,
+  targetAccountId: string,
+  makeAdmin: boolean
+): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; status: number; error: string }> {
+  const authCheck = await requireAdminCaller(callerId);
+  if ("error" in authCheck) {
+    return { ok: false, status: authCheck.status, error: authCheck.error };
+  }
+
+  const target = findAccountRecord(authCheck.accounts, targetAccountId);
+  if (!target) {
+    return { ok: false, status: 404, error: "រកមិនឃើញគណនីគ្រូនេះឡើយ។" };
+  }
+  if (!makeAdmin && target.normalizedId === authCheck.caller.normalizedId) {
+    return { ok: false, status: 400, error: "អ្នកមិនអាចដកសិទ្ធិ Admin ពីគណនីខ្លួនឯងបានទេ!" };
+  }
+  const configuredEmail = getConfiguredAdminEmail();
+  if (!makeAdmin && configuredEmail && target.normalizedEmail === configuredEmail) {
+    return { ok: false, status: 400, error: "មិនអាចដកសិទ្ធិ Admin ពីអ៊ីមែលដែលកំណត់ក្នុង Server បានទេ!" };
+  }
+
+  target.isAdmin = Boolean(makeAdmin);
+  target.updatedAt = new Date().toISOString();
+  authCheck.accounts[target.normalizedId] = target;
+  await persistAccountsIndex(authCheck.accounts);
+
+  return { ok: true, account: toAdminUserSummary(target) };
+}
+
+export async function adminDeleteTeacherAccount(
+  callerId: string,
+  targetAccountId: string
+): Promise<{ ok: true; deletedId: string; totalAccountsCount: number } | { ok: false; status: number; error: string }> {
+  const authCheck = await requireAdminCaller(callerId);
+  if ("error" in authCheck) {
+    return { ok: false, status: authCheck.status, error: authCheck.error };
+  }
+
+  const target = findAccountRecord(authCheck.accounts, targetAccountId);
+  if (!target) {
+    return { ok: false, status: 404, error: "រកមិនឃើញគណនីគ្រូនេះឡើយ។" };
+  }
+  if (target.normalizedId === authCheck.caller.normalizedId) {
+    return { ok: false, status: 400, error: "អ្នកមិនអាចលុបគណនី Admin ខ្លួនឯងបានទេ!" };
+  }
+  const configuredEmail = getConfiguredAdminEmail();
+  if (configuredEmail && target.normalizedEmail === configuredEmail) {
+    return { ok: false, status: 400, error: "មិនអាចលុបគណនី Admin ចម្បងបានទេ!" };
+  }
+
+  delete authCheck.accounts[target.normalizedId];
+  await persistAccountsIndex(authCheck.accounts, { deletedIds: [target.normalizedId] });
+  await deleteUserWorkspace(target.normalizedId);
+
+  return {
+    ok: true,
+    deletedId: target.normalizedId,
+    totalAccountsCount: Object.keys(authCheck.accounts).length,
   };
 }

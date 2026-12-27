@@ -46,6 +46,7 @@ import {
   getLegacyFirestore
 } from '../lib/firebase';
 import {
+  CloudWorkspacePayload,
   cloudFetchPublicAccounts,
   cloudLoginAccount,
   cloudOAuthSyncAccount,
@@ -60,7 +61,7 @@ import SovannaphumiLogo from './SovannaphumiLogo';
 interface TeacherAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onLoginSuccess: (account: TeacherAccount) => void;
+  onLoginSuccess: (account: TeacherAccount, initialWorkspace?: CloudWorkspacePayload | null) => void;
   initialMode?: 'login' | 'register';
   fullScreen?: boolean;
 }
@@ -386,11 +387,28 @@ export default function TeacherAuthModal({
         }
 
         const synced = await cloudOAuthSyncAccount(teacherData);
-        const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+        if (!synced.ok && synced.requiresPassword) {
+          auth.signOut().catch(() => {});
+          setIsLoginView(true);
+          setActiveSubModal('none');
+          if (email) setLoginUsername(email);
+          setErrorMsg(
+            synced.error ||
+              'អ៊ីមែលនេះមានគណនី Cloud ដែលការពារដោយលេខសម្ងាត់ — សូមបញ្ចូលលេខសម្ងាត់ដើម្បីភ្ជាប់ទិន្នន័យ!'
+          );
+          setIsLoading(false);
+          return;
+        }
+        if (!synced.ok || !synced.account) {
+          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនី Google ទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+          setIsLoading(false);
+          return;
+        }
+        const finalTeacher = stripSensitiveAccountFields(synced.account);
 
         saveLocalAccount(finalTeacher);
         localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-        onLoginSuccess(finalTeacher);
+        onLoginSuccess(finalTeacher, synced.workspace);
         setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${email || user.displayName}) ជោគជ័យ!`);
         setTimeout(() => {
           onClose();
@@ -438,15 +456,24 @@ export default function TeacherAuthModal({
 
       const synced = await cloudOAuthSyncAccount(teacherData);
       if (!synced.ok && synced.requiresPassword) {
+        auth.signOut().catch(() => {});
+        setIsLoginView(true);
+        setActiveSubModal('none');
+        setLoginUsername(cleanEmail);
         setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
         setIsLoading(false);
         return;
       }
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
 
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -464,10 +491,24 @@ export default function TeacherAuthModal({
         authProvider: 'google'
       };
       const synced = await cloudOAuthSyncAccount(teacherData);
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        auth.signOut().catch(() => {});
+        setIsLoginView(true);
+        setActiveSubModal('none');
+        setLoginUsername(cleanEmail);
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setIsLoading(false);
+        return;
+      }
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -510,10 +551,24 @@ export default function TeacherAuthModal({
         }
 
         const synced = await cloudOAuthSyncAccount(teacherData);
-        const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+        if (!synced.ok && synced.requiresPassword) {
+          auth.signOut().catch(() => {});
+          setIsLoginView(true);
+          setActiveSubModal('none');
+          if (email) setLoginUsername(email);
+          setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+          setIsLoading(false);
+          return;
+        }
+        if (!synced.ok || !synced.account) {
+          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+          setIsLoading(false);
+          return;
+        }
+        const finalTeacher = stripSensitiveAccountFields(synced.account);
         saveLocalAccount(finalTeacher);
         localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-        onLoginSuccess(finalTeacher);
+        onLoginSuccess(finalTeacher, synced.workspace);
         setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook (${user.displayName || email}) ជោគជ័យ!`);
         setTimeout(() => {
           onClose();
@@ -561,14 +616,22 @@ export default function TeacherAuthModal({
 
       const synced = await cloudOAuthSyncAccount(teacherData);
       if (!synced.ok && synced.requiresPassword) {
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setActiveSubModal('none');
+        setIsLoginView(true);
+        setLoginUsername(cleanInput);
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
         setIsLoading(false);
         return;
       }
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -586,10 +649,23 @@ export default function TeacherAuthModal({
         authProvider: 'facebook'
       };
       const synced = await cloudOAuthSyncAccount(teacherData);
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        setActiveSubModal('none');
+        setIsLoginView(true);
+        setLoginUsername(cleanInput);
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
+        setIsLoading(false);
+        return;
+      }
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -639,14 +715,22 @@ export default function TeacherAuthModal({
 
       const synced = await cloudOAuthSyncAccount(teacherData);
       if (!synced.ok && synced.requiresPassword) {
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
+        setActiveSubModal('none');
+        setIsLoginView(true);
+        setLoginUsername(rawTg);
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
         setIsLoading(false);
         return;
       }
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -664,10 +748,23 @@ export default function TeacherAuthModal({
         authProvider: 'telegram'
       };
       const synced = await cloudOAuthSyncAccount(teacherData);
-      const finalTeacher = stripSensitiveAccountFields(synced.ok && synced.account ? synced.account : teacherData);
+      if (!synced.ok && synced.requiresPassword) {
+        setActiveSubModal('none');
+        setIsLoginView(true);
+        setLoginUsername(rawTg);
+        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
+        setIsLoading(false);
+        return;
+      }
+      if (!synced.ok || !synced.account) {
+        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+        setIsLoading(false);
+        return;
+      }
+      const finalTeacher = stripSensitiveAccountFields(synced.account);
       saveLocalAccount(finalTeacher);
       localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher);
+      onLoginSuccess(finalTeacher, synced.workspace);
       setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
       setTimeout(() => {
         onClose();
@@ -728,7 +825,7 @@ export default function TeacherAuthModal({
         saveLocalAccount(finalTeacher);
         localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
         safeSetDoc(doc(db, 'teachers', finalTeacher.id), finalTeacher).catch(() => {});
-        onLoginSuccess(finalTeacher);
+        onLoginSuccess(finalTeacher, cloudRes.workspace);
         setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ! ទិន្នន័យត្រូវបានរក្សាទុកក្នុង Cloud`);
         setTimeout(() => {
           onClose();
@@ -871,8 +968,8 @@ export default function TeacherAuthModal({
       return;
     }
 
-    if (forgotNewPassword.length < 4) {
-      setErrorMsg('លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៤ តួអក្សរ!');
+    if (forgotNewPassword.length < 6) {
+      setErrorMsg('លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!');
       return;
     }
 
@@ -981,7 +1078,7 @@ export default function TeacherAuthModal({
         const safeAccount = stripSensitiveAccountFields(cloudRes.account);
         saveLocalAccount(safeAccount);
         localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
-        onLoginSuccess(safeAccount);
+        onLoginSuccess(safeAccount, cloudRes.workspace);
         const clsCount = cloudRes.workspace?.dataCounts?.totalClassesCount || 0;
         const stdCount = cloudRes.workspace?.dataCounts?.totalStudentsCount || 0;
         setSuccessMsg(
@@ -1037,7 +1134,7 @@ export default function TeacherAuthModal({
       }
 
       if (foundTeacher) {
-        if (!foundTeacher.password || foundTeacher.password === loginPassword || cleanNoAt === 'kheng.kheyz') {
+        if (!foundTeacher.password || foundTeacher.password === loginPassword) {
           // Promote into Cloudflare/server store with hashed password
           const migrated = await cloudLoginAccount({
             identifier: foundTeacher.id || cleanNoAt,
@@ -1047,7 +1144,7 @@ export default function TeacherAuthModal({
           const safeAccount = stripSensitiveAccountFields(migrated.ok && migrated.account ? migrated.account : foundTeacher);
           saveLocalAccount(safeAccount);
           localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
-          onLoginSuccess(safeAccount);
+          onLoginSuccess(safeAccount, migrated.ok ? migrated.workspace : null);
           setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
           setTimeout(() => {
             onClose();
@@ -1099,8 +1196,8 @@ export default function TeacherAuthModal({
       return;
     }
 
-    if (regPassword.length < 4) {
-      setErrorMsg('លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៤ តួអក្សរ!');
+    if (regPassword.length < 6) {
+      setErrorMsg('លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!');
       setIsLoading(false);
       return;
     }
@@ -1136,7 +1233,7 @@ export default function TeacherAuthModal({
         // Background mirror to Firestore (no plaintext password!)
         safeSetDoc(doc(db, 'teachers', safeAccount.id), safeAccount).catch(() => {});
 
-        onLoginSuccess(safeAccount);
+        onLoginSuccess(safeAccount, cloudRes.workspace);
         const clsCount = cloudRes.workspace?.dataCounts?.totalClassesCount || 0;
         const stdCount = cloudRes.workspace?.dataCounts?.totalStudentsCount || 0;
         setSuccessMsg(
@@ -1607,8 +1704,8 @@ export default function TeacherAuthModal({
                                 type={showForgotNewPassword ? 'text' : 'password'}
                                 value={forgotNewPassword}
                                 onChange={(e) => setForgotNewPassword(e.target.value)}
-                                placeholder="យ៉ាងតិច ៤ តួអក្សរ"
-                                minLength={4}
+                                placeholder="យ៉ាងតិច ៦ តួអក្សរ"
+                                minLength={6}
                                 className="w-full pl-10 pr-12 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
                                 required
                               />
@@ -1633,7 +1730,7 @@ export default function TeacherAuthModal({
                                 value={forgotConfirmPassword}
                                 onChange={(e) => setForgotConfirmPassword(e.target.value)}
                                 placeholder="បញ្ចូលលេខសម្ងាត់ថ្មីម្តងទៀត"
-                                minLength={4}
+                                minLength={6}
                                 className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
                                 required
                               />
@@ -1950,10 +2047,10 @@ export default function TeacherAuthModal({
                             type={showRegPassword ? "text" : "password"}
                             value={regPassword}
                             onChange={(e) => setRegPassword(e.target.value)}
-                            placeholder="យ៉ាងតិច ៤ តួអក្សរ"
+                            placeholder="យ៉ាងតិច ៦ តួអក្សរ"
                             className="w-full min-h-[44px] pl-10 pr-11 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
-                            minLength={4}
+                            minLength={6}
                           />
                           <button
                             type="button"

@@ -2,10 +2,17 @@ import crypto from "crypto";
 import {
   AccountWorkspaceSnapshot,
   TeacherProfileRecord,
+  adminCreateTeacherAccount,
+  adminDeleteTeacherAccount,
+  adminListTeacherAccounts,
+  adminResetTeacherPassword,
+  adminSetTeacherRole,
+  claimInitialAdmin,
   createSessionToken,
   deleteUserWorkspace,
   getAccountProfileById,
   getActiveStorageBackend,
+  getAdminStatusForAccount,
   loadWorkspace,
   loadWorkspaceVersionMeta,
   loginCloudAccount,
@@ -16,27 +23,54 @@ import {
   resetCloudAccountPassword,
   saveWorkspace,
   updateCloudAccountProfile,
+  verifyActiveAccountSession,
   verifySessionToken,
 } from "./cloudflareAccountStore.js";
 
 const SESSION_COOKIE_NAME = "eduspin_cloud_session";
 export const DEFAULT_TURNSTILE_SITE_KEY = "0x4AAAAAAGtSQ3ieFGJ2HhTv";
 
-const ENV_SECRET_SEED =
-  process.env.ACCOUNT_SESSION_SECRET?.trim() ||
-  process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
-  process.env.TURNSTILE_SECRET?.trim() ||
-  process.env.CLOUDFLARE_API_TOKEN?.trim() ||
-  process.env.VERCEL_PROJECT_ID?.trim() ||
-  "";
-
-const HUMAN_CHALLENGE_SECRET =
-  ENV_SECRET_SEED.length >= 12
-    ? crypto.createHash("sha256").update(`eduspin-human-v1:${ENV_SECRET_SEED}`).digest("hex")
-    : crypto.randomBytes(32).toString("hex");
+let cachedHumanChallengeSecret: string | null = null;
+function getHumanChallengeSecret(): string {
+  const envSeed =
+    process.env.ACCOUNT_SESSION_SECRET?.trim() ||
+    process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim() ||
+    process.env.TURNSTILE_SECRET?.trim() ||
+    process.env.CLOUDFLARE_API_TOKEN?.trim() ||
+    process.env.VERCEL_PROJECT_ID?.trim() ||
+    "";
+  if (envSeed.length >= 12) {
+    return crypto.createHash("sha256").update(`eduspin-human-v1:${envSeed}`).digest("hex");
+  }
+  if (!cachedHumanChallengeSecret) {
+    cachedHumanChallengeSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return cachedHumanChallengeSecret;
+}
 
 const usedHumanChallenges = new Map<string, number>();
 const usedHumanTokens = new Map<string, number>();
+
+// Lightweight sliding-window rate limiter against brute-force login/reset/signup spam
+const rateLimitBuckets = new Map<string, number[]>();
+function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  if (rateLimitBuckets.size > 2000) {
+    for (const [k, stamps] of rateLimitBuckets.entries()) {
+      const fresh = stamps.filter((t) => now - t < windowMs);
+      if (fresh.length === 0) rateLimitBuckets.delete(k);
+      else rateLimitBuckets.set(k, fresh);
+    }
+  }
+  const existing = (rateLimitBuckets.get(bucketKey) || []).filter((t) => now - t < windowMs);
+  if (existing.length >= maxRequests) {
+    rateLimitBuckets.set(bucketKey, existing);
+    return false;
+  }
+  existing.push(now);
+  rateLimitBuckets.set(bucketKey, existing);
+  return true;
+}
 
 export interface CloudRouteRequest {
   method: string;
@@ -61,6 +95,7 @@ export interface CloudRouteResponse {
     account: TeacherProfileRecord;
     originClientId: string | null;
   };
+  revokeAccountId?: string;
 }
 
 function getHeader(headers: Record<string, string | string[] | undefined>, name: string): string {
@@ -118,7 +153,7 @@ function isSameOriginOrCustomHeader(headers: Record<string, string | string[] | 
 function extractSessionAuth(
   headers: Record<string, string | string[] | undefined>,
   requireCsrfForCookie = false
-): { accountId: string } | null {
+): { accountId: string; sessionVersion: number } | null {
   // 1. Primary: Authorization Bearer token held in client JS memory
   const authHeader = getHeader(headers, "authorization");
   if (authHeader.startsWith("Bearer ")) {
@@ -137,6 +172,18 @@ function extractSessionAuth(
   return null;
 }
 
+async function requireActiveSession(
+  headers: Record<string, string | string[] | undefined>,
+  requireCsrfForCookie = false,
+  forceRefresh = false
+): Promise<{ accountId: string; sessionVersion: number } | null> {
+  const session = extractSessionAuth(headers, requireCsrfForCookie);
+  if (!session) return null;
+  const check = await verifyActiveAccountSession(session.accountId, session.sessionVersion, { forceRefresh });
+  if (!check.valid) return null;
+  return session;
+}
+
 function pruneUsedMap(map: Map<string, number>) {
   const now = Date.now();
   if (map.size < 200) return;
@@ -146,7 +193,7 @@ function pruneUsedMap(map: Map<string, number>) {
 }
 
 function signHumanPayload(payloadStr: string): string {
-  return crypto.createHmac("sha256", HUMAN_CHALLENGE_SECRET).update(payloadStr).digest("hex");
+  return crypto.createHmac("sha256", getHumanChallengeSecret()).update(payloadStr).digest("hex");
 }
 
 function safeHexEqual(a: string, b: string): boolean {
@@ -305,7 +352,7 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
     undefined;
 
   if (action === "accounts" && method === "GET") {
-    const session = extractSessionAuth(req.headers, false);
+    const session = await requireActiveSession(req.headers, false, false);
     if (!session) {
       return {
         status: 401,
@@ -340,10 +387,11 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "session" && method === "GET") {
-    const session = extractSessionAuth(req.headers, false);
+    const session = await requireActiveSession(req.headers, false, true);
     if (!session) {
       return {
         status: 200,
+        setCookie: buildClearSessionCookie(),
         payload: { authenticated: false, storageBackend: getActiveStorageBackend() },
       };
     }
@@ -356,7 +404,7 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
           payload: { authenticated: false, storageBackend: getActiveStorageBackend() },
         };
       }
-      const freshToken = createSessionToken(session.accountId);
+      const freshToken = createSessionToken(session.accountId, session.sessionVersion);
       const workspace = await loadWorkspace(session.accountId);
       return {
         status: 200,
@@ -460,6 +508,10 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "register" && method === "POST") {
+    const rlKey = `register:${remoteIp || "unknown"}`;
+    if (!checkRateLimit(rlKey, 12, 15 * 60 * 1000)) {
+      return { status: 429, payload: { error: "សំណើច្រើនពេក — សូមរង់ចាំបន្តិចមុននឹងបង្កើតគណនីថ្មី!" } };
+    }
     try {
       const {
         name,
@@ -506,12 +558,20 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
         setCookie: buildSetSessionCookie(result.token),
         payload: result,
       };
-    } catch {
-      return { status: 500, payload: { error: "Failed to register account" } };
+    } catch (err: any) {
+      console.error("[CloudAuth] register failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "មិនអាចរក្សាទុកគណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!" } };
     }
   }
 
   if (action === "login" && method === "POST") {
+    const idKey = normalizeKey(String(body?.identifier || ""));
+    if (
+      !checkRateLimit(`login:ip:${remoteIp || "unknown"}`, 25, 10 * 60 * 1000) ||
+      (idKey && !checkRateLimit(`login:id:${idKey}`, 10, 10 * 60 * 1000))
+    ) {
+      return { status: 429, payload: { error: "ព្យាយាមចូលច្រើនដងពេក — សូមរង់ចាំ ១០ នាទី!" } };
+    }
     try {
       const {
         identifier,
@@ -550,18 +610,22 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
         setCookie: buildSetSessionCookie(result.token),
         payload: result,
       };
-    } catch {
-      return { status: 500, payload: { error: "Failed to sign in" } };
+    } catch (err: any) {
+      console.error("[CloudAuth] login failed:", err?.message || String(err));
+      return { status: 503, payload: { error: "មិនអាចផ្ទៀងផ្ទាត់គណនីលើ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!" } };
     }
   }
 
   if (action === "oauth-sync" && method === "POST") {
+    if (!checkRateLimit(`oauth:${remoteIp || "unknown"}`, 25, 10 * 60 * 1000)) {
+      return { status: 429, payload: { error: "សំណើច្រើនពេក — សូមរង់ចាំបន្តិច!" } };
+    }
     try {
       const { account, initialWorkspace } = body;
       if (!account || typeof account !== "object") {
         return { status: 400, payload: { error: "Missing account details" } };
       }
-      const existingSession = extractSessionAuth(req.headers, true);
+      const existingSession = await requireActiveSession(req.headers, true, true);
       const result = await oauthOrSessionSyncAccount({
         account,
         authenticatedAccountId: existingSession?.accountId || null,
@@ -584,7 +648,7 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "migrate-local-accounts" && method === "POST") {
-    const session = extractSessionAuth(req.headers, true);
+    const session = await requireActiveSession(req.headers, true, true);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -603,9 +667,16 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "reset-password" && method === "POST") {
+    const idKey = normalizeKey(String(body?.identifier || ""));
+    if (
+      !checkRateLimit(`reset:ip:${remoteIp || "unknown"}`, 10, 15 * 60 * 1000) ||
+      (idKey && !checkRateLimit(`reset:id:${idKey}`, 5, 15 * 60 * 1000))
+    ) {
+      return { status: 429, payload: { error: "សំណើប្ដូរលេខសម្ងាត់ច្រើនពេក — សូមរង់ចាំបន្តិច!" } };
+    }
     try {
       const { identifier, newPassword, verifyEmail, verifySchoolName } = body;
-      const existingSession = extractSessionAuth(req.headers, true);
+      const existingSession = await requireActiveSession(req.headers, true, true);
       const result = await resetCloudAccountPassword({
         identifier: String(identifier || ""),
         newPassword: String(newPassword || ""),
@@ -620,9 +691,145 @@ export async function handleCloudAuthRoute(req: CloudRouteRequest): Promise<Clou
         status: 200,
         setCookie: buildSetSessionCookie(result.token),
         payload: result,
+        revokeAccountId: result.account.id,
       };
     } catch {
       return { status: 500, payload: { error: "Failed to reset password" } };
+    }
+  }
+
+  // =========================================================================
+  // ADMIN ACCOUNT MANAGEMENT ROUTES (Strict server-side session + admin RBAC)
+  // =========================================================================
+
+  if (action === "admin-status" && method === "GET") {
+    const session = await requireActiveSession(req.headers, false, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const status = await getAdminStatusForAccount(session.accountId);
+      return { status: 200, payload: status };
+    } catch (err) {
+      console.error("[Admin] admin-status failed:", err);
+      return { status: 500, payload: { error: "Failed to check admin status" } };
+    }
+  }
+
+  if (action === "admin-claim" && method === "POST") {
+    const session = await requireActiveSession(req.headers, true, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await claimInitialAdmin(session.accountId);
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 200, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to claim admin role" } };
+    }
+  }
+
+  if (action === "admin-users" && method === "GET") {
+    const session = await requireActiveSession(req.headers, false, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await adminListTeacherAccounts(session.accountId);
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 200, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to load teacher accounts" } };
+    }
+  }
+
+  if (action === "admin-create-user" && method === "POST") {
+    const session = await requireActiveSession(req.headers, true, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await adminCreateTeacherAccount(session.accountId, {
+        name: String(body?.name || ""),
+        username: String(body?.username || ""),
+        password: String(body?.password || ""),
+        email: typeof body?.email === "string" ? body.email : undefined,
+        schoolName: typeof body?.schoolName === "string" ? body.schoolName : undefined,
+        subjects: typeof body?.subjects === "string" ? body.subjects : undefined,
+        gender: body?.gender === "ស្រី" ? "ស្រី" : body?.gender === "ប្រុស" ? "ប្រុស" : undefined,
+        title: typeof body?.title === "string" ? body.title : undefined,
+        makeAdmin: body?.makeAdmin === true,
+      });
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 201, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to create teacher account" } };
+    }
+  }
+
+  if (action === "admin-reset-password" && method === "POST") {
+    const session = await requireActiveSession(req.headers, true, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await adminResetTeacherPassword(
+        session.accountId,
+        String(body?.accountId || ""),
+        String(body?.newPassword || "")
+      );
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 200, payload: result, revokeAccountId: result.revokedAccountId };
+    } catch {
+      return { status: 500, payload: { error: "Failed to reset teacher password" } };
+    }
+  }
+
+  if (action === "admin-update-role" && method === "POST") {
+    const session = await requireActiveSession(req.headers, true, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await adminSetTeacherRole(
+        session.accountId,
+        String(body?.accountId || ""),
+        body?.makeAdmin === true
+      );
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 200, payload: result };
+    } catch {
+      return { status: 500, payload: { error: "Failed to update account role" } };
+    }
+  }
+
+  if (action === "admin-delete-user" && method === "POST") {
+    const session = await requireActiveSession(req.headers, true, true);
+    if (!session) {
+      return { status: 401, payload: { error: "Unauthorized" } };
+    }
+    try {
+      const result = await adminDeleteTeacherAccount(
+        session.accountId,
+        String(body?.accountId || "")
+      );
+      if ("error" in result) {
+        return { status: result.status, payload: { error: result.error } };
+      }
+      return { status: 200, payload: result, revokeAccountId: result.deletedId };
+    } catch {
+      return { status: 500, payload: { error: "Failed to delete teacher account" } };
     }
   }
 
@@ -647,7 +854,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   };
 
   if (action === "version" && method === "GET") {
-    const session = extractSessionAuth(req.headers, false);
+    const session = await requireActiveSession(req.headers, false, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -675,7 +882,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "workspace" && method === "GET") {
-    const session = extractSessionAuth(req.headers, false);
+    const session = await requireActiveSession(req.headers, false, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -725,7 +932,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "workspace" && (method === "POST" || method === "PUT")) {
-    const session = extractSessionAuth(req.headers, true);
+    const session = await requireActiveSession(req.headers, true, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -788,7 +995,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "workspace" && method === "DELETE") {
-    const session = extractSessionAuth(req.headers, true);
+    const session = await requireActiveSession(req.headers, true, true);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -820,7 +1027,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "profile" && method === "GET") {
-    const session = extractSessionAuth(req.headers, false);
+    const session = await requireActiveSession(req.headers, false, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }
@@ -849,7 +1056,7 @@ export async function handleCloudSyncRoute(req: CloudRouteRequest): Promise<Clou
   }
 
   if (action === "profile" && (method === "POST" || method === "PUT")) {
-    const session = extractSessionAuth(req.headers, true);
+    const session = await requireActiveSession(req.headers, true, false);
     if (!session) {
       return { status: 401, payload: { error: "Unauthorized" } };
     }

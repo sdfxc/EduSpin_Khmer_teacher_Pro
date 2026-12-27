@@ -6,6 +6,7 @@ import {
   getAccountProfileById,
   loadWorkspace,
   normalizeKey,
+  verifyActiveAccountSession,
   verifySessionToken,
 } from "./cloudflareAccountStore.js";
 
@@ -150,8 +151,20 @@ export function broadcastProfileUpdate(
   });
 }
 
+export function disconnectAccountSockets(accountId: string) {
+  const normalizedId = normalizeKey(accountId);
+  const room = accountRooms.get(normalizedId);
+  if (!room) return;
+  room.forEach((client) => {
+    try {
+      client.ws.close(1008, "Session revoked");
+    } catch {}
+  });
+  accountRooms.delete(normalizedId);
+}
+
 export function attachAccountRealtimeSyncServer(httpServer: HttpServer) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket, head) => {
     try {
@@ -175,6 +188,14 @@ export function attachAccountRealtimeSyncServer(httpServer: HttpServer) {
     const verified = verifySessionToken(queryToken) || verifySessionToken(cookieToken);
 
     if (!verified?.accountId) {
+      ws.close(1008, "Unauthorized");
+      return;
+    }
+
+    const activeCheck = await verifyActiveAccountSession(verified.accountId, verified.sessionVersion, {
+      forceRefresh: true,
+    });
+    if (!activeCheck.valid) {
       ws.close(1008, "Unauthorized");
       return;
     }

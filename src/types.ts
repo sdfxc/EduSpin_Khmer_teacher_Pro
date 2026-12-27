@@ -131,6 +131,7 @@ export interface TeacherAccount {
   title?: 'លោកគ្រូ' | 'អ្នកគ្រូ';
   preferences?: TeacherPreferences;
   profileUpdatedAt?: number;
+  isAdmin?: boolean;
 }
 
 export interface GroupMember extends Student {

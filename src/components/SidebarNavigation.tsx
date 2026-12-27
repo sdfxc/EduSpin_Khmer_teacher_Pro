@@ -6,6 +6,8 @@ import {
   LayoutGrid,
   GraduationCap,
   Settings,
+  ShieldCheck,
+  Crown,
   LogOut,
   LogIn,
   User,
@@ -47,6 +49,9 @@ interface SidebarNavigationProps {
   onAddClass: () => void;
   onOpenProfile: () => void;
   onOpenSettings: () => void;
+  onOpenAdmin?: () => void;
+  showAdminButton?: boolean;
+  cloudSessionNeedsReauth?: boolean;
   onLogout: () => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
   isCollapsed: boolean;
@@ -73,6 +78,9 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
   onAddClass,
   onOpenProfile,
   onOpenSettings,
+  onOpenAdmin,
+  showAdminButton = false,
+  cloudSessionNeedsReauth = false,
   onLogout,
   onOpenAuth,
   isCollapsed,
@@ -275,11 +283,25 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                 className="min-w-0 flex-1 text-left cursor-pointer hover:opacity-90 transition-opacity focus:outline-none"
                 title={language === 'km' ? 'កែប្រែព័ត៌មាន Profile' : 'Edit profile details'}
               >
-                <div className="text-[13px] font-bold text-white truncate leading-snug">
-                  {teacher.name}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[13px] font-bold text-white truncate leading-snug">
+                    {teacher.name}
+                  </span>
                 </div>
-                <div className="text-[11px] font-medium text-white/75 truncate leading-tight mt-0.5">
-                  {teacher.subjects || teacher.role || (language === 'km' ? 'គ្រូបង្រៀន' : 'Teacher')}
+                <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                  {teacher.isAdmin ? (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9.5px] font-bold bg-amber-400/20 text-amber-200 border border-amber-300/35 shrink-0 leading-tight">
+                      <Crown className="w-2.5 h-2.5 shrink-0" />
+                      Admin
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center px-1.5 py-px rounded text-[9.5px] font-semibold bg-white/15 text-white/85 border border-white/20 shrink-0 leading-tight">
+                      {language === 'km' ? 'គ្រូ (User)' : 'User'}
+                    </span>
+                  )}
+                  <span className="text-[10.5px] font-medium text-white/70 truncate leading-tight">
+                    {teacher.subjects || teacher.role || (language === 'km' ? 'គ្រូបង្រៀន' : 'Teacher')}
+                  </span>
                 </div>
               </button>
             )}
@@ -597,6 +619,48 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
           collapsedMode ? 'px-2.5 py-3' : 'px-3.5 py-3'
         }`}
       >
+        {teacher && showAdminButton && onOpenAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAdmin();
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className={`w-full rounded-xl flex items-center text-amber-200 hover:text-white bg-white/10 hover:bg-white/20 border border-white/15 transition-colors cursor-pointer font-bold ${
+              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+            }`}
+            title={language === 'km' ? 'គ្រប់គ្រងគណនី (Admin)' : 'Admin Accounts'}
+          >
+            <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
+            {!collapsedMode && (
+              <span className="text-[13px] whitespace-nowrap truncate">
+                {language === 'km' ? 'គ្រប់គ្រងគណនី (Admin)' : 'Admin Accounts'}
+              </span>
+            )}
+          </button>
+        )}
+
+        {teacher && !showAdminButton && cloudSessionNeedsReauth && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAuth('login');
+              if (isMobileDrawer) onCloseMobile();
+            }}
+            className={`w-full rounded-xl flex items-center text-amber-200 hover:text-white bg-amber-500/15 hover:bg-amber-500/25 border border-amber-300/30 transition-colors cursor-pointer font-bold ${
+              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+            }`}
+            title={language === 'km' ? 'ចូលគណនី Cloud ឡើងវិញដើម្បីបើកសិទ្ធិ Admin' : 'Sign in to Cloud to unlock Admin'}
+          >
+            <LogIn className="w-4.5 h-4.5 shrink-0" />
+            {!collapsedMode && (
+              <span className="text-[12.5px] whitespace-nowrap truncate">
+                {language === 'km' ? 'ចូលគណនីឡើងវិញ (Admin)' : 'Sign in (Admin/Cloud)'}
+              </span>
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => {

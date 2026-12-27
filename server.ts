@@ -1,7 +1,7 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import fs from "fs";
-import dotenv from "dotenv";
 import {
   handleGenerateQuestions,
   handleGenerateLessonPlan,
@@ -22,13 +22,12 @@ import {
   attachAccountRealtimeSyncServer,
   broadcastProfileUpdate,
   broadcastWorkspaceUpdate,
+  disconnectAccountSockets,
 } from "./server/accountRealtimeSync.js";
 import {
   handleCloudAuthRoute,
   handleCloudSyncRoute,
 } from "./server/cloudAuthRoutes.js";
-
-dotenv.config();
 
 const app = express();
 const PORT = 3000;
@@ -36,6 +35,15 @@ const PORT = 3000;
 // Health check routes for Cloud Run deployment health checks & uptime monitors
 app.get(["/api/health", "/health", "/_health", "/_ah/health", "/healthz"], (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+});
+
+// Standard security headers (X-Frame-Options omitted for iframe preview compatibility)
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
+  next();
 });
 
 // Force JSON parsing with increased payload limits for images and PDFs
@@ -66,7 +74,14 @@ app.post("/api/generate-lesson-article", async (req, res) => {
 
 app.use("/api/study-game", (req, res, next) => {
   const origin = req.headers.origin;
-  if (origin) {
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase();
+  let sameHost = false;
+  if (origin && host) {
+    try {
+      sameHost = new URL(origin).host.toLowerCase() === host;
+    } catch {}
+  }
+  if (sameHost && origin) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
@@ -178,6 +193,9 @@ app.all("/api/cloud-auth/:action", async (req, res) => {
     });
     if (result.setCookie) {
       res.setHeader("Set-Cookie", result.setCookie);
+    }
+    if (result.revokeAccountId) {
+      disconnectAccountSockets(result.revokeAccountId);
     }
     return res.status(result.status).json(result.payload);
   } catch (err: any) {
