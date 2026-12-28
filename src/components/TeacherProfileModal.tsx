@@ -32,7 +32,7 @@ import {
   collectFullLocalWorkspace,
   getLastCloudSyncStatus,
   SavedAccountDataCounts,
-} from '../lib/cloudflareAccountClient';
+} from '../lib/cloudAccountClient';
 import { compressAndResizeImage } from '../lib/imageUtils';
 import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, NO_SCHOOL_LOGO, isLegacySchoolLogoUrl } from '../lib/driveUtils';
 import { useImageDropAndPaste } from '../lib/useImageDropAndPaste';
@@ -346,14 +346,14 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
       // 2. Immediately update parent state so UI reacts instantly
       onUpdateTeacher(updatedTeacher);
 
-      // 3. Persist profile + full workspace to Cloudflare / Server account store BEFORE closing
+      // 3. Persist profile + full workspace to Firebase Cloud BEFORE closing
       // so refreshing immediately or signing in on another device always shows the saved photo & logo
       let cloudProfileOk = false;
       let cloudWorkspaceOk = false;
       const syncPromise = Promise.allSettled([
-        cloudSaveTeacherProfile(updatedTeacher, { keepalive: true }).then((ok) => {
-          cloudProfileOk = ok;
-          return ok;
+        cloudSaveTeacherProfile(updatedTeacher, { keepalive: true }).then((res) => {
+          cloudProfileOk = res.ok;
+          return res.ok;
         }),
         cloudSaveWorkspace(updatedTeacher, undefined, { keepalive: true }).then((res) => {
           cloudWorkspaceOk = res.ok;

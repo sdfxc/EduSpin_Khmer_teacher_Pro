@@ -52,7 +52,7 @@ export function compressAndResizeImage(
         const encodeWithCap = (mime: 'image/webp' | 'image/jpeg', startQuality: number): string => {
           let q = startQuality;
           let out = canvas.toDataURL(mime, q);
-          // Keep payload compact (< 110KB base64) for localStorage & Cloudflare D1 SQL reliability
+          // Keep payload compact (< 110KB base64) for localStorage & Firestore reliability
           while (out.length > 110_000 && q > 0.45) {
             q = Math.max(0.45, Number((q - 0.1).toFixed(2)));
             out = canvas.toDataURL(mime, q);

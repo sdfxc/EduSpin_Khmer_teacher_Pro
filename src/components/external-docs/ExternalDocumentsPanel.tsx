@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { ExternalPdfDoc, ExternalPowerPointDoc } from '../../types/externalDocs';
 import PdfManager from './PdfManager';
 import PowerPointManager from './PowerPointManager';
-import { db, safeGetDoc, safeSetDoc, safeOnSnapshot } from '../../lib/firebase';
+import { auth, db, safeGetDoc, safeSetDoc, safeOnSnapshot } from '../../lib/firebase';
 import { saveFileToStorage } from '../../lib/fileStorage';
 import { doc } from 'firebase/firestore';
 import { TeacherAccount } from '../../types';
@@ -124,16 +124,15 @@ export default function ExternalDocumentsPanel({
       }
     } catch {}
 
-    if (!db || !activeClassId) return;
+    const authedUid = auth.currentUser?.uid;
+    if (!db || !activeClassId || !authedUid) return;
 
     // 2. Real-Time Cloud Synchronization across devices
     let unsubPdf: (() => void) | null = null;
     let unsubPptx: (() => void) | null = null;
 
     try {
-      const pdfDocRef = teacher?.id 
-        ? doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'externalDocs', 'pdf')
-        : doc(db, 'external_docs', `pdf_${activeClassId}`);
+      const pdfDocRef = doc(db, 'teachers', authedUid, 'classes', activeClassId, 'externalDocs', 'pdf');
 
       unsubPdf = safeOnSnapshot(pdfDocRef, (pdfSnap: any) => {
         if (isSubscribed && pdfSnap && pdfSnap.exists && pdfSnap.exists()) {
@@ -150,9 +149,7 @@ export default function ExternalDocumentsPanel({
         console.warn('Notice: External PDF docs sync notice:', err);
       });
 
-      const pptxDocRef = teacher?.id
-        ? doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'externalDocs', 'pptx')
-        : doc(db, 'external_docs', `pptx_${activeClassId}`);
+      const pptxDocRef = doc(db, 'teachers', authedUid, 'classes', activeClassId, 'externalDocs', 'pptx');
 
       unsubPptx = safeOnSnapshot(pptxDocRef, (pptxSnap: any) => {
         if (isSubscribed && pptxSnap && pptxSnap.exists && pptxSnap.exists()) {
@@ -190,15 +187,16 @@ export default function ExternalDocumentsPanel({
       console.warn('LocalStorage save failed:', e);
     }
 
-    if (db && activeClassId) {
-      if (teacher?.id) {
-        safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'externalDocs', 'pdf'), {
-          classId: activeClassId,
-          docs: sanitized,
-          updatedAt: Date.now(),
-        }).catch(() => {});
-      }
+    const authedUid = auth.currentUser?.uid;
+    if (db && activeClassId && authedUid) {
+      safeSetDoc(doc(db, 'teachers', authedUid, 'classes', activeClassId, 'externalDocs', 'pdf'), {
+        ownerId: authedUid,
+        classId: activeClassId,
+        docs: sanitized,
+        updatedAt: Date.now(),
+      }).catch(() => {});
       safeSetDoc(doc(db, 'external_docs', `pdf_${activeClassId}`), {
+        ownerId: authedUid,
         classId: activeClassId,
         docs: sanitized,
         updatedAt: Date.now(),
@@ -216,15 +214,16 @@ export default function ExternalDocumentsPanel({
       console.warn('LocalStorage save failed:', e);
     }
 
-    if (db && activeClassId) {
-      if (teacher?.id) {
-        safeSetDoc(doc(db, 'teachers', teacher.id, 'classes', activeClassId, 'externalDocs', 'pptx'), {
-          classId: activeClassId,
-          docs: sanitized,
-          updatedAt: Date.now(),
-        }).catch(() => {});
-      }
+    const authedUid = auth.currentUser?.uid;
+    if (db && activeClassId && authedUid) {
+      safeSetDoc(doc(db, 'teachers', authedUid, 'classes', activeClassId, 'externalDocs', 'pptx'), {
+        ownerId: authedUid,
+        classId: activeClassId,
+        docs: sanitized,
+        updatedAt: Date.now(),
+      }).catch(() => {});
       safeSetDoc(doc(db, 'external_docs', `pptx_${activeClassId}`), {
+        ownerId: authedUid,
         classId: activeClassId,
         docs: sanitized,
         updatedAt: Date.now(),

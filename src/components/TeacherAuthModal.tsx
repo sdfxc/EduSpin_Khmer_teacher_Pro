@@ -24,38 +24,24 @@ import {
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
 import { doc } from 'firebase/firestore';
-import { 
-  db, 
-  auth, 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  FacebookAuthProvider, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword,
+import {
+  db,
+  auth,
+  signInWithPopup,
+  GoogleAuthProvider,
+  FacebookAuthProvider,
   sendPasswordResetEmail,
-  handleFirestoreError, 
-  OperationType, 
-  safeSetDoc, 
+  safeSetDoc,
   safeGetDoc,
-  safeGetDocs,
-  getDoc,
-  getDocs,
-  collection,
-  query,
-  where,
-  getLegacyFirestore
 } from '../lib/firebase';
 import {
   CloudWorkspacePayload,
-  cloudFetchPublicAccounts,
   cloudLoginAccount,
   cloudOAuthSyncAccount,
   cloudRegisterAccount,
-  cloudResetPassword,
   mergeTeacherProfiles,
   stripSensitiveAccountFields,
-} from '../lib/cloudflareAccountClient';
-import { CloudflareHumanVerifyWidget } from './CloudflareHumanVerifyWidget';
+} from '../lib/cloudAccountClient';
 import SovannaphumiLogo from './SovannaphumiLogo';
 
 interface TeacherAuthModalProps {
@@ -90,55 +76,19 @@ const TelegramIcon = () => (
 
 const LOCAL_ACCOUNTS_KEY = 'khmer_teacher_local_accounts';
 
-export const KNOWN_SYSTEM_ACCOUNTS: TeacherAccount[] = [
-  {
-    id: 'kheng.kheyz',
-    name: 'ខេង ឌី',
-    schoolName: 'សាលារៀនសុវណ្ណភូមិទីតាំងផ្សារដីហុយ',
-    username: 'kheng.kheyz',
-    email: 'khengkhey835@gmail.com',
-    subjects: 'រូបវិទ្យា',
-    gender: 'ប្រុស',
-    title: 'លោកគ្រូ',
-    authProvider: 'email'
-  },
-  {
-    id: 'Steve.job',
-    name: 'Steve job',
-    schoolName: 'PDH',
-    username: 'Steve.job',
-    email: 'steve.job@school.edu.kh',
-    subjects: 'រូបវិទ្យា',
-    gender: 'ប្រុស',
-    title: 'លោកគ្រូ',
-    authProvider: 'email'
-  }
-];
+export const KNOWN_SYSTEM_ACCOUNTS: TeacherAccount[] = [];
 
 function getLocalAccounts(): TeacherAccount[] {
   try {
     const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure known system accounts are present
-        const merged = [...parsed];
-        for (const sys of KNOWN_SYSTEM_ACCOUNTS) {
-          const sysU = sys.username?.toLowerCase().replace(/^@/, '');
-          const exists = merged.some(m => {
-            const mU = m.username?.toLowerCase().replace(/^@/, '');
-            const mId = m.id?.toLowerCase().replace(/^@/, '');
-            return mU === sysU || mId === sysU;
-          });
-          if (!exists) {
-            merged.push(sys);
-          }
-        }
-        return merged;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((a) => a && (a.username || a.id));
       }
     }
   } catch {}
-  return [...KNOWN_SYSTEM_ACCOUNTS];
+  return [];
 }
 
 function saveLocalAccount(account: TeacherAccount) {
@@ -175,41 +125,15 @@ export default function TeacherAuthModal({
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   // Forgot Password fields
-  const [forgotMethod, setForgotMethod] = useState<'username' | 'email'>('username');
-  const [forgotUsername, setForgotUsername] = useState('');
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotTeacherFound, setForgotTeacherFound] = useState<TeacherAccount | null>(null);
-  const [forgotNewPassword, setForgotNewPassword] = useState('');
-  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
-  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
-  const [forgotStep, setForgotStep] = useState<'search' | 'set_new_password'>('search');
-
-  const [humanVerifyToken, setHumanVerifyToken] = useState<string | null>(null);
-  const [humanVerifyError, setHumanVerifyError] = useState<boolean>(false);
-  const [humanResetSeq, setHumanResetSeq] = useState<number>(0);
 
   useEffect(() => {
     if (isOpen) {
       setIsLoginView(initialMode === 'login');
       setActiveSubModal('none');
-      setForgotStep('search');
-      setForgotTeacherFound(null);
-      setForgotNewPassword('');
-      setForgotConfirmPassword('');
-      setForgotUsername('');
       setForgotEmail('');
-      setHumanVerifyToken(null);
-      setHumanVerifyError(false);
-      setHumanResetSeq(prev => prev + 1);
     }
   }, [initialMode, isOpen]);
-
-  // Reset human verification widget cleanly when switching between Login / Sign Up / sub-modals
-  useEffect(() => {
-    setHumanVerifyToken(null);
-    setHumanVerifyError(false);
-    setHumanResetSeq(prev => prev + 1);
-  }, [isLoginView, activeSubModal]);
 
   // Standard Login fields
   const [loginUsername, setLoginUsername] = useState('');
@@ -220,7 +144,7 @@ export default function TeacherAuthModal({
   const [brokenAvatarIds, setBrokenAvatarIds] = useState<Record<string, boolean>>({});
   const usernameDropdownRef = useRef<HTMLDivElement>(null);
 
-  // Load saved teacher accounts & refresh profile avatars from Firestore when login modal opens
+  // Load non-sensitive previously used accounts on this device (no unauthenticated remote listing)
   useEffect(() => {
     if (!isOpen) {
       setShowUsernameSuggestions(false);
@@ -229,58 +153,6 @@ export default function TeacherAuthModal({
     const localAccs = getLocalAccounts().filter(a => a && (a.username || a.id));
     setSavedAccounts(localAccs);
     setBrokenAvatarIds({});
-
-    // Background-refresh accounts from Cloudflare/Server store + Firestore so accounts from other devices appear
-    let cancelled = false;
-    (async () => {
-      try {
-        const cloudList = await cloudFetchPublicAccounts();
-        if (!cancelled && cloudList && Array.isArray(cloudList.accounts) && cloudList.accounts.length > 0) {
-          setSavedAccounts(prev => {
-            const byKey = new Map<string, TeacherAccount>();
-            prev.forEach(acc => {
-              const key = (acc.username || acc.id || '').trim().toLowerCase().replace(/^@/, '');
-              if (key) byKey.set(key, acc);
-            });
-            cloudList.accounts.forEach(remote => {
-              const key = (remote.username || remote.id || '').trim().toLowerCase().replace(/^@/, '');
-              if (!key) return;
-              const existing = byKey.get(key);
-              byKey.set(key, existing ? { ...existing, ...remote } : remote);
-            });
-            return Array.from(byKey.values());
-          });
-        }
-      } catch {}
-
-      try {
-        const snap = await safeGetDocs(collection(db, 'teachers'));
-        if (cancelled || !snap || snap.empty) return;
-        const remoteMap = new Map<string, TeacherAccount>();
-        snap.forEach((d: any) => {
-          const data = d.data() as TeacherAccount;
-          if (!data) return;
-          const uKey = (data.username || data.id || d.id || '').trim().toLowerCase().replace(/^@/, '');
-          if (uKey) remoteMap.set(uKey, { ...data, id: data.id || d.id });
-        });
-        setSavedAccounts(prev =>
-          prev.map(acc => {
-            const key = (acc.username || acc.id || '').trim().toLowerCase().replace(/^@/, '');
-            const remote = remoteMap.get(key);
-            if (!remote) return acc;
-            return {
-              ...acc,
-              avatarUrl: remote.avatarUrl !== undefined ? remote.avatarUrl : acc.avatarUrl,
-              name: remote.name || acc.name,
-            };
-          })
-        );
-      } catch {}
-    })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [isOpen]);
 
   // Close username dropdown on outside click
@@ -329,18 +201,6 @@ export default function TeacherAuthModal({
   const [emailTeacherName, setEmailTeacherName] = useState('');
   const [emailSchoolName, setEmailSchoolName] = useState('សាលារៀនសុវណ្ណភូមិ');
 
-  // Google SubModal fields
-  const [googleEmail, setGoogleEmail] = useState('');
-  const [googleName, setGoogleName] = useState('');
-
-  // Facebook SubModal fields
-  const [facebookEmail, setFacebookEmail] = useState('');
-  const [facebookName, setFacebookName] = useState('');
-
-  // Telegram SubModal fields
-  const [telegramUsername, setTelegramUsername] = useState('');
-  const [telegramName, setTelegramName] = useState('');
-
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -366,46 +226,23 @@ export default function TeacherAuthModal({
 
       if (user) {
         const email = user.email || '';
-        const cleanId = email ? `email_${email.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : `google_${user.uid}`;
-        const teacherDocRef = doc(db, 'teachers', cleanId);
-        const teacherSnap = await safeGetDoc(teacherDocRef);
-
-        let teacherData: TeacherAccount;
-        if (teacherSnap.exists()) {
-          teacherData = teacherSnap.data() as TeacherAccount;
-        } else {
-          teacherData = {
-            id: cleanId,
-            name: user.displayName || 'លោកគ្រូ/អ្នកគ្រូ Google',
-            schoolName: 'សាលារៀនសុវណ្ណភូមិ',
-            username: email ? email.split('@')[0] : `google_${user.uid.slice(0, 6)}`,
-            email: email,
-            avatarUrl: user.photoURL || undefined,
-            authProvider: 'google'
-          };
-          safeSetDoc(teacherDocRef, teacherData).catch(() => {});
-        }
+        const teacherData: TeacherAccount = {
+          id: user.uid,
+          name: user.displayName || 'លោកគ្រូ/អ្នកគ្រូ Google',
+          schoolName: 'សាលារៀនសុវណ្ណភូមិ',
+          username: email ? email.split('@')[0] : `google_${user.uid.slice(0, 6)}`,
+          email,
+          avatarUrl: user.photoURL || undefined,
+          authProvider: 'google',
+        };
 
         const synced = await cloudOAuthSyncAccount(teacherData);
-        if (!synced.ok && synced.requiresPassword) {
-          auth.signOut().catch(() => {});
-          setIsLoginView(true);
-          setActiveSubModal('none');
-          if (email) setLoginUsername(email);
-          setErrorMsg(
-            synced.error ||
-              'អ៊ីមែលនេះមានគណនី Cloud ដែលការពារដោយលេខសម្ងាត់ — សូមបញ្ចូលលេខសម្ងាត់ដើម្បីភ្ជាប់ទិន្នន័យ!'
-          );
-          setIsLoading(false);
-          return;
-        }
         if (!synced.ok || !synced.account) {
-          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនី Google ទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនី Google ទៅ Firebase Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
           setIsLoading(false);
           return;
         }
         const finalTeacher = stripSensitiveAccountFields(synced.account);
-
         saveLocalAccount(finalTeacher);
         localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
         onLoginSuccess(finalTeacher, synced.workspace);
@@ -417,104 +254,17 @@ export default function TeacherAuthModal({
         return;
       }
     } catch (err: any) {
-      console.warn('Google Popup notice, opening account sync form:', err?.message);
-      setActiveSubModal('google');
-      setIsLoading(false);
-    }
-  };
-
-  const handleGoogleDirectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!googleEmail.trim()) {
-      setErrorMsg('សូមបំពេញ Email Google របស់អ្នក!');
-      return;
-    }
-    setIsLoading(true);
-    setErrorMsg('');
-
-    const cleanEmail = googleEmail.trim().toLowerCase();
-    const cleanId = `email_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-
-    try {
-      const teacherDocRef = doc(db, 'teachers', cleanId);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      let teacherData: TeacherAccount;
-      if (teacherSnap.exists()) {
-        teacherData = teacherSnap.data() as TeacherAccount;
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-closed-by-user') {
+        setErrorMsg('បានបិទផ្ទាំងចូល Google។ សូមចុចម្ដងទៀតប្រសិនបើចង់បន្ត។');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg('Domain នេះមិនទាន់ត្រូវបានអនុញ្ញាតក្នុង Firebase Console → Authentication → Authorized domains ទេ។');
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('សូមបើក Google Sign-In ក្នុង Firebase Console → Authentication → Sign-in method ជាមុនសិន។');
       } else {
-        teacherData = {
-          id: cleanId,
-          name: googleName.trim() || `លោកគ្រូ (${cleanEmail.split('@')[0]})`,
-          schoolName: '',
-          username: cleanEmail.split('@')[0],
-          email: cleanEmail,
-          authProvider: 'google'
-        };
-        safeSetDoc(teacherDocRef, teacherData).catch(() => {});
+        setErrorMsg(err?.message || 'មិនអាចចូលប្រើជាមួយ Google បានទេ។ សូមព្យាយាមម្ដងទៀត!');
       }
-
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        auth.signOut().catch(() => {});
-        setIsLoginView(true);
-        setActiveSubModal('none');
-        setLoginUsername(cleanEmail);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
-    } catch (err) {
-      console.warn('Google direct fallback:', err);
-      const teacherData: TeacherAccount = {
-        id: cleanId,
-        name: googleName.trim() || `លោកគ្រូ (${cleanEmail.split('@')[0]})`,
-        schoolName: '',
-        username: cleanEmail.split('@')[0],
-        email: cleanEmail,
-        authProvider: 'google'
-      };
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        auth.signOut().catch(() => {});
-        setIsLoginView(true);
-        setActiveSubModal('none');
-        setLoginUsername(cleanEmail);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Google Account (${cleanEmail}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
+      setIsLoading(false);
     }
   };
 
@@ -530,38 +280,19 @@ export default function TeacherAuthModal({
 
       if (user) {
         const email = user.email || '';
-        const cleanId = email ? `fb_${email.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : `fb_${user.uid}`;
-        const teacherDocRef = doc(db, 'teachers', cleanId);
-        const teacherSnap = await safeGetDoc(teacherDocRef);
-
-        let teacherData: TeacherAccount;
-        if (teacherSnap.exists()) {
-          teacherData = teacherSnap.data() as TeacherAccount;
-        } else {
-          teacherData = {
-            id: cleanId,
-            name: user.displayName || 'លោកគ្រូ/អ្នកគ្រូ Facebook',
-            schoolName: '',
-            username: email ? email.split('@')[0] : `fb_${user.uid.slice(0, 6)}`,
-            email: email,
-            avatarUrl: user.photoURL || undefined,
-            authProvider: 'facebook'
-          };
-          safeSetDoc(teacherDocRef, teacherData).catch(() => {});
-        }
+        const teacherData: TeacherAccount = {
+          id: user.uid,
+          name: user.displayName || 'លោកគ្រូ/អ្នកគ្រូ Facebook',
+          schoolName: '',
+          username: email ? email.split('@')[0] : `fb_${user.uid.slice(0, 6)}`,
+          email,
+          avatarUrl: user.photoURL || undefined,
+          authProvider: 'facebook',
+        };
 
         const synced = await cloudOAuthSyncAccount(teacherData);
-        if (!synced.ok && synced.requiresPassword) {
-          auth.signOut().catch(() => {});
-          setIsLoginView(true);
-          setActiveSubModal('none');
-          if (email) setLoginUsername(email);
-          setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ ដើម្បីចូលប្រើប្រាស់!');
-          setIsLoading(false);
-          return;
-        }
         if (!synced.ok || !synced.account) {
-          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
+          setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនី Facebook ទៅ Firebase Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
           setIsLoading(false);
           return;
         }
@@ -577,101 +308,15 @@ export default function TeacherAuthModal({
         return;
       }
     } catch (err: any) {
-      console.warn('Facebook Popup notice, opening account sync form:', err?.message);
-      setActiveSubModal('facebook');
-      setIsLoading(false);
-    }
-  };
-
-  const handleFacebookDirectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!facebookEmail.trim()) {
-      setErrorMsg('សូមបំពេញ ឈ្មោះគណនី ឬ Email Facebook របស់អ្នក!');
-      return;
-    }
-    setIsLoading(true);
-    setErrorMsg('');
-
-    const cleanInput = facebookEmail.trim().toLowerCase();
-    const cleanId = `fb_${cleanInput.replace(/[^a-z0-9]/g, '_')}`;
-
-    try {
-      const teacherDocRef = doc(db, 'teachers', cleanId);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      let teacherData: TeacherAccount;
-      if (teacherSnap.exists()) {
-        teacherData = teacherSnap.data() as TeacherAccount;
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-closed-by-user') {
+        setErrorMsg('បានបិទផ្ទាំងចូល Facebook។ សូមចុចម្ដងទៀតប្រសិនបើចង់បន្ត។');
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('សូមបើក Facebook Sign-In ក្នុង Firebase Console → Authentication → Sign-in method ជាមុនសិន។');
       } else {
-        teacherData = {
-          id: cleanId,
-          name: facebookName.trim() || `លោកគ្រូ/អ្នកគ្រូ Facebook (${cleanInput})`,
-          schoolName: '',
-          username: cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput,
-          email: cleanInput.includes('@') ? cleanInput : undefined,
-          authProvider: 'facebook'
-        };
-        safeSetDoc(teacherDocRef, teacherData).catch(() => {});
+        setErrorMsg(err?.message || 'មិនអាចចូលប្រើជាមួយ Facebook បានទេ។ សូមប្រើ Google ឬ Email/Username ជំនួសវិញ។');
       }
-
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        setActiveSubModal('none');
-        setIsLoginView(true);
-        setLoginUsername(cleanInput);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
-    } catch (err) {
-      console.warn('Facebook direct fallback:', err);
-      const teacherData: TeacherAccount = {
-        id: cleanId,
-        name: facebookName.trim() || `លោកគ្រូ/អ្នកគ្រូ Facebook (${cleanInput})`,
-        schoolName: '',
-        username: cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput,
-        email: cleanInput.includes('@') ? cleanInput : undefined,
-        authProvider: 'facebook'
-      };
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        setActiveSubModal('none');
-        setIsLoginView(true);
-        setLoginUsername(cleanInput);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Facebook Account (${cleanInput}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
+      setIsLoading(false);
     }
   };
 
@@ -682,98 +327,6 @@ export default function TeacherAuthModal({
     setActiveSubModal('telegram');
   };
 
-  const handleTelegramDirectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!telegramUsername.trim()) {
-      setErrorMsg('សូមបំពេញ Telegram Username (ឧ. @teacher_kh) ឬលេខទូរស័ព្ទ!');
-      return;
-    }
-    setIsLoading(true);
-    setErrorMsg('');
-
-    const rawTg = telegramUsername.trim().replace(/^@/, '').toLowerCase();
-    const cleanId = `tg_${rawTg.replace(/[^a-z0-9]/g, '_')}`;
-
-    try {
-      const teacherDocRef = doc(db, 'teachers', cleanId);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      let teacherData: TeacherAccount;
-      if (teacherSnap.exists()) {
-        teacherData = teacherSnap.data() as TeacherAccount;
-      } else {
-        teacherData = {
-          id: cleanId,
-          name: telegramName.trim() || `លោកគ្រូ Telegram (@${rawTg})`,
-          schoolName: '',
-          username: rawTg,
-          telegramUsername: `@${rawTg}`,
-          authProvider: 'telegram'
-        };
-        safeSetDoc(teacherDocRef, teacherData).catch(() => {});
-      }
-
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        setActiveSubModal('none');
-        setIsLoginView(true);
-        setLoginUsername(rawTg);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
-    } catch (err) {
-      console.warn('Telegram direct fallback:', err);
-      const teacherData: TeacherAccount = {
-        id: cleanId,
-        name: telegramName.trim() || `លោកគ្រូ Telegram (@${rawTg})`,
-        schoolName: '',
-        username: rawTg,
-        telegramUsername: `@${rawTg}`,
-        authProvider: 'telegram'
-      };
-      const synced = await cloudOAuthSyncAccount(teacherData);
-      if (!synced.ok && synced.requiresPassword) {
-        setActiveSubModal('none');
-        setIsLoginView(true);
-        setLoginUsername(rawTg);
-        setErrorMsg(synced.error || 'គណនីនេះត្រូវការលេខសម្ងាត់ — សូមបញ្ចូលឈ្មោះគណនី និងលេខសម្ងាត់ដើម្បីចូល!');
-        setIsLoading(false);
-        return;
-      }
-      if (!synced.ok || !synced.account) {
-        setErrorMsg(synced.error || 'មិនអាចភ្ជាប់គណនីទៅ Cloud បានទេ សូមព្យាយាមម្ដងទៀត!');
-        setIsLoading(false);
-        return;
-      }
-      const finalTeacher = stripSensitiveAccountFields(synced.account);
-      saveLocalAccount(finalTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-      onLoginSuccess(finalTeacher, synced.workspace);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Telegram Account (@${rawTg}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
-    }
-  };
-
   // ----------------------- EMAIL AUTHENTICATION -----------------------
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -781,33 +334,18 @@ export default function TeacherAuthModal({
       setErrorMsg('សូមបំពេញ អ៊ីមែល និងលេខសម្ងាត់!');
       return;
     }
-    if (!humanVerifyToken) {
-      setHumanVerifyError(true);
-      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលបន្ត!');
-      return;
-    }
     setIsLoading(true);
     setErrorMsg('');
-    setHumanVerifyError(false);
 
     const cleanEmail = emailAddress.trim().toLowerCase();
-    const cleanId = `email_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
 
     try {
-      // 1. Authenticate or register on Cloudflare/Server account store (password hashed with scrypt)
       let cloudRes = await cloudLoginAccount({
         identifier: cleanEmail,
         password: emailPassword,
-        humanToken: humanVerifyToken,
-        requireHumanVerify: true,
       });
 
-      if (!cloudRes.ok) {
-        if (cloudRes.error && cloudRes.error.includes('លេខសម្ងាត់មិនត្រឹមត្រូវ')) {
-          setErrorMsg(cloudRes.error);
-          setIsLoading(false);
-          return;
-        }
+      if (!cloudRes.ok && !isLoginView) {
         cloudRes = await cloudRegisterAccount({
           name: emailTeacherName.trim() || `លោកគ្រូ/អ្នកគ្រូ (${cleanEmail.split('@')[0]})`,
           schoolName: emailSchoolName.trim() || '',
@@ -815,8 +353,6 @@ export default function TeacherAuthModal({
           email: cleanEmail,
           password: emailPassword,
           authProvider: 'email',
-          humanToken: humanVerifyToken,
-          requireHumanVerify: true,
         });
       }
 
@@ -824,9 +360,8 @@ export default function TeacherAuthModal({
         const finalTeacher = stripSensitiveAccountFields(cloudRes.account);
         saveLocalAccount(finalTeacher);
         localStorage.setItem('logged_in_teacher', JSON.stringify(finalTeacher));
-        safeSetDoc(doc(db, 'teachers', finalTeacher.id), finalTeacher).catch(() => {});
         onLoginSuccess(finalTeacher, cloudRes.workspace);
-        setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ! ទិន្នន័យត្រូវបានរក្សាទុកក្នុង Cloud`);
+        setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ! ទិន្នន័យត្រូវបានរក្សាទុកក្នុង Firebase Cloud`);
         setTimeout(() => {
           onClose();
           setIsLoading(false);
@@ -835,195 +370,40 @@ export default function TeacherAuthModal({
         return;
       }
 
-      setErrorMsg(cloudRes.error || 'មិនអាចចូលប្រើប្រាស់តាម Email បានទេ។ សូមព្យាយាមម្ដងទៀត!');
+      setErrorMsg(cloudRes.error || 'មិនអាចចូលប្រើប្រាស់តាម Email បានទេ។ សូមពិនិត្យអ៊ីមែល និងលេខសម្ងាត់!');
       setIsLoading(false);
-    } catch (err) {
-      console.warn('Email auth fallback:', err);
-      const teacherData: TeacherAccount = {
-        id: cleanId,
-        name: emailTeacherName.trim() || `លោកគ្រូ/អ្នកគ្រូ (${cleanEmail.split('@')[0]})`,
-        schoolName: emailSchoolName.trim() || '',
-        username: cleanEmail.split('@')[0],
-        email: cleanEmail,
-        authProvider: 'email'
-      };
-      saveLocalAccount(teacherData);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(teacherData));
-      onLoginSuccess(teacherData);
-      setSuccessMsg(`ចូលប្រើប្រាស់ជាមួយ Email (${cleanEmail}) ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 600);
-    }
-  };
-
-  // ----------------------- FORGOT PASSWORD HANDLERS -----------------------
-  const handleForgotSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-    setSuccessMsg('');
-    if (!forgotUsername.trim()) {
-      setErrorMsg('សូមបំពេញឈ្មោះគណនី (Username) ដែលចង់សង្គ្រោះ!');
-      return;
-    }
-
-    setIsLoading(true);
-    const cleanUsername = forgotUsername.trim().toLowerCase();
-
-    try {
-      // 1. Check local accounts
-      const localAccounts = getLocalAccounts();
-      const localMatch = localAccounts.find(
-        a => (a.id && a.id.toLowerCase() === cleanUsername) || (a.username && a.username.toLowerCase() === cleanUsername)
-      );
-
-      if (localMatch) {
-        setForgotTeacherFound(localMatch);
-        setForgotStep('set_new_password');
-        setIsLoading(false);
-        return;
-      }
-
-      // 2. Check Cloud Firestore
-      const teacherDocRef = doc(db, 'teachers', cleanUsername);
-      const teacherSnap = await safeGetDoc(teacherDocRef);
-
-      if (teacherSnap.exists()) {
-        const found = teacherSnap.data() as TeacherAccount;
-        setForgotTeacherFound(found);
-        setForgotStep('set_new_password');
-        setIsLoading(false);
-        return;
-      }
-
-      setErrorMsg(`រកមិនឃើញគណនីគ្រូឈ្មោះ "${forgotUsername}" នេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត ឬសាកល្បងសង្គ្រោះតាម Email!`);
-      setIsLoading(false);
-    } catch (err) {
-      console.warn('Forgot search fallback error:', err);
-      // Fallback to local
-      const localAccounts = getLocalAccounts();
-      const localMatch = localAccounts.find(
-        a => (a.id && a.id.toLowerCase() === cleanUsername) || (a.username && a.username.toLowerCase() === cleanUsername)
-      );
-      if (localMatch) {
-        setForgotTeacherFound(localMatch);
-        setForgotStep('set_new_password');
-        setIsLoading(false);
-        return;
-      }
-      setErrorMsg(`រកមិនឃើញគណនីគ្រូឈ្មោះ "${forgotUsername}" នេះទេ។ សូមពិនិត្យឈ្មោះម្តងទៀត!`);
+    } catch {
+      setErrorMsg('មិនអាចភ្ជាប់ទៅ Firebase Auth បានទេ។ សូមព្យាយាមម្ដងទៀត!');
       setIsLoading(false);
     }
   };
 
+  // ----------------------- FORGOT PASSWORD HANDLER -----------------------
   const handleSendEmailReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
-    if (!forgotEmail.trim()) {
-      setErrorMsg('សូមបំពេញអាសយដ្ឋាន Email របស់អ្នក!');
+    const targetEmail = forgotEmail.trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setErrorMsg('សូមបំពេញអាសយដ្ឋាន Email ឱ្យបានត្រឹមត្រូវ!');
       return;
     }
 
     setIsLoading(true);
     try {
-      await sendPasswordResetEmail(auth, forgotEmail.trim());
-      setSuccessMsg(`បានផ្ញើតំណភ្ជាប់កំណត់លេខសម្ងាត់ឡើងវិញទៅកាន់ "${forgotEmail.trim()}" រួចរាល់ហើយ! សូមពិនិត្យមើលប្រអប់សំបុត្រ (Inbox) ឬ Spam Folder នៃ Email របស់អ្នកដើម្បីប្តូរលេខសម្ងាត់ថ្មី។`);
+      await sendPasswordResetEmail(auth, targetEmail);
+      setSuccessMsg(`បានផ្ញើតំណភ្ជាប់កំណត់លេខសម្ងាត់ឡើងវិញទៅកាន់ "${targetEmail}" រួចរាល់ហើយ! សូមពិនិត្យមើល Inbox ឬ Spam Folder របស់អ្នក។`);
       setIsLoading(false);
     } catch (err: any) {
-      console.warn('Firebase reset password error:', err);
       const code = err?.code || '';
       if (code === 'auth/user-not-found') {
         setErrorMsg('មិនមានគណនីដែលបានចុះឈ្មោះជាមួយ Email នេះក្នុងប្រព័ន្ធឡើយ។');
       } else if (code === 'auth/invalid-email') {
         setErrorMsg('ទម្រង់ Email មិនត្រឹមត្រូវឡើយ។ សូមពិនិត្យឡើងវិញ!');
       } else {
-        // Even if Firebase auth was not configured for this specific email, show a helpful message and look up in Firestore
-        const cleanEmail = forgotEmail.trim().toLowerCase();
-        const cleanId = `email_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-        const teacherDocRef = doc(db, 'teachers', cleanId);
-        const teacherSnap = await safeGetDoc(teacherDocRef);
-        if (teacherSnap.exists()) {
-          const found = teacherSnap.data() as TeacherAccount;
-          setForgotTeacherFound(found);
-          setForgotStep('set_new_password');
-          setIsLoading(false);
-          return;
-        }
-        setSuccessMsg(`ប្រសិនបើ Email "${forgotEmail.trim()}" មានក្នុងប្រព័ន្ធ ប្រព័ន្ធបានផ្ញើតំណភ្ជាប់រួចរាល់ហើយ! សូមពិនិត្យ Inbox/Spam។`);
+        setErrorMsg(err?.message || 'មិនអាចផ្ញើតំណភ្ជាប់ Reset Password បានទេ។ សូមព្យាយាមម្ដងទៀត!');
       }
       setIsLoading(false);
-    }
-  };
-
-  const handleForgotSaveNewPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-    setSuccessMsg('');
-
-    if (!forgotNewPassword.trim()) {
-      setErrorMsg('សូមបញ្ចូលលេខសម្ងាត់ថ្មី!');
-      return;
-    }
-
-    if (forgotNewPassword.length < 6) {
-      setErrorMsg('លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!');
-      return;
-    }
-
-    if (forgotNewPassword !== forgotConfirmPassword) {
-      setErrorMsg('ការបញ្ជាក់លេខសម្ងាត់មិនត្រូវគ្នាឡើយ!');
-      return;
-    }
-
-    if (!forgotTeacherFound) {
-      setErrorMsg('រកមិនឃើញគណនីដែលត្រូវផ្លាស់ប្តូរលេខសម្ងាត់ឡើយ!');
-      return;
-    }
-
-    setIsLoading(true);
-
-    try {
-      const targetDocId = forgotTeacherFound.id || forgotTeacherFound.username || 'default_teacher';
-      const resetRes = await cloudResetPassword({
-        identifier: targetDocId,
-        newPassword: forgotNewPassword,
-        verifyEmail: forgotTeacherFound.email,
-        verifySchoolName: forgotTeacherFound.schoolName,
-      });
-
-      const updatedTeacher = stripSensitiveAccountFields(
-        resetRes.ok && resetRes.account ? resetRes.account : forgotTeacherFound
-      );
-
-      saveLocalAccount(updatedTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(updatedTeacher));
-
-      const teacherDocRef = doc(db, 'teachers', targetDocId.toLowerCase());
-      safeSetDoc(teacherDocRef, updatedTeacher).catch(() => {});
-
-      onLoginSuccess(updatedTeacher);
-      setSuccessMsg(`បានផ្លាស់ប្តូរលេខសម្ងាត់ថ្មីសម្រាប់ ${updatedTeacher.name} ជោគជ័យ!`);
-
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 700);
-    } catch (err) {
-      console.warn('Error updating password:', err);
-      const updatedTeacher = stripSensitiveAccountFields(forgotTeacherFound);
-      saveLocalAccount(updatedTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(updatedTeacher));
-      onLoginSuccess(updatedTeacher);
-      setSuccessMsg(`បានផ្លាស់ប្តូរលេខសម្ងាត់ថ្មីសម្រាប់ ${updatedTeacher.name} ជោគជ័យ!`);
-      setTimeout(() => {
-        onClose();
-        setIsLoading(false);
-        setActiveSubModal('none');
-      }, 700);
     }
   };
 
@@ -1032,46 +412,19 @@ export default function TeacherAuthModal({
     e.preventDefault();
     setErrorMsg('');
     setIsLoading(true);
-    
+
     if (!loginUsername.trim() || !loginPassword.trim()) {
       setErrorMsg('សូមបំពេញឈ្មោះគណនី និងលេខសម្ងាត់ឱ្យបានត្រឹមត្រូវ។');
       setIsLoading(false);
       return;
     }
 
-    if (!humanVerifyToken) {
-      setHumanVerifyError(true);
-      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលចូលគណនី!');
-      setIsLoading(false);
-      return;
-    }
-    setHumanVerifyError(false);
-
-    const cleanUsername = loginUsername.trim().toLowerCase();
-    const cleanNoAt = cleanUsername.replace(/^@/, '');
-
-    const isMatch = (a: TeacherAccount) => {
-      const u = a.username?.trim().toLowerCase().replace(/^@/, '');
-      const id = a.id?.trim().toLowerCase().replace(/^@/, '');
-      const em = a.email?.trim().toLowerCase();
-      const nm = a.name?.trim().toLowerCase();
-      return (u && (u === cleanNoAt || u === cleanUsername)) ||
-             (id && (id === cleanNoAt || id === cleanUsername)) ||
-             (em && (em === cleanUsername || em.split('@')[0] === cleanNoAt)) ||
-             (nm && (nm === cleanUsername || nm === cleanNoAt));
-    };
+    const cleanIdentifier = loginUsername.trim().replace(/^@/, '');
 
     try {
-      const localAccounts = getLocalAccounts();
-      const localMatch = localAccounts.find(isMatch) || null;
-
-      // 1. Primary: Authenticate against Cloudflare / Server account store (with automatic legacy local account migration & workspace merge)
       const cloudRes = await cloudLoginAccount({
-        identifier: cleanNoAt,
+        identifier: cleanIdentifier,
         password: loginPassword,
-        legacyLocalAccount: localMatch,
-        humanToken: humanVerifyToken,
-        requireHumanVerify: true,
       });
 
       if (cloudRes.ok && cloudRes.account) {
@@ -1083,7 +436,7 @@ export default function TeacherAuthModal({
         const stdCount = cloudRes.workspace?.dataCounts?.totalStudentsCount || 0;
         setSuccessMsg(
           clsCount > 0 || stdCount > 0
-            ? `ចូលគណនីជោគជ័យ! បានរក្សាទុក និងស្ដារ ${clsCount} ថ្នាក់ • ${stdCount} សិស្ស ពី Cloud`
+            ? `ចូលគណនីជោគជ័យ! បានស្ដារ ${clsCount} ថ្នាក់ • ${stdCount} សិស្ស ពី Firebase Cloud`
             : 'ការចូលប្រើប្រាស់ជោគជ័យ!'
         );
         setTimeout(() => {
@@ -1095,92 +448,10 @@ export default function TeacherAuthModal({
         return;
       }
 
-      // If server explicitly rejected wrong password, stop immediately
-      if (cloudRes.error && cloudRes.error.includes('លេខសម្ងាត់មិនត្រឹមត្រូវ')) {
-        setErrorMsg(cloudRes.error);
-        setIsLoading(false);
-        return;
-      }
-
-      // 2. Fallback: Query Cloud Firestore / Legacy Firestore if server didn't have this account yet
-      let foundTeacher: TeacherAccount | null = null;
-      for (const testId of [cleanNoAt, cleanUsername, cleanNoAt.replace(/\./g, '_'), `tg_${cleanNoAt}`, `email_${cleanNoAt}`]) {
-        try {
-          const teacherDocRef = doc(db, 'teachers', testId);
-          const teacherSnap = await safeGetDoc(teacherDocRef);
-          if (teacherSnap.exists()) {
-            foundTeacher = teacherSnap.data() as TeacherAccount;
-            break;
-          }
-        } catch {}
-      }
-
-      if (!foundTeacher) {
-        const legDb = getLegacyFirestore();
-        if (legDb) {
-          for (const testId of [cleanNoAt, cleanUsername, `teacher_${cleanNoAt.replace(/[^a-z0-9]/g, '_')}`]) {
-            try {
-              const legSnap = await Promise.race([
-                getDoc(doc(legDb, 'teachers', testId)),
-                new Promise<null>((r) => setTimeout(() => r(null), 3000))
-              ]);
-              if (legSnap && legSnap.exists()) {
-                foundTeacher = { ...(legSnap.data() as TeacherAccount), id: legSnap.id };
-                break;
-              }
-            } catch {}
-          }
-        }
-      }
-
-      if (foundTeacher) {
-        if (!foundTeacher.password || foundTeacher.password === loginPassword) {
-          // Promote into Cloudflare/server store with hashed password
-          const migrated = await cloudLoginAccount({
-            identifier: foundTeacher.id || cleanNoAt,
-            password: loginPassword,
-            legacyLocalAccount: foundTeacher,
-          });
-          const safeAccount = stripSensitiveAccountFields(migrated.ok && migrated.account ? migrated.account : foundTeacher);
-          saveLocalAccount(safeAccount);
-          localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
-          onLoginSuccess(safeAccount, migrated.ok ? migrated.workspace : null);
-          setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ!');
-          setTimeout(() => {
-            onClose();
-            setLoginUsername('');
-            setLoginPassword('');
-            setIsLoading(false);
-          }, 600);
-          return;
-        } else {
-          setErrorMsg('លេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមព្យាយាមម្ដងទៀត!');
-          setIsLoading(false);
-          return;
-        }
-      }
-
-      // Offline fallback if server was completely unreachable
-      if (localMatch && cloudRes.error === 'Network unreachable') {
-        const safeAccount = stripSensitiveAccountFields(localMatch);
-        saveLocalAccount(safeAccount);
-        localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
-        onLoginSuccess(safeAccount);
-        setSuccessMsg('ការចូលប្រើប្រាស់ជោគជ័យ (Offline)!');
-        setTimeout(() => {
-          onClose();
-          setLoginUsername('');
-          setLoginPassword('');
-          setIsLoading(false);
-        }, 600);
-        return;
-      }
-
-      setErrorMsg(cloudRes.error || 'រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត ឬបង្កើតគណនីថ្មី!');
+      setErrorMsg(cloudRes.error || 'រកមិនឃើញគណនី ឬលេខសម្ងាត់មិនត្រឹមត្រូវឡើយ។ សូមពិនិត្យម្តងទៀត!');
       setIsLoading(false);
-    } catch (err) {
-      console.warn('Login error fallback:', err);
-      setErrorMsg('រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។ សូមពិនិត្យឈ្មោះម្តងទៀត!');
+    } catch {
+      setErrorMsg('មិនអាចភ្ជាប់ទៅ Firebase Auth បានទេ។ សូមព្យាយាមម្ដងទៀត!');
       setIsLoading(false);
     }
   };
@@ -1189,7 +460,7 @@ export default function TeacherAuthModal({
     e.preventDefault();
     setErrorMsg('');
     setIsLoading(true);
-    
+
     if (!regName.trim() || !regSchool.trim() || !regUsername.trim() || !regPassword.trim()) {
       setErrorMsg('សូមបំពេញព័ត៌មានកាតព្វកិច្ច (*) ទាំងអស់ឱ្យបានត្រឹមត្រូវ។');
       setIsLoading(false);
@@ -1202,18 +473,7 @@ export default function TeacherAuthModal({
       return;
     }
 
-    if (!humanVerifyToken) {
-      setHumanVerifyError(true);
-      setErrorMsg('សូមធីកផ្ទៀងផ្ទាត់ថាអ្នកជាមនុស្ស (Verify you are human) មុនពេលចុះឈ្មោះ!');
-      setIsLoading(false);
-      return;
-    }
-    setHumanVerifyError(false);
-
-    const cleanUsername = regUsername.trim().toLowerCase();
-
     try {
-      // 1. Create account on Cloudflare / Server store & automatically save ALL already-created data + data counts!
       const cloudRes = await cloudRegisterAccount({
         name: regName.trim(),
         schoolName: regSchool.trim(),
@@ -1221,16 +481,12 @@ export default function TeacherAuthModal({
         username: regUsername.trim(),
         password: regPassword,
         authProvider: 'username',
-        humanToken: humanVerifyToken,
-        requireHumanVerify: true,
       });
 
       if (cloudRes.ok && cloudRes.account) {
         const safeAccount = stripSensitiveAccountFields(cloudRes.account);
         saveLocalAccount(safeAccount);
         localStorage.setItem('logged_in_teacher', JSON.stringify(safeAccount));
-
-        // Background mirror to Firestore (no plaintext password!)
         safeSetDoc(doc(db, 'teachers', safeAccount.id), safeAccount).catch(() => {});
 
         onLoginSuccess(safeAccount, cloudRes.workspace);
@@ -1239,7 +495,7 @@ export default function TeacherAuthModal({
         setSuccessMsg(
           clsCount > 0 || stdCount > 0
             ? `បង្កើតគណនីជោគជ័យ! បានរក្សាទុកទិន្នន័យដែលមានស្រាប់ (${clsCount} ថ្នាក់ • ${stdCount} សិស្ស)`
-            : 'បង្កើតគណនេយ្យគ្រូបង្រៀន និងរក្សាទុកក្នុង Cloud ជោគជ័យ!'
+            : 'បង្កើតគណនីគ្រូបង្រៀន និងរក្សាទុកក្នុង Firebase Cloud ជោគជ័យ!'
         );
         setTimeout(() => {
           onClose();
@@ -1253,36 +509,9 @@ export default function TeacherAuthModal({
         return;
       }
 
-      if (cloudRes.error && cloudRes.error !== 'Network unreachable') {
-        setErrorMsg(cloudRes.error);
-        setIsLoading(false);
-        return;
-      }
-
-      // Offline-only fallback if server is temporarily unreachable
-      const newTeacher: TeacherAccount = {
-        id: cleanUsername,
-        name: regName.trim(),
-        schoolName: regSchool.trim(),
-        subjects: regSubject.trim(),
-        username: regUsername.trim(),
-        authProvider: 'username'
-      };
-      saveLocalAccount(newTeacher);
-      localStorage.setItem('logged_in_teacher', JSON.stringify(newTeacher));
-      onLoginSuccess(newTeacher);
-      setSuccessMsg('បង្កើតគណនេយ្យគ្រូបង្រៀនជោគជ័យ!');
-      setTimeout(() => {
-        onClose();
-        setRegName('');
-        setRegSchool('');
-        setRegSubject('');
-        setRegUsername('');
-        setRegPassword('');
-        setIsLoading(false);
-      }, 700);
-    } catch (err) {
-      console.warn('Registration fallback error:', err);
+      setErrorMsg(cloudRes.error || 'មិនអាចបង្កើតគណនីបានទេ។ សូមព្យាយាមម្ដងទៀត!');
+      setIsLoading(false);
+    } catch {
       setErrorMsg('មិនអាចបង្កើតគណនីបានទេ។ សូមព្យាយាមម្ដងទៀត!');
       setIsLoading(false);
     }
@@ -1381,7 +610,6 @@ export default function TeacherAuthModal({
                     <button
                       type="button"
                       onClick={() => {
-                        setForgotMethod('email');
                         if (emailAddress) setForgotEmail(emailAddress);
                         setActiveSubModal('forgot_password');
                       }}
@@ -1391,18 +619,6 @@ export default function TeacherAuthModal({
                       <span>ភ្លេចលេខសម្ងាត់ Email?</span>
                     </button>
                   </div>
-
-                  <CloudflareHumanVerifyWidget
-                    resetKey={`email-${humanResetSeq}`}
-                    highlightError={humanVerifyError}
-                    onVerifyChange={(token) => {
-                      setHumanVerifyToken(token);
-                      if (token) {
-                        setHumanVerifyError(false);
-                        setErrorMsg('');
-                      }
-                    }}
-                  />
 
                   <button
                     type="submit"
@@ -1423,384 +639,67 @@ export default function TeacherAuthModal({
                 </form>
               )}
 
-              {/* ----------------------- SUB-MODAL 2: WITH GOOGLE ----------------------- */}
-              {activeSubModal === 'google' && (
-                <form onSubmit={handleGoogleDirectSubmit} className="space-y-3.5">
-                  <div className="p-3 bg-blue-50 border border-blue-100 rounded-xl text-xs text-blue-800 font-medium">
-                    សូមបំពេញ Google Email របស់អ្នក ដើម្បីភ្ជាប់គណនី Google សំខាន់ និងរក្សាទុកទិន្នន័យលើ Cloud!
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      Google Account Email *
-                    </label>
-                    <div className="relative">
-                      <Mail className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="email"
-                        value={googleEmail}
-                        onChange={(e) => setGoogleEmail(e.target.value)}
-                        placeholder="ឧ. teacher.khmer@gmail.com"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      ឈ្មោះគ្រូបង្រៀន (Google Display Name)
-                    </label>
-                    <div className="relative">
-                      <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        value={googleName}
-                        onChange={(e) => setGoogleName(e.target.value)}
-                        placeholder="ឧ. លោកគ្រូ Google"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isLoading}
-                    className="w-full py-3 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-md active:scale-95 mt-2 disabled:opacity-50"
-                  >
-                    {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleIcon />}
-                    <span>{isLoading ? 'កំពុងភ្ជាប់ Google Account...' : 'ចូលប្រើប្រាស់ជាមួយ Google Account'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubModal('none')}
-                    className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 font-bold text-center"
-                  >
-                    ← ត្រឡប់ទៅជម្រើសដើមវិញ
-                  </button>
-                </form>
-              )}
-
-              {/* ----------------------- SUB-MODAL 3: WITH FACEBOOK ----------------------- */}
-              {activeSubModal === 'facebook' && (
-                <form onSubmit={handleFacebookDirectSubmit} className="space-y-3.5">
-                  <div className="p-3 bg-blue-50 border border-blue-100 rounded-xl text-xs text-blue-800 font-medium">
-                    សូមបំពេញ ឈ្មោះ ឬ Email / ID គណនី Facebook របស់អ្នក ដើម្បីភ្ជាប់ និងរក្សាទុកទិន្នន័យលើ Cloud!
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      Facebook Email ឬ Username *
-                    </label>
-                    <div className="relative">
-                      <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        value={facebookEmail}
-                        onChange={(e) => setFacebookEmail(e.target.value)}
-                        placeholder="ឧ. teacher.facebook ឬ fb_teacher@gmail.com"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-sm"
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      ឈ្មោះបង្ហាញលើគណនីគ្រូ (Display Name)
-                    </label>
-                    <div className="relative">
-                      <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        value={facebookName}
-                        onChange={(e) => setFacebookName(e.target.value)}
-                        placeholder="ឧ. លោកគ្រូ Facebook"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isLoading}
-                    className="w-full py-3 bg-[#1877F2] hover:bg-[#166FE5] text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-200 active:scale-95 mt-2 disabled:opacity-50"
-                  >
-                    {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FacebookIcon />}
-                    <span>{isLoading ? 'កំពុងភ្ជាប់ Facebook...' : 'ចូលប្រើប្រាស់ជាមួយ Facebook Account'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubModal('none')}
-                    className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 font-bold text-center"
-                  >
-                    ← ត្រឡប់ទៅជម្រើសដើមវិញ
-                  </button>
-                </form>
-              )}
-
-              {/* ----------------------- SUB-MODAL 4: WITH TELEGRAM ----------------------- */}
+              {/* ----------------------- SUB-MODAL 4: TELEGRAM INFO ----------------------- */}
               {activeSubModal === 'telegram' && (
-                <form onSubmit={handleTelegramDirectSubmit} className="space-y-3.5">
-                  <div className="p-3 bg-sky-50 border border-sky-100 rounded-xl text-xs text-sky-800 font-medium">
-                    សូមបំពេញ Telegram Username (ឧ. @khmer_teacher) ឬ លេខទូរស័ព្ទ ដើម្បីភ្ជាប់គណនី Telegram របស់អ្នក!
+                <div className="space-y-4">
+                  <div className="p-4 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-900 leading-relaxed space-y-2">
+                    <p className="font-bold flex items-center gap-2">
+                      <span className="text-[#24A1DE]"><TelegramIcon /></span>
+                      <span>ការចូលតាម Telegram មិនទាន់បានបើកដំណើរការទេ</span>
+                    </p>
+                    <p>
+                      ដើម្បីសុវត្ថិភាពគណនី សូមចូលប្រើតាម <strong>ឈ្មោះគណនី (Username)</strong>, <strong>Email</strong> ឬ <strong>Google</strong> ។
+                    </p>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      Telegram Username / Phone *
-                    </label>
-                    <div className="relative">
-                      <Send className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        value={telegramUsername}
-                        onChange={(e) => setTelegramUsername(e.target.value)}
-                        placeholder="ឧ. @teacher_khmer ឬ 012345678"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500 shadow-sm"
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                      ឈ្មោះបង្ហាញលើគណនីគ្រូ (Display Name)
-                    </label>
-                    <div className="relative">
-                      <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
-                        value={telegramName}
-                        onChange={(e) => setTelegramName(e.target.value)}
-                        placeholder="ឧ. លោកគ្រូ Telegram"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500 shadow-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isLoading}
-                    className="w-full py-3 bg-[#24A1DE] hover:bg-[#2090C7] text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-sky-200 active:scale-95 mt-2 disabled:opacity-50"
-                  >
-                    {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <TelegramIcon />}
-                    <span>{isLoading ? 'កំពុងភ្ជាប់ Telegram...' : 'ចូលប្រើប្រាស់ជាមួយ Telegram Account'}</span>
-                  </button>
-
                   <button
                     type="button"
                     onClick={() => setActiveSubModal('none')}
-                    className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 font-bold text-center"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
                   >
-                    ← ត្រឡប់ទៅជម្រើសដើមវិញ
+                    ← ត្រឡប់ទៅផ្ទាំងចូលគណនីវិញ
                   </button>
-                </form>
+                </div>
               )}
 
               {/* ----------------------- SUB-MODAL 5: FORGOT PASSWORD RECOVERY ----------------------- */}
               {activeSubModal === 'forgot_password' && (
                 <div className="space-y-4">
-                  {/* Recovery Method Switcher */}
-                  <div className="flex bg-slate-100 p-1 rounded-2xl border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgotMethod('username');
-                        setErrorMsg('');
-                        setSuccessMsg('');
-                      }}
-                      className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                        forgotMethod === 'username'
-                          ? 'bg-white text-indigo-700 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <User className="w-3.5 h-3.5" />
-                      <span>តាមឈ្មោះគណនី (Username)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgotMethod('email');
-                        setErrorMsg('');
-                        setSuccessMsg('');
-                      }}
-                      className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                        forgotMethod === 'email'
-                          ? 'bg-white text-indigo-700 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>តាម Email</span>
-                    </button>
-                  </div>
-
-                  {/* METHOD A: VIA USERNAME */}
-                  {forgotMethod === 'username' && (
-                    <div>
-                      {forgotStep === 'search' ? (
-                        <form onSubmit={handleForgotSearch} className="space-y-3.5">
-                          <div className="p-3 bg-indigo-50/80 border border-indigo-100 rounded-2xl text-xs text-indigo-900 font-medium">
-                            💡 <strong>សង្គ្រោះគណនីភ្លាមៗ៖</strong> បញ្ចូលឈ្មោះគណនី (Username) ដែលលោកគ្រូ/អ្នកគ្រូបានបង្កើត ដើម្បីស្វែងរក និងកំណត់លេខសម្ងាត់ថ្មី។
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                              ឈ្មោះគណនី (Username) *
-                            </label>
-                            <div className="relative">
-                              <User className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                              <input
-                                type="text"
-                                value={forgotUsername}
-                                onChange={(e) => setForgotUsername(e.target.value)}
-                                placeholder="ឧ. steve_123"
-                                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                                required
-                              />
-                            </div>
-                          </div>
-
-                          <button
-                            type="submit"
-                            disabled={isLoading}
-                            className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 cursor-pointer"
-                          >
-                            {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                            <span>{isLoading ? 'កំពុងស្វែងរកគណនី...' : 'ស្វែងរកគណនីដើម្បីប្តូរលេខសម្ងាត់'}</span>
-                          </button>
-                        </form>
-                      ) : (
-                        /* STEP 2: SET NEW PASSWORD */
-                        <form onSubmit={handleForgotSaveNewPassword} className="space-y-3.5">
-                          {forgotTeacherFound && (
-                            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-700 font-black flex items-center justify-center shrink-0">
-                                <ShieldCheck className="w-5 h-5" />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-emerald-950 truncate">
-                                  គណនីត្រូវបានរកឃើញ៖ {forgotTeacherFound.name}
-                                </p>
-                                <p className="text-[11px] text-emerald-700 truncate">
-                                  សាលា៖ {forgotTeacherFound.schoolName || 'សាលារៀនសុវណ្ណភូមិ'} • (@{forgotTeacherFound.username || forgotTeacherFound.id})
-                                </p>
-                              </div>
-                            </div>
-                          )}
-
-                          <div>
-                            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                              លេខសម្ងាត់ថ្មី (New Password) *
-                            </label>
-                            <div className="relative">
-                              <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                              <input
-                                type={showForgotNewPassword ? 'text' : 'password'}
-                                value={forgotNewPassword}
-                                onChange={(e) => setForgotNewPassword(e.target.value)}
-                                placeholder="យ៉ាងតិច ៦ តួអក្សរ"
-                                minLength={6}
-                                className="w-full pl-10 pr-12 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                                required
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
-                                className="absolute right-3.5 top-1.5 hover:bg-slate-100 p-1 rounded-lg transition-transform text-xl select-none active:scale-90 cursor-pointer"
-                              >
-                                {showForgotNewPassword ? '🙈' : '🙉'}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                              បញ្ជាក់លេខសម្ងាត់ថ្មី (Confirm Password) *
-                            </label>
-                            <div className="relative">
-                              <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                              <input
-                                type={showForgotNewPassword ? 'text' : 'password'}
-                                value={forgotConfirmPassword}
-                                onChange={(e) => setForgotConfirmPassword(e.target.value)}
-                                placeholder="បញ្ចូលលេខសម្ងាត់ថ្មីម្តងទៀត"
-                                minLength={6}
-                                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                                required
-                              />
-                            </div>
-                          </div>
-
-                          <button
-                            type="submit"
-                            disabled={isLoading}
-                            className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-200 active:scale-95 disabled:opacity-50 cursor-pointer"
-                          >
-                            {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                            <span>{isLoading ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកលេខសម្ងាត់ថ្មី & ចូលប្រើប្រាស់'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setForgotStep('search');
-                              setErrorMsg('');
-                            }}
-                            className="w-full py-1.5 text-xs text-slate-500 hover:text-slate-800 font-semibold text-center cursor-pointer"
-                          >
-                            ← ស្វែងរកគណនីផ្សេង
-                          </button>
-                        </form>
-                      )}
+                  <form onSubmit={handleSendEmailReset} className="space-y-3.5">
+                    <div className="p-3 bg-blue-50 border border-blue-100 rounded-2xl text-xs text-blue-900 font-medium leading-relaxed">
+                      បញ្ចូលអាសយដ្ឋាន Email ដែលលោកគ្រូបានចុះឈ្មោះ ប្រព័ន្ធនឹងផ្ញើតំណភ្ជាប់ Reset Password ទៅកាន់ Inbox របស់អ្នក។
                     </div>
-                  )}
 
-                  {/* METHOD B: VIA EMAIL */}
-                  {forgotMethod === 'email' && (
-                    <form onSubmit={handleSendEmailReset} className="space-y-3.5">
-                      <div className="p-3 bg-blue-50 border border-blue-100 rounded-2xl text-xs text-blue-900 font-medium">
-                        📧 <strong>ផ្ញើតំណភ្ជាប់សង្គ្រោះ៖</strong> បញ្ចូលអាសយដ្ឋាន Email ដែលលោកគ្រូបានចុះឈ្មោះ ប្រព័ន្ធនឹងផ្ញើតំណភ្ជាប់ Reset Password ទៅកាន់ Inbox របស់អ្នក។
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                        អាសយដ្ឋាន Email *
+                      </label>
+                      <div className="relative">
+                        <Mail className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                        <input
+                          type="email"
+                          value={forgotEmail}
+                          onChange={(e) => setForgotEmail(e.target.value)}
+                          placeholder="ឧ. teacher@school.edu.kh"
+                          className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                          required
+                        />
                       </div>
+                    </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                          អាសយដ្ឋាន Email *
-                        </label>
-                        <div className="relative">
-                          <Mail className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                          <input
-                            type="email"
-                            value={forgotEmail}
-                            onChange={(e) => setForgotEmail(e.target.value)}
-                            placeholder="ឧ. teacher@school.edu.kh"
-                            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
-                            required
-                          />
-                        </div>
-                      </div>
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      <span>{isLoading ? 'កំពុងផ្ញើ...' : 'ផ្ញើតំណភ្ជាប់សង្គ្រោះលេខសម្ងាត់'}</span>
+                    </button>
+                  </form>
 
-                      <button
-                        type="submit"
-                        disabled={isLoading}
-                        className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 cursor-pointer"
-                      >
-                        {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                        <span>{isLoading ? 'កំពុងផ្ញើ...' : 'ផ្ញើតំណភ្ជាប់សង្គ្រោះលេខសម្ងាត់'}</span>
-                      </button>
-                    </form>
-                  )}
-
-                  {/* Quick tips about Google / Telegram */}
-                  <div className="p-3 bg-amber-50/70 border border-amber-200/60 rounded-2xl text-[11.5px] text-amber-900 flex items-start gap-2">
+                  <div className="p-3 bg-amber-50/70 border border-amber-200/60 rounded-2xl text-[11.5px] text-amber-900 flex items-start gap-2 leading-relaxed">
                     <span className="shrink-0 text-base">💡</span>
                     <p>
-                      <strong>ចំណាំ៖</strong> ប្រសិនបើលោកគ្រូធ្លាប់ភ្ជាប់ជាមួយ <strong>Google</strong> ឬ <strong>Telegram</strong> អាចចុចត្រឡប់ក្រោយ ហើយចូលប្រើតាមប៊ូតុងខាងលើដោយមិនចាំបាច់ប្រើលេខសម្ងាត់ឡើយ។
+                      ប្រសិនបើលោកគ្រូប្រើតែ <strong>Username</strong> (គ្មាន Email) សូមទាក់ទង Admin ដើម្បីជួយកំណត់លេខសម្ងាត់ឡើងវិញ។ ប្រសិនបើធ្លាប់ភ្ជាប់ជាមួយ <strong>Google</strong> អាចចុចត្រឡប់ក្រោយ ហើយចូលតាម Google ដោយផ្ទាល់។
                     </p>
                   </div>
 
@@ -1910,9 +809,7 @@ export default function TeacherAuthModal({
                           <button
                             type="button"
                             onClick={() => {
-                              setForgotMethod('username');
-                              if (loginUsername) setForgotUsername(loginUsername);
-                              setForgotStep('search');
+                              if (loginUsername.includes('@')) setForgotEmail(loginUsername);
                               setActiveSubModal('forgot_password');
                             }}
                             className="text-xs text-blue-700 hover:text-blue-800 font-semibold hover:underline cursor-pointer transition-colors"
@@ -1942,19 +839,6 @@ export default function TeacherAuthModal({
                           </button>
                         </div>
                       </div>
-
-                      <CloudflareHumanVerifyWidget
-                        resetKey={`login-${humanResetSeq}`}
-                        action="login"
-                        highlightError={humanVerifyError}
-                        onVerifyChange={(token) => {
-                          setHumanVerifyToken(token);
-                          if (token) {
-                            setHumanVerifyError(false);
-                            setErrorMsg('');
-                          }
-                        }}
-                      />
 
                       <button
                         type="submit"
@@ -2063,19 +947,6 @@ export default function TeacherAuthModal({
                           </button>
                         </div>
                       </div>
-
-                      <CloudflareHumanVerifyWidget
-                        resetKey={`register-${humanResetSeq}`}
-                        action="signup"
-                        highlightError={humanVerifyError}
-                        onVerifyChange={(token) => {
-                          setHumanVerifyToken(token);
-                          if (token) {
-                            setHumanVerifyError(false);
-                            setErrorMsg('');
-                          }
-                        }}
-                      />
 
                       <button
                         type="submit"
@@ -2195,14 +1066,14 @@ export default function TeacherAuthModal({
                 វេទិកាបង្រៀនឆ្លាតវៃ សម្រាប់គ្រូបង្រៀនសម័យថ្មី
               </h1>
               <p className="text-[15.5px] text-slate-200/90 leading-relaxed max-w-lg">
-                គ្រប់គ្រងថ្នាក់រៀន បង្វិលឈ្មោះសិស្ស បង្កើតវិញ្ញាសា ហ្គេមសិក្សាផ្ទាល់តាម QR Code និងរក្សាទុកទិន្នន័យគ្រប់យ៉ាងដោយស្វ័យប្រវត្តិលើ Cloudflare ។
+                គ្រប់គ្រងថ្នាក់រៀន បង្វិលឈ្មោះសិស្ស បង្កើតវិញ្ញាសា ហ្គេមសិក្សាផ្ទាល់តាម QR Code និងរក្សាទុកទិន្នន័យគ្រប់យ៉ាងដោយស្វ័យប្រវត្តិលើ Firebase Cloud ។
               </p>
             </div>
 
             <div className="border-t border-white/15 divide-y divide-white/12">
               <div className="py-3.5 flex items-baseline gap-4">
                 <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">01.</span>
-                <h3 className="text-[15px] font-bold text-white">រក្សាទុកទិន្នន័យស្វ័យប្រវត្តិលើ Cloudflare</h3>
+                <h3 className="text-[15px] font-bold text-white">រក្សាទុកទិន្នន័យស្វ័យប្រវត្តិលើ Firebase Cloud</h3>
               </div>
               <div className="py-3.5 flex items-baseline gap-4">
                 <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">02.</span>
@@ -2220,7 +1091,7 @@ export default function TeacherAuthModal({
             <span>
               <span style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>EduSpin Pro</span> · សម្រាប់គ្រូបង្រៀន និងសាលារៀន
             </span>
-            <span>Cloudflare Protected</span>
+            <span>Firebase Cloud Sync</span>
           </div>
         </section>
 
@@ -2328,7 +1199,7 @@ export default function TeacherAuthModal({
 
           {/* Quiet Footer */}
           <div className="px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 text-center text-xs text-slate-400">
-            រក្សាទុកទិន្នន័យដោយសុវត្ថិភាពខ្ពស់នៅលើ Cloudflare · សម្រាប់គ្រប់ឧបករណ៍
+            រក្សាទុកទិន្នន័យដោយសុវត្ថិភាពខ្ពស់នៅលើ Firebase Cloud · សម្រាប់គ្រប់ឧបករណ៍
           </div>
         </section>
       </div>

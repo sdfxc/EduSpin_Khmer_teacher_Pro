@@ -160,8 +160,8 @@ export default function GoogleSheetsSyncModal({
 
   // Sync Google Sheets config across devices (Laptop, Phone, iPad) via Firestore for logged-in user only
   useEffect(() => {
-    if (!isOpen || !auth.currentUser?.email) return;
-    const teacherId = `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    if (!isOpen || !auth.currentUser?.uid) return;
+    const teacherId = auth.currentUser.uid;
 
     const unsub = subscribeSheetsConfigFromCloud(teacherId, selectedClassId, (cfg) => {
       if (cfg.scoresUrl) setScoresUrl(cfg.scoresUrl);
@@ -203,8 +203,8 @@ export default function GoogleSheetsSyncModal({
     setSyncProgress(5);
     setSyncStatusText('កំពុងរៀបចំការតភ្ជាប់ Google Sheets...');
 
-    if (auth.currentUser?.email) {
-      const teacherId = `email_${auth.currentUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    if (auth.currentUser?.uid) {
+      const teacherId = auth.currentUser.uid;
       saveSheetsConfigToCloud(teacherId, selectedClassId, {
         scoresUrl,
         attendanceUrl,

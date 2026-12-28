@@ -176,7 +176,7 @@ export default function GroupDivider({
     };
   }, [activeClassId, teacher]);
 
-  // Helper to save groups to localstorage, Cloudflare cloud sync, and firestore
+  // Helper to save groups to localStorage and Firebase Cloud sync
   const saveGroupsState = async (updatedGroups: Group[], numG = numGroups) => {
     // Save to local storage safely
     const localGroupsKey = `khmer_teacher_divided_groups_${activeClassId}`;

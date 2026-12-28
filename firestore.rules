@@ -1,53 +1,126 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Global Safety Net - Default Deny
     match /{document=**} {
       allow read, write: if false;
     }
-    
-    // Global Helper functions
-    // Supports alphanumeric, underscores, hyphens, dots (e.g. kheng.kheyz), and email symbols (@)
+
+    // Global Helpers
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.\\-@]+$');
     }
-    
+
     function incoming() {
       return request.resource.data;
     }
-    
+
     function existing() {
       return resource.data;
     }
-    
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    // Validation helper for Teacher profile (supports partial updates with merge: true)
-    function isValidTeacher(data) {
-      return (!('id' in data) || (data.id is string && data.id.size() <= 128))
-        && (!('name' in data) || (data.name is string && data.name.size() <= 150))
-        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 200))
-        && (!('username' in data) || (data.username is string && data.username.size() <= 100))
-        && (!('password' in data) || (data.password is string && data.password.size() <= 128))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 150))
-        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 50));
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
-    
-    // Validation helper for Classroom (supports partial updates with merge: true)
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'khengkhey835@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidAdminRole(data, adminUid) {
+      return data.keys().hasAll(['uid'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && data.uid is string
+        && data.uid == adminUid
+        && data.uid.size() > 0
+        && data.uid.size() <= 128
+        && (!('grantedBy' in data) || (data.grantedBy is string && data.grantedBy.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    // Teacher profile validation (strictly forbids password fields and shadow keys)
+    function isValidTeacher(data, teacherId) {
+      return data.keys().hasAll(['id', 'name', 'username'])
+        && data.keys().hasOnly([
+          'id', 'uid', 'name', 'schoolName', 'subjects', 'role', 'username', 'email',
+          'gender', 'title', 'avatarUrl', 'schoolLogoUrl', 'telegramUsername',
+          'authProvider', 'isAdmin', 'disabled', 'preferences',
+          'profileUpdatedAt', 'lastLoginAt', 'updatedAt', 'createdAt'
+        ])
+        && data.id is string && data.id == teacherId && data.id.size() > 0 && data.id.size() <= 128
+        && (!('uid' in data) || (data.uid is string && data.uid == teacherId && data.uid.size() <= 128))
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.username is string && data.username.size() > 0 && data.username.size() <= 120
+        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 240))
+        && (!('subjects' in data) || (data.subjects is string && data.subjects.size() <= 200))
+        && (!('role' in data) || (data.role is string && data.role.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 180))
+        && (!('gender' in data) || data.gender in ['ប្រុស', 'ស្រី'])
+        && (!('title' in data) || (data.title is string && data.title.size() <= 60))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000))
+        && (!('schoolLogoUrl' in data) || (data.schoolLogoUrl is string && data.schoolLogoUrl.size() <= 200000))
+        && (!('telegramUsername' in data) || (data.telegramUsername is string && data.telegramUsername.size() <= 100))
+        && (!('authProvider' in data) || data.authProvider in ['username', 'email', 'google', 'facebook', 'telegram'])
+        && (!('isAdmin' in data) || data.isAdmin is bool)
+        && (!('disabled' in data) || data.disabled is bool)
+        && (!('preferences' in data) || data.preferences is map)
+        && (!('profileUpdatedAt' in data) || data.profileUpdatedAt is number)
+        && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    function isValidWorkspaceDoc(data, teacherId) {
+      return data.keys().hasAll(['ownerId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'version', 'updatedAt', 'profileUpdatedAt',
+          'classes', 'chunkIds', 'keyTimestamps', 'dataCounts',
+          'originClientId', 'entries'
+        ])
+        && data.ownerId is string && data.ownerId == teacherId && data.ownerId.size() <= 128
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('version' in data) || data.version is number)
+        && (!('profileUpdatedAt' in data) || data.profileUpdatedAt is number)
+        && (!('classes' in data) || (data.classes is list && data.classes.size() <= 200))
+        && (!('chunkIds' in data) || (data.chunkIds is list && data.chunkIds.size() <= 120))
+        && (!('keyTimestamps' in data) || data.keyTimestamps is map)
+        && (!('dataCounts' in data) || data.dataCounts is map)
+        && (!('originClientId' in data) || (data.originClientId is string && data.originClientId.size() <= 80))
+        && (!('entries' in data) || data.entries is map);
+    }
+
     function isValidClass(data) {
-      return (!('id' in data) || (data.id is string && data.id.size() <= 128))
+      return data.keys().hasOnly([
+          'id', 'name', 'order', 'isPinned', 'pickedIds', 'cards',
+          'subjects', 'chapters', 'activeSubjectId', 'activeRoomId',
+          'teacherId', 'isDeleted', 'createdAt', 'updatedAt'
+        ])
+        && (!('id' in data) || (data.id is string && data.id.size() <= 128))
         && (!('name' in data) || (data.name is string && data.name.size() <= 150))
         && (!('order' in data) || data.order is number)
         && (!('isPinned' in data) || data.isPinned is bool)
-        && (!('subjects' in data) || data.subjects is list)
-        && (!('cards' in data) || data.cards is list)
-        && (!('pickedIds' in data) || data.pickedIds is list);
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('pickedIds' in data) || (data.pickedIds is list && data.pickedIds.size() <= 500))
+        && (!('cards' in data) || (data.cards is list && data.cards.size() <= 1000))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 100))
+        && (!('chapters' in data) || (data.chapters is list && data.chapters.size() <= 200))
+        && (!('activeSubjectId' in data) || (data.activeSubjectId is string && data.activeSubjectId.size() <= 128))
+        && (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 128))
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128));
     }
-    
-    // Validation helper for Student (supports partial score/answer updates with merge: true)
+
     function isValidStudent(data) {
       return (!('id' in data) || (data.id is string && data.id.size() <= 128))
         && (!('name' in data) || (data.name is string && data.name.size() <= 150))
@@ -60,88 +133,137 @@ service cloud.firestore {
         && (!('isApproved' in data) || data.isApproved is bool);
     }
 
-    // Validation helper for Groups Data
     function isValidGroupsData(data) {
-      return (!('groups' in data) || data.groups is list)
+      return (!('groups' in data) || (data.groups is list && data.groups.size() <= 100))
         && (!('numGroups' in data) || data.numGroups is number);
     }
 
-    // Validation helper for Exams Data
     function isValidExamsData(data) {
-      return (!('exams' in data) || data.exams is list)
-        && (!('customRules' in data) || data.customRules is list)
-        && (!('regulations' in data) || data.regulations is list)
+      return (!('exams' in data) || (data.exams is list && data.exams.size() <= 200))
+        && (!('customRules' in data) || (data.customRules is list && data.customRules.size() <= 100))
+        && (!('regulations' in data) || (data.regulations is list && data.regulations.size() <= 100))
         && (!('examTitle' in data) || (data.examTitle is string && data.examTitle.size() <= 200));
     }
 
-    // Validation helper for Attendance Data
     function isValidAttendanceData(data) {
       return (!('classId' in data) || (data.classId is string && data.classId.size() <= 128))
         && (!('date' in data) || (data.date is string && data.date.size() <= 30));
     }
 
-    // Validation helper for External Documents
     function isValidExternalDoc(data) {
-      return (!('classId' in data) || (data.classId is string && data.classId.size() <= 128))
-        && (!('docs' in data) || data.docs is list);
+      return data.keys().hasAll(['ownerId', 'classId', 'docs'])
+        && data.keys().hasOnly(['ownerId', 'classId', 'docs', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.classId is string && data.classId.size() <= 128
+        && data.docs is list && data.docs.size() <= 300;
     }
 
-    // Connection health check document
+    // Connection health check document (read-only)
     match /test/{docId} {
       allow get: if isValidId(docId);
       allow write: if false;
     }
 
-    // Teachers collection and subcollections
+    // Admin role markers
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(adminUid) && isAdmin() && isValidAdminRole(incoming(), adminUid);
+      allow delete: if isValidId(adminUid) && isAdmin() && adminUid != request.auth.uid;
+    }
+
+    // Teachers collection (strictly private to owner or admin; zero passwords)
     match /teachers/{teacherId} {
-      allow get: if isValidId(teacherId);
-      allow list: if true;
-      allow create, update: if isValidId(teacherId) && isValidTeacher(incoming());
-      allow delete: if isValidId(teacherId);
-      
+      allow get: if isValidId(teacherId) && (isOwner(teacherId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(teacherId)
+        && isValidTeacher(incoming(), teacherId)
+        && (
+          isAdmin()
+          || (
+            isOwner(teacherId)
+            && (!('isAdmin' in incoming()) || incoming().isAdmin == false)
+            && (!('disabled' in incoming()) || incoming().disabled == false)
+          )
+        );
+      allow update: if isValidId(teacherId)
+        && isValidTeacher(incoming(), teacherId)
+        && (
+          isAdmin()
+          || (
+            isOwner(teacherId)
+            && existing().get('disabled', false) != true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'schoolName', 'subjects', 'role', 'username', 'email',
+              'gender', 'title', 'avatarUrl', 'schoolLogoUrl', 'telegramUsername',
+              'authProvider', 'preferences', 'profileUpdatedAt', 'lastLoginAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(teacherId) && isAdmin() && teacherId != request.auth.uid;
+
+      // Owner-isolated synced workspace chunks (meta + native map chunks)
+      match /workspace/{chunkId} {
+        allow get: if isValidId(teacherId) && isValidId(chunkId) && (isOwner(teacherId) || isAdmin());
+        allow list: if isOwner(teacherId) || isAdmin();
+        allow create, update: if isValidId(teacherId)
+          && isValidId(chunkId)
+          && isValidWorkspaceDoc(incoming(), teacherId)
+          && (isOwner(teacherId) || isAdmin());
+        allow delete: if isValidId(teacherId) && isValidId(chunkId) && (isOwner(teacherId) || isAdmin());
+      }
+
       // Classes subcollection
       match /classes/{classId} {
-        allow get: if isValidId(teacherId) && isValidId(classId);
-        allow list: if isValidId(teacherId);
-        allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidClass(incoming());
-        allow delete: if isValidId(teacherId) && isValidId(classId);
+        allow get: if isValidId(teacherId) && isValidId(classId) && (isOwner(teacherId) || isAdmin());
+        allow list: if isOwner(teacherId) || isAdmin();
+        allow create, update: if isValidId(teacherId) && isValidId(classId) && (isOwner(teacherId) || isAdmin()) && isValidClass(incoming());
+        allow delete: if isValidId(teacherId) && isValidId(classId) && (isOwner(teacherId) || isAdmin());
 
-        // Students subcollection inside class
         match /students/{studentId} {
-          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId);
-          allow list: if isValidId(teacherId) && isValidId(classId);
-          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId) && isValidStudent(incoming());
-          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId);
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId) && (isOwner(teacherId) || isAdmin()) && isValidStudent(incoming());
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(studentId) && (isOwner(teacherId) || isAdmin());
         }
 
-        // Groups Data
         match /groupsData/{docId} {
-          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId);
-          allow list: if isValidId(teacherId) && isValidId(classId);
-          allow write: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && isValidGroupsData(incoming());
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin()) && isValidGroupsData(incoming());
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
         }
 
-        // Exams Data
         match /examsData/{docId} {
-          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId);
-          allow list: if isValidId(teacherId) && isValidId(classId);
-          allow write: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && isValidExamsData(incoming());
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin()) && isValidExamsData(incoming());
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
         }
 
-        // Attendance Data
         match /attendance/{subjectDateId} {
-          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(subjectDateId);
-          allow list: if isValidId(teacherId) && isValidId(classId);
-          allow write: if isValidId(teacherId) && isValidId(classId) && isValidId(subjectDateId) && isValidAttendanceData(incoming());
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(subjectDateId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(subjectDateId) && (isOwner(teacherId) || isAdmin()) && isValidAttendanceData(incoming());
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(subjectDateId) && (isOwner(teacherId) || isAdmin());
+        }
+
+        match /externalDocs/{docId} {
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin()) && isValidExternalDoc(incoming()) && incoming().ownerId == teacherId;
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
         }
       }
     }
 
-    // External documents collection (PDFs, PowerPoint metadata per class)
+    // External documents metadata scoped to owner or admin
     match /external_docs/{docId} {
-      allow get: if isValidId(docId);
-      allow list: if true;
-      allow write: if isValidId(docId) && isValidExternalDoc(incoming());
+      allow get: if isValidId(docId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(docId) && isSignedIn() && isValidExternalDoc(incoming()) && (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(docId) && isSignedIn() && isValidExternalDoc(incoming()) && incoming().ownerId == existing().ownerId && (isOwner(existing().ownerId) || isAdmin());
+      allow delete: if isValidId(docId) && (isOwner(existing().ownerId) || isAdmin());
     }
   }
 }

@@ -126,7 +126,7 @@ export const translations: Record<AppLanguage, Record<string, string>> = {
     moveRight: 'រំកិលទៅស្ដាំ',
     dragSort: 'អូសដើម្បីតម្រៀបលំដាប់ថ្នាក់',
     offlineBannerTitle: 'ស្ថានភាព Cloud Sync៖',
-    offlineBannerDesc: 'កូតាឥតគិតថ្លៃប្រចាំថ្ងៃរបស់ Firestore បម្រុងបានដល់កម្រិតកំណត់ ប៉ុន្តែទិន្នន័យរបស់អ្នកត្រូវបានរក្សាទុកក្នុង Cloud ចម្បង (Cloudflare)។',
+    offlineBannerDesc: 'កូតាឥតគិតថ្លៃប្រចាំថ្ងៃរបស់ Firebase បានដល់កម្រិតកំណត់។ ទិន្នន័យរបស់អ្នកត្រូវបានរក្សាទុកបណ្ដោះអាសន្នក្នុងឧបករណ៍នេះ។',
     upgradePlan: 'ដំឡើងគម្រោង (Upgrade)',
     dismiss: 'បិទ (Dismiss)',
 

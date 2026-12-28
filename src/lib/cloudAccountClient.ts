@@ -1113,7 +1113,7 @@ export function applyRemoteWorkspaceAuthoritative(
     if (workspace.dataCounts) {
       updateLastSyncStatus({
         syncedAt: workspace.updatedAt || new Date().toISOString(),
-        storageBackend: lastSyncStatus?.storageBackend || "cloudflare-d1",
+        storageBackend: lastSyncStatus?.storageBackend || "firebase-firestore",
         dataCounts: workspace.dataCounts,
         totalAccountsCount: lastSyncStatus?.totalAccountsCount,
       });
@@ -1123,69 +1123,552 @@ export function applyRemoteWorkspaceAuthoritative(
   return { classes: updatedClasses, subPanelTouched };
 }
 
+
 // =========================================================================
-// HTTP CLIENT HELPERS (SAME-ORIGIN, BEARER AUTH + CSRF HEADER)
+// FIREBASE AUTH + FIRESTORE CLOUD BACKEND (CROSS-DEVICE REAL-TIME SYNC)
 // =========================================================================
 
-let refreshSessionInFlight: Promise<boolean> | null = null;
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+  User as FirebaseUser,
+} from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  writeBatch,
+} from "firebase/firestore";
+import {
+  auth,
+  cleanFirestoreData,
+  db,
+  getSecondaryAuth,
+  handleFirestoreError,
+  OperationType,
+} from "./firebase";
 
-async function tryRefreshSessionOnce(): Promise<boolean> {
-  if (refreshSessionInFlight) return refreshSessionInFlight;
-  refreshSessionInFlight = cloudRestoreSession()
-    .then((res) => Boolean(res.ok && getCloudSessionToken()))
-    .catch(() => false)
-    .finally(() => {
-      refreshSessionInFlight = null;
+const SYNTHETIC_EMAIL_DOMAIN = "accounts.eduspin.app";
+const BOOTSTRAPPED_ADMIN_EMAIL = "khengkhey835@gmail.com";
+const WORKSPACE_CHUNK_MAX_BYTES = 600_000;
+const FIREBASE_BACKEND_LABEL = "firebase-firestore";
+
+let authReadyPromise: Promise<FirebaseUser | null> | null = null;
+
+function waitForFirebaseAuth(): Promise<FirebaseUser | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  if (auth.currentUser) return Promise.resolve(auth.currentUser);
+  if (!authReadyPromise) {
+    authReadyPromise = new Promise<FirebaseUser | null>((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(auth.currentUser || null);
+        }
+      }, 3500);
+      const unsub = onAuthStateChanged(auth, (user) => {
+        window.clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(user);
+        }
+        try {
+          unsub();
+        } catch {}
+      });
+    }).finally(() => {
+      window.setTimeout(() => {
+        authReadyPromise = null;
+      }, 1500);
     });
-  return refreshSessionInFlight;
-}
-
-function notifyAuthRequired(accountId?: string) {
-  if (typeof window === "undefined") return;
-  try {
-    window.dispatchEvent(
-      new CustomEvent("eduspin-auth-required", { detail: { accountId: accountId || null } })
-    );
-  } catch {}
-}
-
-async function cloudFetchJson<T>(
-  url: string,
-  options: { method?: "GET" | "POST"; body?: any; timeoutMs?: number; keepalive?: boolean } = {}
-): Promise<{ status: number; data: T | null }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 10000);
-  try {
-    const headers: Record<string, string> = {
-      "X-Requested-With": "EduSpinPro",
-      "X-Client-Id": SYNC_CLIENT_ID,
-    };
-    if (memoryBearerToken) {
-      headers["Authorization"] = `Bearer ${memoryBearerToken}`;
-    }
-    const serializedBody = options.body !== undefined ? JSON.stringify(options.body) : undefined;
-    if (serializedBody !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
-    // Browsers reject fetch requests with keepalive:true if body exceeds 64 KiB (throws TypeError -> status 0)
-    const canKeepalive = Boolean(options.keepalive && (!serializedBody || serializedBody.length < 60_000));
-    const res = await fetch(url, {
-      method: options.method || "GET",
-      headers,
-      credentials: "include",
-      cache: "no-store",
-      keepalive: canKeepalive,
-      body: serializedBody,
-      signal: controller.signal,
-    });
-    const ct = res.headers.get("content-type") || "";
-    const data = ct.includes("application/json") ? ((await res.json()) as T) : null;
-    return { status: res.status, data };
-  } catch {
-    return { status: 0, data: null };
-  } finally {
-    clearTimeout(timer);
   }
+  return authReadyPromise;
+}
+
+export function isSyntheticAuthEmail(email?: string | null): boolean {
+  return String(email || "").trim().toLowerCase().endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`);
+}
+
+export function usernameToAuthEmail(rawIdentifier: string): string {
+  const clean = String(rawIdentifier || "").trim().toLowerCase().replace(/^@/, "");
+  if (clean.includes("@")) return clean;
+  const safeLocal = clean.replace(/[^a-z0-9._-]/g, "_") || "teacher";
+  return `${safeLocal}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+function isBootstrappedAdminUser(user: FirebaseUser | null | undefined): boolean {
+  if (!user) return false;
+  return (
+    user.emailVerified === true &&
+    String(user.email || "").trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+  );
+}
+
+async function checkIsAdminUid(user: FirebaseUser | null | undefined): Promise<boolean> {
+  if (!user) return false;
+  if (isBootstrappedAdminUser(user)) return true;
+  const path = `admins/${user.uid}`;
+  try {
+    const snap = await getDoc(doc(db, "admins", user.uid));
+    return snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return false;
+  }
+}
+
+function mapFirebaseAuthError(err: any, fallback: string): string {
+  const code = String(err?.code || "");
+  if (code === "auth/invalid-credential" || code === "auth/wrong-password") {
+    return "លេខសម្ងាត់ ឬឈ្មោះគណនីមិនត្រឹមត្រូវឡើយ។";
+  }
+  if (code === "auth/user-not-found") {
+    return "រកមិនឃើញគណនីនេះក្នុងប្រព័ន្ធឡើយ។";
+  }
+  if (code === "auth/email-already-in-use") {
+    return "ឈ្មោះគណនី ឬអ៊ីមែលនេះមានរួចហើយ។ សូមជ្រើសឈ្មោះផ្សេង!";
+  }
+  if (code === "auth/weak-password") {
+    return "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!";
+  }
+  if (code === "auth/invalid-email") {
+    return "ទម្រង់ឈ្មោះគណនី ឬអ៊ីមែលមិនត្រឹមត្រូវឡើយ។";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "សូមបើកដំណើរការ Email/Password Sign-In ក្នុង Firebase Console → Authentication → Sign-in method ជាមុនសិន!";
+  }
+  if (code === "auth/too-many-requests") {
+    return "ព្យាយាមច្រើនដងពេក — សូមរង់ចាំបន្តិចមុននឹងសាកល្បងម្ដងទៀត!";
+  }
+  if (code === "auth/network-request-failed") {
+    return "មិនអាចភ្ជាប់អ៊ីនធឺណិតបានទេ។ សូមពិនិត្យការតភ្ជាប់របស់អ្នក!";
+  }
+  if (code === "auth/user-disabled") {
+    return "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។";
+  }
+  return fallback;
+}
+
+// Firestore does not allow nested arrays directly (e.g. number[][]). Wrap only nested arrays cleanly as native maps.
+function encodeFirestoreValue(value: any): any {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "string" && value.startsWith("data:") && value.length > 140_000) {
+      return "";
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const containsNestedArray = value.some((item) => Array.isArray(item));
+    if (containsNestedArray) {
+      return {
+        __fsMatrix: true,
+        items: value.map((item) =>
+          Array.isArray(item)
+            ? { __fsRow: true, values: item.map(encodeFirestoreValue) }
+            : encodeFirestoreValue(item)
+        ),
+      };
+    }
+    return value.map(encodeFirestoreValue);
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== undefined) {
+      out[k] = encodeFirestoreValue(v);
+    }
+  }
+  return out;
+}
+
+function decodeFirestoreValue(value: any): any {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(decodeFirestoreValue);
+  if (value.__fsMatrix === true && Array.isArray(value.items)) {
+    return value.items.map((item: any) =>
+      item && typeof item === "object" && item.__fsRow === true && Array.isArray(item.values)
+        ? item.values.map(decodeFirestoreValue)
+        : decodeFirestoreValue(item)
+    );
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+function sanitizeImageForFirestore(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed === "__none__") return "__none__";
+  if (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith("/assets/") ||
+    (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) && trimmed.length <= 190_000)
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
+function sanitizeTeacherProfileDoc(input: Partial<TeacherAccount>, uid: string, isAdminFlag = false): Record<string, any> {
+  const safeUsername = String(input.username || uid).trim().slice(0, 120) || uid;
+  const safeName = String(input.name || safeUsername).trim().slice(0, 160) || "គ្រូបង្រៀន";
+  const nowIso = new Date().toISOString();
+  const docData: Record<string, any> = {
+    id: uid,
+    uid,
+    name: safeName,
+    username: safeUsername,
+    schoolName: String(input.schoolName || "").trim().slice(0, 240),
+    authProvider: input.authProvider || "username",
+    isAdmin: Boolean(isAdminFlag),
+    disabled: false,
+    updatedAt: nowIso,
+  };
+  if (input.subjects !== undefined) docData.subjects = String(input.subjects || "").trim().slice(0, 200);
+  if (input.role !== undefined) docData.role = String(input.role || "").trim().slice(0, 120);
+  if (input.email && !isSyntheticAuthEmail(input.email)) {
+    docData.email = String(input.email).trim().toLowerCase().slice(0, 180);
+  }
+  if (input.gender === "ប្រុស" || input.gender === "ស្រី") docData.gender = input.gender;
+  if (input.title) docData.title = String(input.title).trim().slice(0, 60);
+  if (input.avatarUrl !== undefined) docData.avatarUrl = sanitizeImageForFirestore(input.avatarUrl);
+  if (input.schoolLogoUrl !== undefined) docData.schoolLogoUrl = sanitizeImageForFirestore(input.schoolLogoUrl);
+  if (input.telegramUsername) docData.telegramUsername = String(input.telegramUsername).trim().slice(0, 100);
+  if (input.preferences && typeof input.preferences === "object") docData.preferences = cleanFirestoreData(input.preferences);
+  if (typeof input.profileUpdatedAt === "number" && Number.isFinite(input.profileUpdatedAt)) {
+    docData.profileUpdatedAt = input.profileUpdatedAt;
+  }
+  return docData;
+}
+
+function docDataToTeacherAccount(data: Record<string, any>, uid: string, isAdminFlag: boolean): TeacherAccount {
+  return stripSensitiveAccountFields({
+    id: uid,
+    name: String(data.name || data.username || "គ្រូបង្រៀន"),
+    schoolName: String(data.schoolName || ""),
+    subjects: data.subjects || undefined,
+    role: data.role || undefined,
+    username: String(data.username || uid),
+    email: data.email && !isSyntheticAuthEmail(data.email) ? String(data.email) : undefined,
+    gender: data.gender === "ស្រី" ? "ស្រី" : data.gender === "ប្រុស" ? "ប្រុស" : undefined,
+    title: data.title || undefined,
+    avatarUrl: typeof data.avatarUrl === "string" ? data.avatarUrl : undefined,
+    schoolLogoUrl: typeof data.schoolLogoUrl === "string" ? data.schoolLogoUrl : undefined,
+    telegramUsername: data.telegramUsername || undefined,
+    authProvider: data.authProvider || "username",
+    preferences: data.preferences || undefined,
+    profileUpdatedAt: typeof data.profileUpdatedAt === "number" ? data.profileUpdatedAt : undefined,
+    isAdmin: Boolean(isAdminFlag),
+  });
+}
+
+async function ensureTeacherProfileInFirestore(
+  user: FirebaseUser,
+  fallbackProfile?: Partial<TeacherAccount>
+): Promise<{ account: TeacherAccount; disabled: boolean }> {
+  const uid = user.uid;
+  const isAdminFlag = await checkIsAdminUid(user);
+  const ref = doc(db, "teachers", uid);
+  const path = `teachers/${uid}`;
+  let existingData: Record<string, any> | null = null;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      existingData = snap.data() as Record<string, any>;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (existingData?.disabled === true && !isAdminFlag) {
+    return {
+      account: docDataToTeacherAccount(existingData, uid, false),
+      disabled: true,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (!existingData) {
+    const realEmail = user.email && !isSyntheticAuthEmail(user.email) ? user.email.toLowerCase() : fallbackProfile?.email;
+    const derivedUsername =
+      fallbackProfile?.username ||
+      (realEmail ? realEmail.split("@")[0] : user.email?.split("@")[0]) ||
+      uid.slice(0, 10);
+    const createdDoc = {
+      ...sanitizeTeacherProfileDoc(
+        {
+          id: uid,
+          name: fallbackProfile?.name || user.displayName || derivedUsername,
+          schoolName: fallbackProfile?.schoolName || "",
+          subjects: fallbackProfile?.subjects,
+          username: derivedUsername,
+          email: realEmail,
+          gender: fallbackProfile?.gender,
+          title: fallbackProfile?.title,
+          avatarUrl: fallbackProfile?.avatarUrl ?? user.photoURL ?? undefined,
+          authProvider:
+            fallbackProfile?.authProvider ||
+            (user.providerData?.[0]?.providerId === "google.com"
+              ? "google"
+              : user.providerData?.[0]?.providerId === "facebook.com"
+              ? "facebook"
+              : realEmail
+              ? "email"
+              : "username"),
+          profileUpdatedAt: fallbackProfile?.profileUpdatedAt || Date.now(),
+        },
+        uid,
+        isAdminFlag
+      ),
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+    };
+    try {
+      await setDoc(ref, createdDoc);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+    return { account: docDataToTeacherAccount(createdDoc, uid, isAdminFlag), disabled: false };
+  }
+
+  // Update lastLoginAt (and keep admin flag visually accurate) without touching restricted keys for non-admins
+  try {
+    await setDoc(ref, { lastLoginAt: nowIso, updatedAt: nowIso }, { merge: true });
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    account: docDataToTeacherAccount(existingData, uid, isAdminFlag || existingData.isAdmin === true),
+    disabled: false,
+  };
+}
+
+function buildWorkspaceChunks(storageDump: Record<string, any>): Array<{ id: string; entries: Record<string, any> }> {
+  const chunks: Array<{ id: string; entries: Record<string, any> }> = [];
+  let currentEntries: Record<string, any> = {};
+  let currentBytes = 0;
+
+  for (const [key, rawVal] of Object.entries(storageDump || {})) {
+    if (rawVal === undefined || rawVal === null) continue;
+    if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
+    const encodedVal = encodeFirestoreValue(rawVal);
+    let approxBytes = 0;
+    try {
+      approxBytes = JSON.stringify({ [key]: encodedVal }).length;
+    } catch {
+      continue;
+    }
+    if (approxBytes > WORKSPACE_CHUNK_MAX_BYTES) {
+      // Skip oversized single entry (> 600 KB) to prevent exceeding Firestore 1 MiB doc limit
+      continue;
+    }
+    if (currentBytes > 0 && currentBytes + approxBytes > WORKSPACE_CHUNK_MAX_BYTES) {
+      chunks.push({ id: `chunk_${chunks.length}`, entries: currentEntries });
+      currentEntries = {};
+      currentBytes = 0;
+    }
+    currentEntries[key] = encodedVal;
+    currentBytes += approxBytes;
+  }
+
+  if (Object.keys(currentEntries).length > 0) {
+    chunks.push({ id: `chunk_${chunks.length}`, entries: currentEntries });
+  }
+  return chunks;
+}
+
+async function writeWorkspaceToFirestore(
+  uid: string,
+  teacher: TeacherAccount,
+  collected: {
+    classes: ClassInfo[];
+    storageDump: Record<string, any>;
+    dataCounts: SavedAccountDataCounts;
+    keyTimestamps?: Record<string, number>;
+  }
+): Promise<CloudWorkspacePayload> {
+  const nextVersion = Math.max(Date.now(), getLastKnownCloudVersion() + 1);
+  const nowIso = new Date().toISOString();
+  const chunks = buildWorkspaceChunks(collected.storageDump);
+  const chunkIds = chunks.map((c) => c.id);
+
+  // Read previous chunkIds so we can clean up stale removed chunks
+  let previousChunkIds: string[] = [];
+  const metaPath = `teachers/${uid}/workspace/meta`;
+  try {
+    const prevMetaSnap = await getDoc(doc(db, "teachers", uid, "workspace", "meta"));
+    if (prevMetaSnap.exists()) {
+      const prevData = prevMetaSnap.data() as any;
+      if (Array.isArray(prevData?.chunkIds)) {
+        previousChunkIds = prevData.chunkIds.map((x: any) => String(x));
+      }
+    }
+  } catch {
+    // Proceed even if meta didn't exist yet
+  }
+
+  const batch = writeBatch(db);
+  for (const chunk of chunks) {
+    batch.set(doc(db, "teachers", uid, "workspace", chunk.id), {
+      ownerId: uid,
+      version: nextVersion,
+      updatedAt: nowIso,
+      entries: chunk.entries,
+    });
+  }
+
+  for (const oldId of previousChunkIds) {
+    if (!chunkIds.includes(oldId) && /^chunk_\d+$/.test(oldId)) {
+      batch.delete(doc(db, "teachers", uid, "workspace", oldId));
+    }
+  }
+
+  const safeClasses = (collected.classes || []).slice(0, 200).map((c) => ({
+    id: String(c.id),
+    name: String(c.name || "").slice(0, 150),
+    order: typeof c.order === "number" ? c.order : 0,
+    isPinned: Boolean(c.isPinned),
+  }));
+
+  const safeKeyTimestamps: Record<string, number> = {};
+  if (collected.keyTimestamps) {
+    const entries = Object.entries(collected.keyTimestamps).slice(0, 300);
+    for (const [k, v] of entries) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        safeKeyTimestamps[k] = v;
+      }
+    }
+  }
+
+  batch.set(doc(db, "teachers", uid, "workspace", "meta"), {
+    ownerId: uid,
+    version: nextVersion,
+    updatedAt: nowIso,
+    profileUpdatedAt: Number(teacher.profileUpdatedAt || Date.now()),
+    classes: safeClasses,
+    chunkIds,
+    keyTimestamps: safeKeyTimestamps,
+    dataCounts: cleanFirestoreData(collected.dataCounts || {}),
+    originClientId: SYNC_CLIENT_ID,
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, metaPath);
+    throw err;
+  }
+
+  return {
+    accountId: uid,
+    teacherProfile: stripSensitiveAccountFields(teacher),
+    classes: safeClasses,
+    storageDump: collected.storageDump,
+    keyTimestamps: safeKeyTimestamps,
+    dataCounts: collected.dataCounts,
+    updatedAt: nowIso,
+    version: nextVersion,
+  };
+}
+
+async function readWorkspaceFromFirestore(
+  uid: string,
+  teacherProfile: TeacherAccount,
+  options?: { sinceVersion?: number }
+): Promise<{
+  workspace: CloudWorkspacePayload | null;
+  unchanged: boolean;
+  version: number;
+  updatedAt: string | null;
+}> {
+  const metaPath = `teachers/${uid}/workspace/meta`;
+  let metaSnap;
+  try {
+    metaSnap = await getDoc(doc(db, "teachers", uid, "workspace", "meta"));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, metaPath);
+    throw err;
+  }
+  if (!metaSnap.exists()) {
+    return { workspace: null, unchanged: false, version: 0, updatedAt: null };
+  }
+
+  const meta = metaSnap.data() as Record<string, any>;
+  const version = Number(meta.version || 0);
+  const updatedAt = typeof meta.updatedAt === "string" ? meta.updatedAt : null;
+
+  if (options?.sinceVersion && options.sinceVersion > 0 && version > 0 && version <= options.sinceVersion) {
+    return { workspace: null, unchanged: true, version, updatedAt };
+  }
+
+  const chunkIds: string[] = Array.isArray(meta.chunkIds)
+    ? meta.chunkIds.map((x: any) => String(x)).filter((id: string) => /^[a-zA-Z0-9_.-]+$/.test(id))
+    : [];
+
+  const storageDump: Record<string, any> = {};
+  await Promise.all(
+    chunkIds.map(async (chunkId) => {
+      const cPath = `teachers/${uid}/workspace/${chunkId}`;
+      try {
+        const cSnap = await getDoc(doc(db, "teachers", uid, "workspace", chunkId));
+        if (cSnap.exists()) {
+          const entries = (cSnap.data() as any)?.entries;
+          if (entries && typeof entries === "object") {
+            for (const [k, v] of Object.entries(entries)) {
+              storageDump[k] = decodeFirestoreValue(v);
+            }
+          }
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, cPath);
+      }
+    })
+  );
+
+  const classes: ClassInfo[] = Array.isArray(meta.classes) ? meta.classes : [];
+  const dataCounts: SavedAccountDataCounts = {
+    totalClassesCount: Number(meta.dataCounts?.totalClassesCount ?? classes.length),
+    totalStudentsCount: Number(meta.dataCounts?.totalStudentsCount ?? 0),
+    totalQuestionsCount: Number(meta.dataCounts?.totalQuestionsCount ?? 0),
+    totalSubjectsCount: Number(meta.dataCounts?.totalSubjectsCount ?? 0),
+    totalChaptersCount: Number(meta.dataCounts?.totalChaptersCount ?? 0),
+    totalExamsCount: Number(meta.dataCounts?.totalExamsCount ?? 0),
+    totalLessonPlansCount: Number(meta.dataCounts?.totalLessonPlansCount ?? 0),
+    totalSmartNotesCount: Number(meta.dataCounts?.totalSmartNotesCount ?? 0),
+    totalAttendanceRecordsCount: Number(meta.dataCounts?.totalAttendanceRecordsCount ?? 0),
+    totalStorageKeysCount: Number(meta.dataCounts?.totalStorageKeysCount ?? Object.keys(storageDump).length),
+  };
+
+  return {
+    workspace: {
+      accountId: uid,
+      teacherProfile: stripSensitiveAccountFields(teacherProfile),
+      classes,
+      storageDump,
+      keyTimestamps: meta.keyTimestamps && typeof meta.keyTimestamps === "object" ? meta.keyTimestamps : undefined,
+      dataCounts,
+      updatedAt: updatedAt || new Date().toISOString(),
+      version,
+    },
+    unchanged: false,
+    version,
+    updatedAt,
+  };
 }
 
 export async function cloudRegisterAccount(params: {
@@ -1196,27 +1679,22 @@ export async function cloudRegisterAccount(params: {
   email?: string;
   password: string;
   authProvider?: TeacherAccount["authProvider"];
-  humanToken?: string | null;
-  requireHumanVerify?: boolean;
 }): Promise<CloudAuthResult> {
-  // STRICT ISOLATION: Never sweep leftover keys from another teacher's account!
-  // Only carry over genuine guest-mode data created while logged out (khmer_guest_classes_v2).
-  let initialWorkspace = {
-    classes: [] as ClassInfo[],
-    storageDump: {} as Record<string, any>,
-    dataCounts: {
-      totalClassesCount: 0,
-      totalStudentsCount: 0,
-      totalQuestionsCount: 0,
-      totalSubjectsCount: 0,
-      totalChaptersCount: 0,
-      totalExamsCount: 0,
-      totalLessonPlansCount: 0,
-      totalSmartNotesCount: 0,
-      totalAttendanceRecordsCount: 0,
-      totalStorageKeysCount: 0,
-    },
-  };
+  const cleanUsername = String(params.username || "").trim().replace(/^@/, "");
+  const cleanEmail = params.email ? String(params.email).trim().toLowerCase() : "";
+  if (!cleanUsername && !cleanEmail) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះគណនី (Username) ឬអ៊ីមែល!" };
+  }
+  if (!params.password || params.password.length < 6) {
+    return { ok: false, error: "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
+  }
+
+  // Carry over genuine guest-mode data only (never another teacher's leftover data)
+  let initialGuestWorkspace: {
+    classes: ClassInfo[];
+    storageDump: Record<string, any>;
+    dataCounts: SavedAccountDataCounts;
+  } | null = null;
 
   if (typeof window !== "undefined") {
     try {
@@ -1229,9 +1707,9 @@ export async function cloudRegisterAccount(params: {
             (c: any) => c && c.id && String(c.name || "").trim() !== "" && !c.isDeleted && !isDemoClassObject(c)
           );
           if (validGuestClasses.length > 0) {
-            const guestCollected = collectFullLocalWorkspace(null, { classes: validGuestClasses }, true);
-            if (guestCollected.classes.length > 0) {
-              initialWorkspace = guestCollected;
+            const collected = collectFullLocalWorkspace(null, { classes: validGuestClasses }, true);
+            if (collected.classes.length > 0) {
+              initialGuestWorkspace = collected;
             }
           }
         }
@@ -1239,193 +1717,220 @@ export async function cloudRegisterAccount(params: {
     } catch {}
   }
 
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/register", {
-    method: "POST",
-    body: {
-      ...params,
-      humanToken: params.humanToken || undefined,
-      requireHumanVerify: Boolean(params.requireHumanVerify),
-      initialWorkspace,
-    },
-  });
+  const authEmail = cleanEmail || usernameToAuthEmail(cleanUsername);
 
-  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, authEmail, params.password);
+    const user = cred.user;
+    if (params.name.trim()) {
+      updateProfile(user, { displayName: params.name.trim() }).catch(() => {});
+    }
+
+    const { account } = await ensureTeacherProfileInFirestore(user, {
+      name: params.name.trim(),
+      schoolName: params.schoolName.trim(),
+      subjects: params.subjects?.trim() || undefined,
+      username: cleanUsername || (cleanEmail ? cleanEmail.split("@")[0] : user.uid.slice(0, 8)),
+      email: cleanEmail || undefined,
+      authProvider: params.authProvider || (cleanEmail ? "email" : "username"),
+    });
+
     purgeActiveWorkspaceLocalStorage();
-    setCloudSessionToken(data.token);
-    setActiveCachedUserId(data.account.id);
-    if (data.workspace) {
-      setLastKnownCloudVersion(data.workspace.version);
-      saveUserIsolatedCache(data.account, data.workspace);
-      applyRemoteWorkspaceAuthoritative(data.account, data.workspace);
+    setCloudSessionToken(user.uid);
+    setActiveCachedUserId(account.id);
+
+    let savedWorkspace: CloudWorkspacePayload | null = null;
+    if (initialGuestWorkspace) {
+      savedWorkspace = await writeWorkspaceToFirestore(user.uid, account, initialGuestWorkspace);
+      setLastKnownCloudVersion(savedWorkspace.version);
+      saveUserIsolatedCache(account, savedWorkspace);
+      applyRemoteWorkspaceAuthoritative(account, savedWorkspace);
       updateLastSyncStatus({
-        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "cloudflare-d1",
-        dataCounts: data.workspace.dataCounts || initialWorkspace.dataCounts,
-        totalAccountsCount: data.totalAccountsCount,
+        syncedAt: savedWorkspace.updatedAt || new Date().toISOString(),
+        storageBackend: FIREBASE_BACKEND_LABEL,
+        dataCounts: savedWorkspace.dataCounts,
       });
     }
+
+    emitCloudSyncState("synced");
     return {
       ok: true,
-      account: data.account,
-      token: data.token,
-      workspace: data.workspace,
-      storageBackend: data.storageBackend,
-      totalAccountsCount: data.totalAccountsCount,
+      account,
+      token: user.uid,
+      workspace: savedWorkspace,
+      storageBackend: FIREBASE_BACKEND_LABEL,
     };
+  } catch (err: any) {
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចបង្កើតគណនីបានទេ។ សូមព្យាយាមម្ដងទៀត!") };
   }
-
-  return {
-    ok: false,
-    error: data?.error || (status === 0 ? "Network unreachable" : "Registration failed"),
-  };
 }
 
 export async function cloudLoginAccount(params: {
   identifier: string;
   password: string;
   legacyLocalAccount?: TeacherAccount | null;
-  humanToken?: string | null;
-  requireHumanVerify?: boolean;
 }): Promise<CloudAuthResult> {
-  // STRICT ISOLATION: On login, ALWAYS fetch exclusively from the server for this userId — NEVER push leftover browser localStorage!
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/login", {
-    method: "POST",
-    body: {
-      identifier: params.identifier,
-      password: params.password,
-      legacyLocalAccount: params.legacyLocalAccount || undefined,
-      humanToken: params.humanToken || undefined,
-      requireHumanVerify: Boolean(params.requireHumanVerify),
-    },
-  });
-
-  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
-    purgeActiveWorkspaceLocalStorage();
-    setCloudSessionToken(data.token);
-    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
-    setActiveCachedUserId(mergedAccount.id);
-    if (data.workspace) {
-      setLastKnownCloudVersion(data.workspace.version);
-      saveUserIsolatedCache(mergedAccount, data.workspace);
-      applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
-      updateLastSyncStatus({
-        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "cloudflare-d1",
-        dataCounts: data.workspace.dataCounts,
-        totalAccountsCount: data.totalAccountsCount,
-      });
-    }
-    return {
-      ok: true,
-      account: mergedAccount,
-      token: data.token,
-      workspace: data.workspace,
-      storageBackend: data.storageBackend,
-      totalAccountsCount: data.totalAccountsCount,
-    };
+  const cleanIdentifier = String(params.identifier || "").trim().replace(/^@/, "");
+  if (!cleanIdentifier || !params.password) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះគណនី និងលេខសម្ងាត់!" };
   }
 
-  return {
-    ok: false,
-    error: data?.error || (status === 0 ? "Network unreachable" : "Login failed"),
-  };
+  const authEmail = usernameToAuthEmail(cleanIdentifier);
+
+  try {
+    const cred = await signInWithEmailAndPassword(auth, authEmail, params.password);
+    const user = cred.user;
+    const { account, disabled } = await ensureTeacherProfileInFirestore(user, {
+      username: cleanIdentifier.includes("@") ? cleanIdentifier.split("@")[0] : cleanIdentifier,
+    });
+
+    if (disabled) {
+      await firebaseSignOut(auth).catch(() => {});
+      return { ok: false, error: "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។" };
+    }
+
+    purgeActiveWorkspaceLocalStorage();
+    setCloudSessionToken(user.uid);
+    setActiveCachedUserId(account.id);
+
+    const { workspace } = await readWorkspaceFromFirestore(user.uid, account);
+    if (workspace) {
+      setLastKnownCloudVersion(workspace.version);
+      saveUserIsolatedCache(account, workspace);
+      applyRemoteWorkspaceAuthoritative(account, workspace);
+      updateLastSyncStatus({
+        syncedAt: workspace.updatedAt || new Date().toISOString(),
+        storageBackend: FIREBASE_BACKEND_LABEL,
+        dataCounts: workspace.dataCounts,
+      });
+    }
+
+    emitCloudSyncState("synced");
+    return {
+      ok: true,
+      account,
+      token: user.uid,
+      workspace,
+      storageBackend: FIREBASE_BACKEND_LABEL,
+    };
+  } catch (err: any) {
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចចូលគណនីបានទេ។ សូមពិនិត្យឈ្មោះ និងលេខសម្ងាត់!") };
+  }
 }
 
 export async function cloudOAuthSyncAccount(
-  account: TeacherAccount,
-  _liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
+  accountInput: TeacherAccount,
+  _liveState?: any
 ): Promise<CloudAuthResult> {
-  // STRICT ISOLATION: Never push arbitrary leftover browser localStorage keys during OAuth sync!
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/oauth-sync", {
-    method: "POST",
-    body: { account },
-  });
-
-  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
-    purgeActiveWorkspaceLocalStorage();
-    setCloudSessionToken(data.token);
-    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
-    setActiveCachedUserId(mergedAccount.id);
-    if (data.workspace) {
-      setLastKnownCloudVersion(data.workspace.version);
-      saveUserIsolatedCache(mergedAccount, data.workspace);
-      applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
-      updateLastSyncStatus({
-        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "cloudflare-d1",
-        dataCounts: data.workspace.dataCounts,
-        totalAccountsCount: data.totalAccountsCount,
-      });
-    }
+  const user = auth.currentUser || (await waitForFirebaseAuth());
+  if (!user) {
     return {
-      ok: true,
-      account: mergedAccount,
-      token: data.token,
-      workspace: data.workspace,
-      storageBackend: data.storageBackend,
-      totalAccountsCount: data.totalAccountsCount,
+      ok: false,
+      requiresPassword: true,
+      error: "សូមចូលគណនីជាមុនសិនដើម្បីភ្ជាប់ទិន្នន័យទៅ Firebase Cloud!",
     };
   }
 
-  return {
-    ok: false,
-    requiresPassword: !!data?.requiresPassword,
-    error: data?.error || "Sync unavailable",
-  };
+  try {
+    const { account, disabled } = await ensureTeacherProfileInFirestore(user, accountInput);
+    if (disabled) {
+      await firebaseSignOut(auth).catch(() => {});
+      return { ok: false, error: "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។" };
+    }
+
+    setCloudSessionToken(user.uid);
+    setActiveCachedUserId(account.id);
+
+    const { workspace } = await readWorkspaceFromFirestore(user.uid, account);
+    if (workspace) {
+      setLastKnownCloudVersion(workspace.version);
+      saveUserIsolatedCache(account, workspace);
+      updateLastSyncStatus({
+        syncedAt: workspace.updatedAt || new Date().toISOString(),
+        storageBackend: FIREBASE_BACKEND_LABEL,
+        dataCounts: workspace.dataCounts,
+      });
+    }
+
+    return {
+      ok: true,
+      account,
+      token: user.uid,
+      workspace,
+      storageBackend: FIREBASE_BACKEND_LABEL,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Failed to sync account with Firebase" };
+  }
 }
 
 export async function cloudRestoreSession(): Promise<CloudAuthResult> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/session", {
-    method: "GET",
-    timeoutMs: 5000,
-  });
-  if (status === 200 && data?.authenticated && data.account && data.token) {
-    setCloudSessionToken(data.token);
-    const mergedAccount = mergeTeacherProfiles(data.account, data.workspace?.teacherProfile);
-    setActiveCachedUserId(mergedAccount.id);
-    if (data.workspace) {
-      setLastKnownCloudVersion(data.workspace.version);
-      saveUserIsolatedCache(mergedAccount, data.workspace);
-      if (!hasPendingOfflineSync(mergedAccount.id)) {
-        applyRemoteWorkspaceAuthoritative(mergedAccount, data.workspace);
-      }
+  const user = await waitForFirebaseAuth();
+  if (!user) {
+    clearCloudSessionToken();
+    return { ok: false };
+  }
+
+  try {
+    const { account, disabled } = await ensureTeacherProfileInFirestore(user);
+    if (disabled) {
+      await firebaseSignOut(auth).catch(() => {});
+      clearCloudSessionToken();
+      return { ok: false, error: "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។" };
+    }
+
+    setCloudSessionToken(user.uid);
+    setActiveCachedUserId(account.id);
+
+    const { workspace } = await readWorkspaceFromFirestore(user.uid, account);
+    if (workspace) {
+      setLastKnownCloudVersion(workspace.version);
+      saveUserIsolatedCache(account, workspace);
       updateLastSyncStatus({
-        syncedAt: data.workspace.updatedAt || new Date().toISOString(),
-        storageBackend: data.storageBackend || "cloudflare-d1",
-        dataCounts: data.workspace.dataCounts,
+        syncedAt: workspace.updatedAt || new Date().toISOString(),
+        storageBackend: FIREBASE_BACKEND_LABEL,
+        dataCounts: workspace.dataCounts,
       });
     }
+
     return {
       ok: true,
-      account: mergedAccount,
-      token: data.token,
-      workspace: data.workspace,
-      storageBackend: data.storageBackend,
+      account,
+      token: user.uid,
+      workspace,
+      storageBackend: FIREBASE_BACKEND_LABEL,
     };
+  } catch {
+    return { ok: false };
   }
-  return { ok: false };
 }
 
 export async function cloudLogoutSession(): Promise<void> {
   clearCloudSessionToken();
-  await cloudFetchJson("/api/cloud-auth/logout", { method: "POST", timeoutMs: 3000 });
+  try {
+    await firebaseSignOut(auth);
+  } catch {}
 }
 
 export async function cloudResetPassword(params: {
   identifier: string;
-  newPassword: string;
+  newPassword?: string;
   verifyEmail?: string;
   verifySchoolName?: string;
 }): Promise<CloudAuthResult> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/reset-password", {
-    method: "POST",
-    body: params,
-  });
-  if (status >= 200 && status < 300 && data?.ok && data.account && data.token) {
-    setCloudSessionToken(data.token);
-    return { ok: true, account: data.account, token: data.token };
+  const targetEmail = String(params.verifyEmail || params.identifier || "").trim().toLowerCase();
+  if (!targetEmail.includes("@") || isSyntheticAuthEmail(targetEmail)) {
+    return {
+      ok: false,
+      error: "គណនីប្រើតែ Username មិនអាចផ្ញើតំណភ្ជាប់ Reset តាមអ៊ីមែលបានទេ។ សូមទាក់ទង Admin ដើម្បីជួយគ្រប់គ្រងគណនី!",
+    };
   }
-  return { ok: false, error: data?.error || "Password reset failed" };
+  try {
+    await sendPasswordResetEmail(auth, targetEmail);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចផ្ញើតំណភ្ជាប់ Reset Password បានទេ។") };
+  }
 }
 
 export async function cloudFetchPublicAccounts(): Promise<{
@@ -1433,143 +1938,65 @@ export async function cloudFetchPublicAccounts(): Promise<{
   totalAccountsCount: number;
   storageBackend: string;
 } | null> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/accounts", {
-    method: "GET",
-    timeoutMs: 5000,
-  });
-  if (status === 200 && data && Array.isArray(data.accounts)) {
-    return data;
-  }
-  return null;
+  // Privacy protection: never enumerate teacher accounts publicly before sign-in
+  return {
+    accounts: [],
+    totalAccountsCount: 0,
+    storageBackend: FIREBASE_BACKEND_LABEL,
+  };
 }
 
 export async function cloudSaveWorkspace(
-  teacher: TeacherAccount,
-  liveState?: Parameters<typeof collectFullLocalWorkspace>[1],
-  options?: { keepalive?: boolean; silent?: boolean }
-): Promise<{
-  ok: boolean;
-  workspace?: CloudWorkspacePayload;
-  dataCounts?: SavedAccountDataCounts;
-  updatedAt?: string;
-  storageBackend?: string;
-  status?: number;
-  needsReauth?: boolean;
-  error?: string;
-}> {
-  if (!teacher?.id) return { ok: false };
-
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    enqueueOfflineSync(teacher.id, "workspace", undefined, "Device offline");
-    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
-    return { ok: false, error: "Offline" };
+  teacher: TeacherAccount | null,
+  liveState?: {
+    classes?: ClassInfo[];
+    activeClassId?: string;
+    students?: Student[];
+    subjects?: QuizSubject[];
+    cards?: QuizCard[];
+    chapters?: QuizChapter[];
+    pickedIds?: string[];
+    manualCalledIds?: string[];
+  },
+  options?: { keepalive?: boolean; showIndicator?: boolean; throwOnError?: boolean }
+): Promise<{ ok: boolean; dataCounts?: SavedAccountDataCounts; workspace?: CloudWorkspacePayload; error?: string }> {
+  const user = auth.currentUser;
+  if (!teacher?.id || !user || user.uid !== teacher.id) {
+    return { ok: false, error: "Not signed in to Firebase" };
+  }
+  if (isApplyingRemoteSync()) {
+    return { ok: true };
   }
 
-  if (!options?.silent) emitCloudSyncState("syncing");
+  const shouldShowIndicator = options?.showIndicator !== false;
+  if (shouldShowIndicator) emitCloudSyncState("syncing");
 
-  const collected = collectFullLocalWorkspace(teacher, liveState, false);
-  const safeProfile = stripSensitiveAccountFields(teacher);
-  const keyTimestamps = getLocalKeyTimestampsForDump(collected.storageDump, teacher.id);
-  const payload = {
-    accountId: teacher.id,
-    clientId: SYNC_CLIENT_ID,
-    teacherProfile: safeProfile,
-    classes: collected.classes,
-    storageDump: collected.storageDump,
-    keyTimestamps,
-    dataCounts: collected.dataCounts,
-  };
-
-  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
-
-  let { status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
-    method: "POST",
-    body: payload,
-    timeoutMs: 25000,
-    keepalive: options?.keepalive,
-  });
-
-  if (isTransientGateway(status)) {
-    await new Promise((r) => setTimeout(r, 800));
-    ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
-      method: "POST",
-      body: payload,
-      timeoutMs: 25000,
-      keepalive: options?.keepalive,
-    }));
-  }
-
-  if (status === 401) {
-    const recovered = await tryRefreshSessionOnce();
-    if (recovered) {
-      ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/workspace", {
-        method: "POST",
-        body: payload,
-        timeoutMs: 25000,
-        keepalive: options?.keepalive,
-      }));
-    }
-  }
-
-  if (status === 200 && data?.ok) {
-    if (typeof data.version === "number") {
-      setLastKnownCloudVersion(data.version);
-    } else if (typeof data.workspace?.version === "number") {
-      setLastKnownCloudVersion(data.workspace.version);
-    }
-    if (data.workspace?.keyTimestamps) {
-      syncKeyTimestampsFromRemote(data.workspace.keyTimestamps, teacher.id);
-    }
-    saveUserIsolatedCache(safeProfile, {
-      accountId: teacher.id,
-      teacherProfile: safeProfile,
-      classes: collected.classes,
-      storageDump: collected.storageDump,
-      keyTimestamps: data.workspace?.keyTimestamps || keyTimestamps,
-      dataCounts: data.dataCounts || collected.dataCounts,
-      updatedAt: data.updatedAt || new Date().toISOString(),
-      version: typeof data.version === "number" ? data.version : data.workspace?.version || lastKnownCloudVersion,
+  try {
+    const collected = collectFullLocalWorkspace(teacher, liveState, false);
+    const keyTimestamps = getLocalKeyTimestampsForDump(collected.storageDump, teacher.id);
+    const workspace = await writeWorkspaceToFirestore(user.uid, teacher, {
+      ...collected,
+      keyTimestamps,
     });
+    setLastKnownCloudVersion(workspace.version);
+    saveUserIsolatedCache(teacher, workspace);
     clearOfflineSyncQueue(teacher.id);
-    const counts = data.dataCounts || collected.dataCounts;
-    const updatedAt = data.updatedAt || new Date().toISOString();
     updateLastSyncStatus({
-      syncedAt: updatedAt,
-      storageBackend: data.storageBackend || "cloudflare-d1",
-      dataCounts: counts,
+      syncedAt: workspace.updatedAt || new Date().toISOString(),
+      storageBackend: FIREBASE_BACKEND_LABEL,
+      dataCounts: workspace.dataCounts,
     });
-    if (!options?.silent) emitCloudSyncState("synced", undefined, false);
-    return {
-      ok: true,
-      workspace: data.workspace,
-      dataCounts: counts,
-      updatedAt,
-      storageBackend: data.storageBackend,
-      status,
-    };
+    if (shouldShowIndicator) emitCloudSyncState("synced");
+    return { ok: true, dataCounts: workspace.dataCounts, workspace };
+  } catch (err: any) {
+    enqueueOfflineSync(teacher.id, "workspace", undefined, err?.message || "Sync failed");
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (shouldShowIndicator) {
+      emitCloudSyncState(offline ? "offline" : "error", err?.message || "Sync failed", true);
+    }
+    if (options?.throwOnError) throw err;
+    return { ok: false, error: err?.message || "Failed to save workspace" };
   }
-
-  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    const msg = status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})`;
-    enqueueOfflineSync(teacher.id, "workspace", undefined, msg);
-    console.warn("[CloudSync] Workspace save queued:", msg);
-    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
-    return { ok: false, status, error: "Network unreachable" };
-  }
-
-  if (status === 401) {
-    const authErr = "Session expired — please sign in again";
-    enqueueOfflineSync(teacher.id, "workspace", undefined, authErr);
-    if (!options?.silent) emitCloudSyncState("error", authErr, true);
-    notifyAuthRequired(teacher.id);
-    return { ok: false, status: 401, needsReauth: true, error: authErr };
-  }
-
-  const errMsg = data?.error || `Sync failed (HTTP ${status})`;
-  enqueueOfflineSync(teacher.id, "workspace", undefined, errMsg);
-  console.error("[CloudSync] Workspace save error:", status, errMsg);
-  if (!options?.silent) emitCloudSyncState("error", errMsg, true);
-  return { ok: false, status, error: errMsg };
 }
 
 export async function cloudLoadLatestWorkspace(
@@ -1578,231 +2005,122 @@ export async function cloudLoadLatestWorkspace(
 ): Promise<{
   ok: boolean;
   unchanged?: boolean;
-  version?: number;
-  workspace?: CloudWorkspacePayload | null;
-  storageBackend?: string;
-  offline?: boolean;
-  status?: number;
   needsReauth?: boolean;
+  workspace?: CloudWorkspacePayload | null;
+  version?: number;
   error?: string;
 }> {
-  if (!accountId) return { ok: false };
+  const user = auth.currentUser;
+  if (!user) {
+    return { ok: false, needsReauth: true, error: "Unauthorized" };
+  }
+  if (accountId && normUserId(accountId) !== normUserId(user.uid)) {
+    return { ok: false, needsReauth: true, error: "Account mismatch" };
+  }
 
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    if (options?.showIndicator) {
-      emitCloudSyncState("offline", "Offline - Queued", hasPendingOfflineSync(accountId));
+  try {
+    const pSnap = await getDoc(doc(db, "teachers", user.uid));
+    const isAdminFlag = await checkIsAdminUid(user);
+    const profile = pSnap.exists()
+      ? docDataToTeacherAccount(pSnap.data() as Record<string, any>, user.uid, isAdminFlag)
+      : {
+          id: user.uid,
+          name: user.displayName || user.email?.split("@")[0] || "គ្រូបង្រៀន",
+          schoolName: "",
+          username: user.email?.split("@")[0] || user.uid,
+          isAdmin: isAdminFlag,
+        };
+    const res = await readWorkspaceFromFirestore(user.uid, profile, {
+      sinceVersion: options?.sinceVersion,
+    });
+    if (res.unchanged) {
+      return { ok: true, unchanged: true, version: res.version };
     }
-    return { ok: false, offline: true, error: "Offline" };
-  }
-
-  if (options?.showIndicator) {
-    emitCloudSyncState("syncing");
-  }
-
-  const params = new URLSearchParams({ accountId });
-  if (options?.sinceVersion && options.sinceVersion > 0) {
-    params.set("sinceVersion", String(Math.floor(options.sinceVersion)));
-  }
-
-  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
-  const url = `/api/cloud-sync/workspace?${params.toString()}`;
-  let { status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 });
-
-  if (isTransientGateway(status)) {
-    await new Promise((r) => setTimeout(r, 800));
-    ({ status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 }));
-  }
-
-  if (status === 401) {
-    const recovered = await tryRefreshSessionOnce();
-    if (recovered) {
-      ({ status, data } = await cloudFetchJson<any>(url, { method: "GET", timeoutMs: 12000 }));
+    if (res.workspace) {
+      setLastKnownCloudVersion(res.workspace.version);
+      saveUserIsolatedCache(profile, res.workspace);
+      updateLastSyncStatus({
+        syncedAt: res.workspace.updatedAt || new Date().toISOString(),
+        storageBackend: FIREBASE_BACKEND_LABEL,
+        dataCounts: res.workspace.dataCounts,
+      });
     }
+    return { ok: true, unchanged: false, workspace: res.workspace, version: res.version };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Failed to load workspace" };
   }
-
-  if (status === 200 && data?.ok) {
-    if (data.workspace?.accountId && normUserId(data.workspace.accountId) !== normUserId(accountId)) {
-      console.error("[CloudSync] Rejected mismatched workspace owner from server response");
-      if (options?.showIndicator) {
-        emitCloudSyncState("error", "Account ownership mismatch", false);
-      }
-      return { ok: false, status: 403, error: "Account ownership mismatch" };
-    }
-    if (typeof data.version === "number" && data.version > 0) {
-      setLastKnownCloudVersion(data.version);
-    }
-    if (data.workspace?.keyTimestamps) {
-      syncKeyTimestampsFromRemote(data.workspace.keyTimestamps, accountId);
-    }
-    if (options?.showIndicator) {
-      emitCloudSyncState("synced", undefined, false);
-    }
-    return {
-      ok: true,
-      unchanged: Boolean(data.unchanged),
-      version: typeof data.version === "number" ? data.version : data.workspace?.version,
-      workspace: data.unchanged ? null : data.workspace || null,
-      storageBackend: data.storageBackend,
-      status,
-    };
-  }
-
-  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    if (options?.showIndicator) {
-      emitCloudSyncState("offline", "Offline - Queued", hasPendingOfflineSync(accountId));
-    }
-    return { ok: false, status, offline: true, error: status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})` };
-  }
-
-  if (status === 401) {
-    const authErr = "Session expired — please sign in again";
-    if (options?.showIndicator) {
-      emitCloudSyncState("error", authErr, hasPendingOfflineSync(accountId));
-    }
-    notifyAuthRequired(accountId);
-    return { ok: false, status: 401, needsReauth: true, error: authErr };
-  }
-
-  const errMsg = data?.error || `Cloud fetch failed (HTTP ${status})`;
-  console.error("[CloudSync] Failed to load latest workspace:", status, errMsg);
-  if (options?.showIndicator) {
-    emitCloudSyncState("error", errMsg, hasPendingOfflineSync(accountId));
-  }
-  return { ok: false, status, error: errMsg };
 }
 
 export async function cloudSaveTeacherProfile(
   teacher: TeacherAccount,
-  options?: { keepalive?: boolean; silent?: boolean }
-): Promise<boolean> {
-  if (!teacher?.id) return false;
-  const safeProfile = stripSensitiveAccountFields(teacher);
-
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    enqueueOfflineSync(teacher.id, "profile", safeProfile, "Device offline");
-    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
-    return false;
+  options?: { keepalive?: boolean }
+): Promise<{ ok: boolean; account?: TeacherAccount; error?: string }> {
+  const user = auth.currentUser;
+  if (!teacher?.id || !user || user.uid !== teacher.id) {
+    return { ok: false, error: "Not signed in to Firebase" };
   }
 
-  if (!options?.silent) emitCloudSyncState("syncing");
-  const isTransientGateway = (code: number) => code === 502 || code === 503 || code === 504;
-  const body = { accountId: teacher.id, clientId: SYNC_CLIENT_ID, profile: safeProfile };
-  let { status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
-    method: "POST",
-    body,
-    timeoutMs: 20000,
-    keepalive: options?.keepalive,
-  });
+  void options;
+  const nowTs = Date.now();
+  const isAdminFlag = await checkIsAdminUid(user);
+  const nextProfile = { ...stripSensitiveAccountFields(teacher), id: user.uid, profileUpdatedAt: nowTs };
+  const path = `teachers/${user.uid}`;
+  const updatePayload: Record<string, any> = {
+    name: String(nextProfile.name || "គ្រូបង្រៀន").trim().slice(0, 160),
+    schoolName: String(nextProfile.schoolName || "").trim().slice(0, 240),
+    username: String(nextProfile.username || user.uid).trim().slice(0, 120),
+    profileUpdatedAt: nowTs,
+    updatedAt: new Date().toISOString(),
+  };
+  if (nextProfile.subjects !== undefined) updatePayload.subjects = String(nextProfile.subjects || "").trim().slice(0, 200);
+  if (nextProfile.role !== undefined) updatePayload.role = String(nextProfile.role || "").trim().slice(0, 120);
+  if (nextProfile.gender === "ប្រុស" || nextProfile.gender === "ស្រី") updatePayload.gender = nextProfile.gender;
+  if (nextProfile.title !== undefined) updatePayload.title = String(nextProfile.title || "").trim().slice(0, 60);
+  if (nextProfile.avatarUrl !== undefined) updatePayload.avatarUrl = sanitizeImageForFirestore(nextProfile.avatarUrl);
+  if (nextProfile.schoolLogoUrl !== undefined) updatePayload.schoolLogoUrl = sanitizeImageForFirestore(nextProfile.schoolLogoUrl);
+  if (nextProfile.preferences) updatePayload.preferences = cleanFirestoreData(nextProfile.preferences);
 
-  if (isTransientGateway(status)) {
-    await new Promise((r) => setTimeout(r, 800));
-    ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
-      method: "POST",
-      body,
-      timeoutMs: 20000,
-      keepalive: options?.keepalive,
-    }));
+  try {
+    await setDoc(doc(db, "teachers", user.uid), updatePayload, { merge: true });
+    return { ok: true, account: { ...nextProfile, isAdmin: isAdminFlag } };
+  } catch (err: any) {
+    enqueueOfflineSync(user.uid, "profile", nextProfile, err?.message || "Profile save failed");
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    return { ok: false, error: err?.message || "Failed to save profile" };
   }
-
-  if (status === 401) {
-    const recovered = await tryRefreshSessionOnce();
-    if (recovered) {
-      ({ status, data } = await cloudFetchJson<any>("/api/cloud-sync/profile", {
-        method: "POST",
-        body,
-        timeoutMs: 20000,
-        keepalive: options?.keepalive,
-      }));
-    }
-  }
-
-  if (status === 200 && !!data?.ok) {
-    if (!hasPendingOfflineSync(teacher.id)) {
-      clearOfflineSyncQueue(teacher.id);
-    }
-    if (!options?.silent) emitCloudSyncState("synced", undefined, false);
-    return true;
-  }
-
-  if (status === 0 || isTransientGateway(status) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    const msg = status === 0 ? "Network unreachable" : `Server temporarily unavailable (HTTP ${status})`;
-    enqueueOfflineSync(teacher.id, "profile", safeProfile, msg);
-    console.warn("[CloudSync] Profile save queued:", msg);
-    if (!options?.silent) emitCloudSyncState("offline", "Offline - Queued", true);
-  } else if (status === 401) {
-    const authErr = "Session expired — please sign in again";
-    enqueueOfflineSync(teacher.id, "profile", safeProfile, authErr);
-    if (!options?.silent) emitCloudSyncState("error", authErr, true);
-    notifyAuthRequired(teacher.id);
-  } else {
-    const errMsg = data?.error || `Profile sync failed (HTTP ${status})`;
-    enqueueOfflineSync(teacher.id, "profile", safeProfile, errMsg);
-    console.error("[CloudSync] Profile save error:", status, errMsg);
-    if (!options?.silent) emitCloudSyncState("error", errMsg, true);
-  }
-  return false;
 }
 
-/**
- * Flushes any queued offline profile or workspace edits to Cloudflare D1/KV cleanly.
- * Safe to call repeatedly on reconnect, focus, or manual retry; deduplicates in-flight calls.
- */
 export async function flushOfflineSyncQueue(
   teacher: TeacherAccount,
-  liveState?: Parameters<typeof collectFullLocalWorkspace>[1]
-): Promise<{
-  ok: boolean;
-  syncedAnything: boolean;
-  workspace?: CloudWorkspacePayload;
-  needsReauth?: boolean;
-  error?: string;
-}> {
-  if (!teacher?.id) return { ok: true, syncedAnything: false };
-  const entry = readOfflineQueue();
-  if (!entry || entry.accountId.toLowerCase() !== teacher.id.trim().toLowerCase()) {
-    return { ok: true, syncedAnything: false };
-  }
-  if (!entry.pendingWorkspace && !entry.pendingProfile) {
-    clearOfflineSyncQueue(teacher.id);
-    return { ok: true, syncedAnything: false };
-  }
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    emitCloudSyncState("offline", "Offline - Queued", true);
-    return { ok: false, syncedAnything: false, error: "Offline" };
-  }
+  liveState?: any
+): Promise<{ ok: boolean; syncedAnything: boolean; workspace?: CloudWorkspacePayload; error?: string }> {
   if (offlineFlushInFlight) return offlineFlushInFlight;
+  const pending = readOfflineQueue(teacher.id);
+  if (!pending || (!pending.pendingWorkspace && !pending.pendingProfile)) {
+    return { ok: true, syncedAnything: false };
+  }
 
   offlineFlushInFlight = (async () => {
     try {
-      let latestTeacher = teacher;
-      if (entry.pendingProfile) {
-        latestTeacher = mergeTeacherProfiles(teacher, entry.pendingProfile);
-        const profOk = await cloudSaveTeacherProfile(latestTeacher);
-        if (!profOk) {
-          const authMissing = !getCloudSessionToken();
-          return {
-            ok: false,
-            syncedAnything: false,
-            needsReauth: authMissing,
-            error: authMissing ? "Session expired — please sign in again" : "Profile flush failed",
-          };
+      let syncedAnything = false;
+      let workspace: CloudWorkspacePayload | undefined;
+      if (pending.pendingProfile) {
+        const pRes = await cloudSaveTeacherProfile(pending.pendingProfile);
+        if (pRes.ok) syncedAnything = true;
+      }
+      if (pending.pendingWorkspace) {
+        const wRes = await cloudSaveWorkspace(teacher, liveState, { showIndicator: false });
+        if (wRes.ok) {
+          syncedAnything = true;
+          workspace = wRes.workspace;
         }
       }
-      if (entry.pendingWorkspace) {
-        const wsRes = await cloudSaveWorkspace(latestTeacher, liveState);
-        if (!wsRes.ok) {
-          return {
-            ok: false,
-            syncedAnything: false,
-            needsReauth: wsRes.needsReauth,
-            error: wsRes.error || "Workspace flush failed",
-          };
-        }
+      if (syncedAnything) {
         clearOfflineSyncQueue(teacher.id);
-        return { ok: true, syncedAnything: true, workspace: wsRes.workspace };
       }
-      clearOfflineSyncQueue(teacher.id);
-      return { ok: true, syncedAnything: true };
+      return { ok: syncedAnything, syncedAnything, workspace };
+    } catch (err: any) {
+      return { ok: false, syncedAnything: false, error: err?.message || "Offline flush failed" };
     } finally {
       offlineFlushInFlight = null;
     }
@@ -1811,72 +2129,12 @@ export async function flushOfflineSyncQueue(
   return offlineFlushInFlight;
 }
 
-let hasMigratedLocalAccountsThisBoot = false;
-
-/**
- * Automatically preserves ALL accounts that were already signed up locally (plus their saved
- * local snapshots) into the Cloudflare / server store once per browser boot without overwriting
- * any existing server accounts.
- */
 export async function syncAlreadySignedUpAccountsToCloud(): Promise<void> {
-  if (typeof window === "undefined" || hasMigratedLocalAccountsThisBoot) return;
-  hasMigratedLocalAccountsThisBoot = true;
-
-  try {
-    const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
-    if (!raw) return;
-    const accounts = JSON.parse(raw);
-    if (!Array.isArray(accounts) || accounts.length === 0) return;
-
-    const items = accounts
-      .filter((acc: any) => acc && (acc.id || acc.username || acc.email))
-      .map((acc: any) => {
-        const snapRaw =
-          localStorage.getItem(`khmer_teacher_account_snapshot_${acc.id}`) ||
-          (acc.username
-            ? localStorage.getItem(`khmer_teacher_account_snapshot_user_${String(acc.username).trim().toLowerCase()}`)
-            : null);
-        let workspace: any = undefined;
-        if (snapRaw) {
-          try {
-            const snap = JSON.parse(snapRaw);
-            const storageDump: Record<string, any> = {};
-            if (snap?.perClassData && typeof snap.perClassData === "object") {
-              Object.values(snap.perClassData).forEach((keyMap: any) => {
-                if (keyMap && typeof keyMap === "object") {
-                  Object.entries(keyMap).forEach(([k, v]) => {
-                    storageDump[k] = typeof v === "string" ? safeParseJson(v) : v;
-                  });
-                }
-              });
-            }
-            if (snap?.examsRaw) storageDump["khmer_teacher_exams"] = safeParseJson(snap.examsRaw);
-            if (snap?.lessonPlansRaw) storageDump["khmer_teacher_lesson_plans_v1"] = safeParseJson(snap.lessonPlansRaw);
-            if (snap?.aiLessonsRaw) storageDump["khmer_teacher_ai_lessons_v1"] = safeParseJson(snap.aiLessonsRaw);
-
-            workspace = {
-              classes: Array.isArray(snap?.classes) ? snap.classes : [],
-              storageDump,
-            };
-          } catch {}
-        }
-        return { account: acc, workspace };
-      });
-
-    if (items.length > 0) {
-      await cloudFetchJson("/api/cloud-auth/migrate-local-accounts", {
-        method: "POST",
-        body: { items },
-        timeoutMs: 8000,
-      });
-    }
-  } catch {
-    // Non-blocking background migration
-  }
+  // Handled directly by Firebase Auth + Firestore
 }
 
 // =========================================================================
-// ADMIN ACCOUNT MANAGEMENT CLIENT HELPERS
+// ADMIN ACCOUNT MANAGEMENT (FIREBASE AUTH + FIRESTORE)
 // =========================================================================
 
 export interface AdminStatusResponse {
@@ -1908,20 +2166,22 @@ export async function cloudGetAdminStatusWithAuthState(): Promise<{
   status: number;
   data: AdminStatusResponse | null;
 }> {
-  let res = await cloudFetchJson<AdminStatusResponse>("/api/cloud-auth/admin-status", {
-    method: "GET",
-    timeoutMs: 8000,
-  });
-  if (res.status === 401) {
-    const refreshed = await tryRefreshSessionOnce();
-    if (refreshed) {
-      res = await cloudFetchJson<AdminStatusResponse>("/api/cloud-auth/admin-status", {
-        method: "GET",
-        timeoutMs: 8000,
-      });
-    }
+  const user = auth.currentUser || (await waitForFirebaseAuth());
+  if (!user) {
+    return { status: 401, data: null };
   }
-  return { status: res.status, data: res.status === 200 ? res.data : null };
+  const isEnvAdmin = isBootstrappedAdminUser(user);
+  const isAdminFlag = isEnvAdmin || (await checkIsAdminUid(user));
+  return {
+    status: 200,
+    data: {
+      isAdmin: isAdminFlag,
+      hasAnyAdmin: true,
+      canClaimAdmin: false,
+      configuredByEnv: isEnvAdmin,
+      storageBackend: FIREBASE_BACKEND_LABEL,
+    },
+  };
 }
 
 export async function cloudGetAdminStatus(): Promise<AdminStatusResponse | null> {
@@ -1930,34 +2190,62 @@ export async function cloudGetAdminStatus(): Promise<AdminStatusResponse | null>
 }
 
 export async function cloudClaimAdmin(): Promise<{ ok: true; account: TeacherAccount } | { ok: false; error: string }> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-claim", {
-    method: "POST",
-    body: {},
-    timeoutMs: 12000,
-  });
-  if (status === 200 && data?.ok && data?.account) {
-    return { ok: true, account: data.account };
-  }
-  return { ok: false, error: data?.error || `Failed (${status})` };
+  return {
+    ok: false,
+    error: `សិទ្ធិ Admin ដំបូងត្រូវបានកំណត់ឱ្យអ៊ីមែល ${BOOTSTRAPPED_ADMIN_EMAIL} (ចូលតាម Google)។`,
+  };
 }
 
 export async function cloudAdminListUsers(): Promise<
   | { ok: true; accounts: AdminUserSummary[]; totalAccountsCount: number; storageBackend: string }
   | { ok: false; error: string; status: number }
 > {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-users", {
-    method: "GET",
-    timeoutMs: 12000,
-  });
-  if (status === 200 && data?.ok && Array.isArray(data.accounts)) {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, status: 401, error: "Unauthorized" };
+  try {
+    const [teachersSnap, adminsSnap] = await Promise.all([
+      getDocs(query(collection(db, "teachers"), limit(200))),
+      getDocs(query(collection(db, "admins"), limit(200))),
+    ]);
+    const adminSet = new Set<string>();
+    adminsSnap.forEach((d) => adminSet.add(d.id));
+
+    const accounts: AdminUserSummary[] = [];
+    teachersSnap.forEach((d) => {
+      const data = d.data() as Record<string, any>;
+      if (!data) return;
+      const email = data.email && !isSyntheticAuthEmail(data.email) ? String(data.email) : undefined;
+      const isEnv = Boolean(email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL);
+      accounts.push({
+        id: d.id,
+        username: String(data.username || d.id),
+        name: String(data.name || data.username || d.id),
+        email,
+        schoolName: String(data.schoolName || ""),
+        subjects: data.subjects || undefined,
+        gender: data.gender === "ស្រី" ? "ស្រី" : data.gender === "ប្រុស" ? "ប្រុស" : undefined,
+        title: data.title || undefined,
+        isAdmin: isEnv || adminSet.has(d.id) || data.isAdmin === true,
+        isEnvAdmin: isEnv,
+        authProvider: data.authProvider || "username",
+        createdAt: String(data.createdAt || ""),
+        lastLoginAt: String(data.lastLoginAt || ""),
+        updatedAt: String(data.updatedAt || ""),
+      });
+    });
+
+    accounts.sort((a, b) => (b.lastLoginAt || b.createdAt).localeCompare(a.lastLoginAt || a.createdAt));
+
     return {
       ok: true,
-      accounts: data.accounts,
-      totalAccountsCount: Number(data.totalAccountsCount || data.accounts.length),
-      storageBackend: String(data.storageBackend || "cloudflare-d1"),
+      accounts,
+      totalAccountsCount: accounts.length,
+      storageBackend: FIREBASE_BACKEND_LABEL,
     };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.LIST, "teachers");
+    return { ok: false, status: 403, error: "គ្មានសិទ្ធិ Admin ដើម្បីមើលបញ្ជីគណនីឡើយ។" };
   }
-  return { ok: false, status, error: data?.error || `Failed (${status})` };
 }
 
 export async function cloudAdminCreateUser(payload: {
@@ -1971,65 +2259,192 @@ export async function cloudAdminCreateUser(payload: {
   title?: string;
   makeAdmin?: boolean;
 }): Promise<{ ok: true; account: AdminUserSummary; totalAccountsCount: number } | { ok: false; error: string }> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-create-user", {
-    method: "POST",
-    body: payload,
-    timeoutMs: 15000,
-  });
-  if ((status === 201 || status === 200) && data?.ok && data?.account) {
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  const cleanUsername = String(payload.username || "").trim().replace(/^@/, "");
+  const cleanEmail = payload.email ? String(payload.email).trim().toLowerCase() : "";
+  if (!cleanUsername || !payload.name.trim()) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះគ្រូ និង Username!" };
+  }
+  if (!payload.password || payload.password.length < 6) {
+    return { ok: false, error: "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
+  }
+
+  const authEmail = cleanEmail || usernameToAuthEmail(cleanUsername);
+  const secondaryAuth = getSecondaryAuth();
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, authEmail, payload.password);
+    const newUid = cred.user.uid;
+    await firebaseSignOut(secondaryAuth).catch(() => {});
+
+    const nowIso = new Date().toISOString();
+    const profileDoc = {
+      ...sanitizeTeacherProfileDoc(
+        {
+          id: newUid,
+          name: payload.name.trim(),
+          username: cleanUsername,
+          email: cleanEmail || undefined,
+          schoolName: payload.schoolName?.trim() || "",
+          subjects: payload.subjects?.trim() || undefined,
+          gender: payload.gender,
+          title: payload.title === "អ្នកគ្រូ" ? "អ្នកគ្រូ" : payload.title === "លោកគ្រូ" ? "លោកគ្រូ" : undefined,
+          authProvider: cleanEmail ? "email" : "username",
+          profileUpdatedAt: Date.now(),
+        },
+        newUid,
+        Boolean(payload.makeAdmin)
+      ),
+      createdAt: nowIso,
+      lastLoginAt: "",
+    };
+
+    // Admin writes the teacher profile doc using their own authenticated primary db session
+    await setDoc(doc(db, "teachers", newUid), profileDoc);
+    if (payload.makeAdmin) {
+      await setDoc(doc(db, "admins", newUid), {
+        uid: newUid,
+        grantedBy: adminUser.uid,
+        createdAt: nowIso,
+      });
+    }
+
     return {
       ok: true,
-      account: data.account,
-      totalAccountsCount: Number(data.totalAccountsCount || 1),
+      account: {
+        id: newUid,
+        username: cleanUsername,
+        name: payload.name.trim(),
+        email: cleanEmail || undefined,
+        schoolName: payload.schoolName?.trim() || "",
+        subjects: payload.subjects?.trim() || undefined,
+        gender: payload.gender,
+        title: payload.title,
+        isAdmin: Boolean(payload.makeAdmin),
+        isEnvAdmin: false,
+        authProvider: cleanEmail ? "email" : "username",
+        createdAt: nowIso,
+        lastLoginAt: "",
+        updatedAt: nowIso,
+      },
+      totalAccountsCount: 1,
     };
+  } catch (err: any) {
+    await firebaseSignOut(secondaryAuth).catch(() => {});
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចបង្កើតគណនីគ្រូថ្មីបានទេ!") };
   }
-  return { ok: false, error: data?.error || `Failed (${status})` };
 }
 
 export async function cloudAdminResetUserPassword(
   accountId: string,
-  newPassword: string
+  _newPassword: string
 ): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; error: string }> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-reset-password", {
-    method: "POST",
-    body: { accountId, newPassword },
-    timeoutMs: 12000,
-  });
-  if (status === 200 && data?.ok && data?.account) {
-    return { ok: true, account: data.account };
+  try {
+    const snap = await getDoc(doc(db, "teachers", accountId));
+    if (!snap.exists()) {
+      return { ok: false, error: "រកមិនឃើញគណនីគ្រូនេះទេ។" };
+    }
+    const data = snap.data() as Record<string, any>;
+    const realEmail = data.email && !isSyntheticAuthEmail(data.email) ? String(data.email).trim() : "";
+    if (!realEmail) {
+      return {
+        ok: false,
+        error: "គណនីនេះមិនមានអ៊ីមែលពិតប្រាកដទេ។ សូមផ្លាស់ប្តូរលេខសម្ងាត់ផ្ទាល់ក្នុង Firebase Console → Authentication → Users ។",
+      };
+    }
+    await sendPasswordResetEmail(auth, realEmail);
+    return {
+      ok: true,
+      account: {
+        id: accountId,
+        username: String(data.username || accountId),
+        name: String(data.name || accountId),
+        email: realEmail,
+        schoolName: String(data.schoolName || ""),
+        subjects: data.subjects || undefined,
+        gender: data.gender,
+        title: data.title,
+        isAdmin: Boolean(data.isAdmin),
+        isEnvAdmin: realEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL,
+        authProvider: data.authProvider || "email",
+        createdAt: String(data.createdAt || ""),
+        lastLoginAt: String(data.lastLoginAt || ""),
+        updatedAt: String(data.updatedAt || ""),
+      },
+    };
+  } catch (err: any) {
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចផ្ញើតំណភ្ជាប់ Reset Password បានទេ!") };
   }
-  return { ok: false, error: data?.error || `Failed (${status})` };
 }
 
 export async function cloudAdminUpdateUserRole(
   accountId: string,
   makeAdmin: boolean
 ): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; error: string }> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-update-role", {
-    method: "POST",
-    body: { accountId, makeAdmin },
-    timeoutMs: 12000,
-  });
-  if (status === 200 && data?.ok && data?.account) {
-    return { ok: true, account: data.account };
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  try {
+    const teacherRef = doc(db, "teachers", accountId);
+    const snap = await getDoc(teacherRef);
+    if (!snap.exists()) return { ok: false, error: "រកមិនឃើញគណនីគ្រូនេះទេ។" };
+    const data = snap.data() as Record<string, any>;
+    const nowIso = new Date().toISOString();
+
+    if (makeAdmin) {
+      await setDoc(doc(db, "admins", accountId), {
+        uid: accountId,
+        grantedBy: adminUser.uid,
+        createdAt: nowIso,
+      });
+    } else {
+      await deleteDoc(doc(db, "admins", accountId));
+    }
+    await setDoc(teacherRef, { isAdmin: makeAdmin, updatedAt: nowIso }, { merge: true });
+
+    return {
+      ok: true,
+      account: {
+        id: accountId,
+        username: String(data.username || accountId),
+        name: String(data.name || accountId),
+        email: data.email && !isSyntheticAuthEmail(data.email) ? String(data.email) : undefined,
+        schoolName: String(data.schoolName || ""),
+        subjects: data.subjects || undefined,
+        gender: data.gender,
+        title: data.title,
+        isAdmin: makeAdmin,
+        isEnvAdmin: false,
+        authProvider: data.authProvider || "username",
+        createdAt: String(data.createdAt || ""),
+        lastLoginAt: String(data.lastLoginAt || ""),
+        updatedAt: nowIso,
+      },
+    };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.UPDATE, `admins/${accountId}`);
+    return { ok: false, error: "មិនអាចកែប្រែសិទ្ធិគណនីបានទេ។" };
   }
-  return { ok: false, error: data?.error || `Failed (${status})` };
 }
 
 export async function cloudAdminDeleteUser(
   accountId: string
 ): Promise<{ ok: true; deletedId: string; totalAccountsCount: number } | { ok: false; error: string }> {
-  const { status, data } = await cloudFetchJson<any>("/api/cloud-auth/admin-delete-user", {
-    method: "POST",
-    body: { accountId },
-    timeoutMs: 15000,
-  });
-  if (status === 200 && data?.ok) {
-    return {
-      ok: true,
-      deletedId: String(data.deletedId || accountId),
-      totalAccountsCount: Number(data.totalAccountsCount || 0),
-    };
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  if (accountId === adminUser.uid) {
+    return { ok: false, error: "មិនអាចលុបគណនី Admin ផ្ទាល់ខ្លួនបានទេ!" };
   }
-  return { ok: false, error: data?.error || `Failed (${status})` };
+  try {
+    await deleteDoc(doc(db, "admins", accountId)).catch(() => {});
+    await setDoc(
+      doc(db, "teachers", accountId),
+      { disabled: true, isAdmin: false, updatedAt: new Date().toISOString() },
+      { merge: true }
+    ).catch(() => {});
+    await deleteDoc(doc(db, "teachers", accountId));
+    return { ok: true, deletedId: accountId, totalAccountsCount: 0 };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.DELETE, `teachers/${accountId}`);
+    return { ok: false, error: "មិនអាចលុបគណនីបានទេ។" };
+  }
 }

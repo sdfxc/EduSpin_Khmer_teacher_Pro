@@ -18,16 +18,6 @@ import {
   handleStudentJoin,
   handleStudentAnswer,
 } from "./server/studyGameRealtime.js";
-import {
-  attachAccountRealtimeSyncServer,
-  broadcastProfileUpdate,
-  broadcastWorkspaceUpdate,
-  disconnectAccountSockets,
-} from "./server/accountRealtimeSync.js";
-import {
-  handleCloudAuthRoute,
-  handleCloudSyncRoute,
-} from "./server/cloudAuthRoutes.js";
 
 const app = express();
 const PORT = 3000;
@@ -172,72 +162,6 @@ app.post("/api/study-game/answer", (req, res) => {
   return res.status(200).json(handleStudentAnswer(teacherId, classId, payload));
 });
 
-// =========================================================================
-// CLOUDFLARE / SERVER ACCOUNT AUTHENTICATION, TURNSTILE & WORKSPACE SYNC
-// =========================================================================
-
-app.use(["/api/cloud-auth", "/api/cloud-sync"], (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  next();
-});
-
-app.all("/api/cloud-auth/:action", async (req, res) => {
-  try {
-    const result = await handleCloudAuthRoute({
-      method: req.method,
-      action: String(req.params.action || ""),
-      body: req.body,
-      query: req.query as Record<string, string | string[] | undefined>,
-      headers: req.headers as Record<string, string | string[] | undefined>,
-      ip: req.ip,
-    });
-    if (result.setCookie) {
-      res.setHeader("Set-Cookie", result.setCookie);
-    }
-    if (result.revokeAccountId) {
-      disconnectAccountSockets(result.revokeAccountId);
-    }
-    return res.status(result.status).json(result.payload);
-  } catch (err: any) {
-    console.error("[CloudAuth] Unhandled route error:", err?.message || String(err));
-    return res.status(503).json({ error: "Cloud auth temporarily unavailable" });
-  }
-});
-
-app.all("/api/cloud-sync/:action", async (req, res) => {
-  try {
-    const result = await handleCloudSyncRoute({
-      method: req.method,
-      action: String(req.params.action || ""),
-      body: req.body,
-      query: req.query as Record<string, string | string[] | undefined>,
-      headers: req.headers as Record<string, string | string[] | undefined>,
-      ip: req.ip,
-    });
-    if (result.setCookie) {
-      res.setHeader("Set-Cookie", result.setCookie);
-    }
-    if (result.broadcastWorkspace) {
-      broadcastWorkspaceUpdate(
-        result.broadcastWorkspace.accountId,
-        result.broadcastWorkspace.workspace,
-        result.broadcastWorkspace.originClientId
-      );
-    }
-    if (result.broadcastProfile) {
-      broadcastProfileUpdate(
-        result.broadcastProfile.accountId,
-        result.broadcastProfile.account,
-        result.broadcastProfile.originClientId
-      );
-    }
-    return res.status(result.status).json(result.payload);
-  } catch (err: any) {
-    console.error("[CloudSync] Unhandled route error:", err?.message || String(err));
-    return res.status(503).json({ error: "Cloud sync temporarily unavailable" });
-  }
-});
-
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -280,9 +204,8 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 
-  // Attach real-time Study Game & Multi-Device Account Sync WebSocket servers on same port (3000)
+  // Attach real-time Study Game WebSocket server on same port (3000)
   attachStudyGameWebSocketServer(server);
-  attachAccountRealtimeSyncServer(server);
 
   // Handle termination signals gracefully for Cloud Run
   const shutdown = () => {

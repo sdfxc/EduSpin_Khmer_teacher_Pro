@@ -94,16 +94,33 @@ export {
 };
 
 // Auto-detect long polling only when WebChannel/WebSocket is blocked, keeping mobile & desktop sync fast
+const FIRESTORE_DATABASE_ID = (firebaseConfig as any).firestoreDatabaseId || undefined;
 try {
-  initializeFirestore(app, {
-    experimentalAutoDetectLongPolling: true,
-  });
+  if (FIRESTORE_DATABASE_ID) {
+    initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+    }, FIRESTORE_DATABASE_ID);
+  } else {
+    initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+    });
+  }
 } catch {
   // Already initialized or fallback
 }
 
-// Initialize Firestore
-export const db = getFirestore(app); /* CRITICAL: The app will break without this line */
+// Initialize Firestore against the provisioned database ID
+export const db = FIRESTORE_DATABASE_ID
+  ? getFirestore(app, FIRESTORE_DATABASE_ID)
+  : getFirestore(app);
+
+// Secondary isolated Firebase Auth instance (in-memory) so Admins can create new teacher accounts without signing themselves out
+export function getSecondaryAuth() {
+  const name = 'eduspin-admin-creator';
+  const existing = getApps().find((a) => a.name === name);
+  const secondaryApp = existing || initializeApp(firebaseConfig, name);
+  return getAuth(secondaryApp);
+}
 
 // Validate connection on boot as recommended in skill guidelines with non-blocking timeout
 export async function testConnection() {

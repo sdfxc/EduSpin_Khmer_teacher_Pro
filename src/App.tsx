@@ -48,7 +48,7 @@ import {
   setActiveCachedUserId,
   stripSensitiveAccountFields,
   syncAlreadySignedUpAccountsToCloud,
-} from './lib/cloudflareAccountClient';
+} from './lib/cloudAccountClient';
 import {
   connectRealtimeAccountSync,
   RealtimeAccountSyncHandle,
@@ -911,6 +911,11 @@ export default function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        const savedId = String(parsed?.id || '');
+        if (/^(email_|fb_|tg_)/.test(savedId)) {
+          localStorage.removeItem('logged_in_teacher');
+          return null;
+        }
         return parsed;
       } catch (e) {
         console.error(e);
@@ -927,41 +932,37 @@ export default function App() {
     return Boolean(na && nb && na === nb);
   }, []);
 
-  // Keep teacher session in sync with Firebase Auth ONLY when no Cloud account is already active (never hijack password/Cloud sessions)
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+
+  // Keep teacher session in sync with Firebase Auth using authoritative user.uid
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
-      if (user && user.email) {
-        if (getCloudSessionToken()) return;
+      setFirebaseUid(user?.uid || null);
+      if (user) {
+        if (getCloudSessionToken() && getCloudSessionToken() === user.uid) return;
         try {
-          if (localStorage.getItem('logged_in_teacher')) return;
+          const existingRaw = localStorage.getItem('logged_in_teacher');
+          if (existingRaw) {
+            const existingParsed = JSON.parse(existingRaw);
+            if (existingParsed?.id === user.uid) return;
+          }
         } catch {}
-        const cleanId = `email_${user.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+        const email = user.email || '';
         setTeacher(prev => {
-          if (prev) return prev;
+          if (prev && prev.id === user.uid) return prev;
           const incomingData: TeacherAccount = {
-            id: cleanId,
-            name: user.displayName || `លោកគ្រូ (${user.email!.split('@')[0]})`,
+            id: user.uid,
+            name: user.displayName || (email ? `លោកគ្រូ (${email.split('@')[0]})` : 'លោកគ្រូ/អ្នកគ្រូ'),
             schoolName: '',
-            username: user.email!.split('@')[0],
-            email: user.email!,
+            username: email ? email.split('@')[0] : user.uid.slice(0, 8),
+            email: email || undefined,
             avatarUrl: user.photoURL || undefined,
             authProvider: 'google'
           };
-          let savedLocalMatch: TeacherAccount | null = null;
           try {
-            const rawList = localStorage.getItem('khmer_teacher_accounts_list');
-            if (rawList) {
-              const arr = JSON.parse(rawList);
-              if (Array.isArray(arr)) {
-                savedLocalMatch = arr.find((a: any) => a && (a.id === cleanId || (a.email && String(a.email).toLowerCase() === user.email!.toLowerCase()))) || null;
-              }
-            }
+            localStorage.setItem('logged_in_teacher', JSON.stringify(incomingData));
           } catch {}
-          const merged = savedLocalMatch ? mergeTeacherProfiles(savedLocalMatch, incomingData) : incomingData;
-          try {
-            localStorage.setItem('logged_in_teacher', JSON.stringify(merged));
-          } catch {}
-          return merged;
+          return incomingData;
         });
       }
     });
@@ -1181,14 +1182,21 @@ export default function App() {
       return;
     }
 
+    const authedUid = firebaseUid || auth.currentUser?.uid || null;
+    if (!authedUid || authedUid !== teacher.id) {
+      // Wait for Firebase Auth session (or re-login) before querying owner-isolated Firestore docs
+      setLoadingCloudData(false);
+      return;
+    }
+
     let unsubTeacher: (() => void) | null = null;
     let unsubClasses: (() => void) | null = null;
 
     try {
       setLoadingCloudData(true);
 
-      // 1. Real-time Teacher Profile sync across devices (never let an older Firestore doc overwrite newer Cloudflare profile photo/logo)
-      const teacherDocRef = doc(db, 'teachers', teacher.id);
+      // 1. Real-time Teacher Profile sync across devices (preserve newer profile photo/logo)
+      const teacherDocRef = doc(db, 'teachers', authedUid);
       unsubTeacher = safeOnSnapshot(teacherDocRef, (teacherSnap: any) => {
         if (teacherSnap && teacherSnap.exists && teacherSnap.exists()) {
           const cloudTeacher = teacherSnap.data() as TeacherAccount;
@@ -1240,7 +1248,7 @@ export default function App() {
         }
       }).catch(() => {});
 
-      // 2. Real-time Classes List sync across devices (secondary mirror — never wipe primary Cloudflare D1 classes)
+      // 2. Real-time Classes List sync across devices
       const classesCollRef = collection(db, 'teachers', teacher.id, 'classes');
       unsubClasses = safeOnSnapshot(classesCollRef, (classesSnap: any) => {
         if (!classesSnap || isRestoringBackupRef.current || isHydratingAccountRef.current || isApplyingRemoteSync()) return;
@@ -1287,12 +1295,12 @@ export default function App() {
           } catch {}
         }
 
-        // Also preserve live React classes already hydrated from Cloudflare D1
+        // Also preserve live React classes already hydrated from Firebase Cloud
         const liveClassesList = latestCloudStateRef.current.classes.filter(
           (c) => c && c.id && !isDemoClassObject(c) && !deletedSet.has(String(c.id))
         );
 
-        // Merge any valid teacher-local / Cloudflare D1 classes into fetchedClasses if not deleted
+        // Merge any valid teacher-local / Firebase Cloud classes into fetchedClasses if not deleted
         const mergedById = new Map<string, ClassInfo>();
         for (const cls of [...fetchedClasses, ...localClassesList, ...liveClassesList]) {
           if (cls && cls.id && !deletedSet.has(cls.id) && !isDemoClassObject(cls) && !mergedById.has(cls.id)) {
@@ -1301,7 +1309,7 @@ export default function App() {
         }
         fetchedClasses = Array.from(mergedById.values());
 
-        // Never let an empty secondary Firestore snapshot wipe live Cloudflare D1 classes
+        // Never let an empty secondary Firestore snapshot wipe live hydrated classes
         if (fetchedClasses.length === 0) {
           setLoadingCloudData(false);
           return;
@@ -1364,7 +1372,7 @@ export default function App() {
       if (typeof unsubTeacher === 'function') unsubTeacher();
       if (typeof unsubClasses === 'function') unsubClasses();
     };
-  }, [teacher?.id]);
+  }, [teacher?.id, firebaseUid]);
 
   // Ref holding the latest live classroom state for non-blocking cloud sync and tab-close flush
   const latestCloudStateRef = useRef<{
@@ -1587,7 +1595,7 @@ export default function App() {
     }, 650);
   }, [sameAccountId]);
 
-  // Boot effect: Cloud-first session restore from Cloudflare D1/KV before falling back to local cache
+  // Boot effect: Firebase Cloud-first session restore before falling back to local cache
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -1598,8 +1606,18 @@ export default function App() {
       }
       const sessionRes = await cloudRestoreSession();
       if (cancelled || !sessionRes.ok || !sessionRes.account) {
-        if (!cancelled && typeof navigator !== 'undefined' && navigator.onLine !== false) {
-          emitCloudSyncState('synced');
+        if (!cancelled) {
+          // Clear any stale pre-Firebase cached teacher session so the app cleanly prompts sign-in
+          try {
+            const rawSaved = localStorage.getItem('logged_in_teacher');
+            if (rawSaved && !auth.currentUser) {
+              localStorage.removeItem('logged_in_teacher');
+              setTeacher(null);
+            }
+          } catch {}
+          if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+            emitCloudSyncState('synced');
+          }
         }
         return;
       }
@@ -1644,7 +1662,7 @@ export default function App() {
     };
   }, [applyMergedClassesToState, applyRemoteWorkspaceToLiveState, sameAccountId]);
 
-  // Signed-in teacher Cloud-first hydration: flush any queued offline edits, then ALWAYS fetch latest Cloudflare D1/KV state exclusively for this userId before enabling auto-save
+  // Signed-in teacher Cloud-first hydration: flush any queued offline edits, then fetch latest Firebase Cloud state exclusively for this userId before enabling auto-save
   useEffect(() => {
     if (!teacher?.id) {
       isHydratingAccountRef.current = false;
@@ -1661,7 +1679,7 @@ export default function App() {
       clearPendingSaveTimers();
       try {
         if (!getCloudSessionToken()) {
-          // Attempt silent session restore from Cloudflare D1/KV first
+          // Attempt silent session restore from Firebase Cloud first
           const sessionRes = await cloudRestoreSession();
           if (cancelled || !sameAccountId(activeUserIdRef.current, currentTeacher.id)) return;
           if (sessionRes.ok && sessionRes.account && sameAccountId(sessionRes.account.id, currentTeacher.id)) {
@@ -2118,6 +2136,12 @@ export default function App() {
       return;
     }
 
+    const authedUid = firebaseUid || auth.currentUser?.uid || null;
+    if (!authedUid || authedUid !== teacher.id) {
+      setLoadingCloudData(false);
+      return;
+    }
+
     const loadClassDetails = async () => {
       try {
         if (isRestoringBackupRef.current || getDeletedClassIds(teacher.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) {
@@ -2367,12 +2391,13 @@ export default function App() {
     };
 
     loadClassDetails();
-  }, [activeClassId, teacher?.id]);
+  }, [activeClassId, teacher?.id, firebaseUid]);
 
   // Real-time Student Synchronization across all devices (logged-in user only)
   useEffect(() => {
     const effectiveTeacherId = teacher?.id;
-    if (!activeClassId || !effectiveTeacherId || isRestoringBackupRef.current) return;
+    const authedUid = firebaseUid || auth.currentUser?.uid || null;
+    if (!activeClassId || !effectiveTeacherId || !authedUid || authedUid !== effectiveTeacherId || isRestoringBackupRef.current) return;
     if (getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) return;
 
     const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
@@ -2416,7 +2441,7 @@ export default function App() {
         loadedStudents.push(data.classId ? data : { ...data, classId: activeClassId });
       });
 
-      // Merge with existing local/Cloudflare students so stale Firestore docs never erase newer student avatars or profiles
+      // Merge with existing local/cloud students so stale docs never erase newer student avatars or profiles
       try {
         const localRaw = localStorage.getItem(`students_class_${activeClassId}`);
         if (localRaw) {
@@ -2464,11 +2489,12 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [activeClassId, teacher?.id]);
+  }, [activeClassId, teacher?.id, firebaseUid]);
 
   // Real-time Class Document Synchronization (Subjects, Rooms, Quiz Cards, Picked IDs) across devices
   useEffect(() => {
-    if (!activeClassId || !teacher?.id) return;
+    const authedUid = firebaseUid || auth.currentUser?.uid || null;
+    if (!activeClassId || !teacher?.id || !authedUid || authedUid !== teacher.id) return;
 
     const classDocRef = doc(db, 'teachers', teacher.id, 'classes', activeClassId);
     const unsubscribe = safeOnSnapshot(classDocRef, (snap: any) => {
@@ -2590,11 +2616,12 @@ export default function App() {
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [activeClassId, teacher?.id]);
+  }, [activeClassId, teacher?.id, firebaseUid]);
 
   // Sync active quiz presentation state to Class document in Firestore for student phones
   useEffect(() => {
-    if (!activeClassId || !teacher?.id || isQuotaExceeded()) return;
+    const authedUid = firebaseUid || auth.currentUser?.uid || null;
+    if (!activeClassId || !teacher?.id || !authedUid || authedUid !== teacher.id || isQuotaExceeded()) return;
     const currentTeacherId = teacher.id;
 
     const currentActiveCard = cards.find(c => c.id === activeCardId) || null;
@@ -3333,7 +3360,7 @@ export default function App() {
         setActiveRoomId(null);
       }
 
-      // 8. Save restored workspace directly to primary Cloud backend (Cloudflare D1) with bounded wait
+      // 8. Save restored workspace directly to Firebase Cloud with bounded wait
       if (teacher) {
         saveAccountLocalSnapshot(teacher.id, teacher.username, teacher.email);
         const cloudSavePromise = cloudSaveWorkspace(stripSensitiveAccountFields(teacher), {
@@ -4662,7 +4689,7 @@ export default function App() {
       }
     }
 
-    // Immediately persist updated student profile & avatar to Cloudflare D1 / Cloud store so refresh & other devices see it right away
+    // Immediately persist updated student profile & avatar to Firebase Cloud so refresh & other devices see it right away
     if (teacher?.id) {
       const safeTeacher = stripSensitiveAccountFields(teacher);
       saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
@@ -4890,7 +4917,7 @@ export default function App() {
     realtimeSyncHandleRef.current?.disconnect();
     realtimeSyncHandleRef.current = null;
 
-    // Save outgoing user's own snapshot & flush BOTH profile + workspace to Cloudflare D1/KV BEFORE clearing session
+    // Save outgoing user's own snapshot & flush BOTH profile + workspace to Firebase Cloud BEFORE clearing session
     if (teacher && getCloudSessionToken()) {
       const safeTeacher: TeacherAccount = {
         ...stripSensitiveAccountFields(teacher),
@@ -4907,8 +4934,8 @@ export default function App() {
       try {
         await Promise.race([
           Promise.allSettled([
-            cloudSaveTeacherProfile(safeTeacher, { keepalive: true, silent: true }),
-            cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current, { keepalive: true, silent: true }),
+            cloudSaveTeacherProfile(safeTeacher, { keepalive: true }),
+            cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current, { keepalive: true }),
           ]),
           new Promise<void>((resolve) => setTimeout(resolve, 2500)),
         ]);
@@ -5274,7 +5301,7 @@ export default function App() {
                   : await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
 
                 if (!saveRes.ok) {
-                  if (saveRes.needsReauth) {
+                  if ('needsReauth' in saveRes && saveRes.needsReauth) {
                     showToast(
                       language === 'km'
                         ? 'Session បានផុតកំណត់ — សូមចូលគណនីឡើងវិញដើម្បី Sync ទៅ Cloud!'

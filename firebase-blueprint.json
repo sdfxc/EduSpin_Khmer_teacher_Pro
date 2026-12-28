@@ -1,32 +1,88 @@
 {
   "entities": {
-    "Teacher": {
-      "title": "Teacher",
-      "description": "Represent a teacher account",
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-verified administrator role marker keyed by Firebase Auth UID",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "schoolName": { "type": "string" },
-        "subjects": { "type": "string" },
-        "username": { "type": "string" },
-        "password": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "grantedBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "name", "schoolName", "username", "password"]
+      "required": ["uid"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Teacher account profile stored securely without passwords",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-@]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "schoolName": { "type": "string", "maxLength": 240 },
+        "subjects": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "gender": { "type": "string", "enum": ["ប្រុស", "ស្រី"] },
+        "title": { "type": "string", "maxLength": 60 },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "schoolLogoUrl": { "type": "string", "maxLength": 200000 },
+        "telegramUsername": { "type": "string", "maxLength": 100 },
+        "authProvider": { "type": "string", "enum": ["username", "email", "google", "facebook", "telegram"] },
+        "isAdmin": { "type": "boolean" },
+        "disabled": { "type": "boolean" },
+        "preferences": { "type": "object" },
+        "profileUpdatedAt": { "type": "number" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "username"]
+    },
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Compact workspace sync metadata, classes list, counts, and chunk manifest",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "profileUpdatedAt": { "type": "number" },
+        "classes": { "type": "array" },
+        "chunkIds": { "type": "array" },
+        "keyTimestamps": { "type": "object" },
+        "dataCounts": { "type": "object" },
+        "originClientId": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["ownerId", "version", "updatedAt"]
+    },
+    "WorkspaceChunk": {
+      "title": "WorkspaceChunk",
+      "description": "Native map chunk of a teacher's synced workspace data kept under 1 MiB",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "entries": { "type": "object" }
+      },
+      "required": ["ownerId", "entries"]
     },
     "Class": {
       "title": "Class",
       "description": "Represent a classroom created by a teacher",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 150 },
+        "order": { "type": "number" },
+        "isPinned": { "type": "boolean" },
         "pickedIds": { "type": "array" },
         "cards": { "type": "array" },
         "subjects": { "type": "array" },
-        "activeSubjectId": { "type": "string" },
-        "activeRoomId": { "type": "string" },
+        "activeSubjectId": { "type": "string", "maxLength": 128 },
+        "activeRoomId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name"]
@@ -36,13 +92,13 @@
       "description": "Represent a student inside a class",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 150 },
         "score": { "type": "number" },
-        "emoji": { "type": "string" },
+        "emoji": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["ប្រុស", "ស្រី"] },
         "status": { "type": "string", "enum": ["ឆ្នើម", "សកម្ម", "កំពុងរីកចម្រើន", "គួរឲ្យបារម្ភ"] },
-        "classId": { "type": "string" },
+        "classId": { "type": "string", "maxLength": 128 },
         "subjectScores": { "type": "object" },
         "monthlyScores": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -68,7 +124,7 @@
         "exams": { "type": "array" },
         "customRules": { "type": "array" },
         "regulations": { "type": "array" },
-        "examTitle": { "type": "string" },
+        "examTitle": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
@@ -77,7 +133,8 @@
       "description": "Represent external PDF and PowerPoint document metadata for a classroom",
       "type": "object",
       "properties": {
-        "classId": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
         "docs": { "type": "array" },
         "updatedAt": { "type": "number" }
       },
@@ -88,11 +145,11 @@
       "description": "Daily and monthly attendance status and reasons for students in a class per subject",
       "type": "object",
       "properties": {
-        "classId": { "type": "string" },
-        "subjectId": { "type": "string" },
-        "subjectName": { "type": "string" },
-        "month": { "type": "string" },
-        "date": { "type": "string" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 160 },
+        "month": { "type": "string", "maxLength": 30 },
+        "date": { "type": "string", "maxLength": 30 },
         "records": { "type": "object" },
         "reasons": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -101,13 +158,17 @@
     }
   },
   "firestore": {
-    "/external_docs/{docId}": {
-      "schema": "ExternalDoc",
-      "description": "Metadata for external PDF and PowerPoint documents associated with a class."
+    "/admins/{adminUid}": {
+      "schema": "AdminRole",
+      "description": "Admin role markers readable by self or admins and writable only by admins."
     },
     "/teachers/{teacherId}": {
       "schema": "Teacher",
-      "description": "Collection of teachers."
+      "description": "Private teacher profile documents keyed by Firebase Auth UID (no passwords)."
+    },
+    "/teachers/{teacherId}/workspace/{chunkId}": {
+      "schema": "WorkspaceChunk",
+      "description": "Owner-isolated synced workspace metadata and native map chunks."
     },
     "/teachers/{teacherId}/classes/{classId}": {
       "schema": "Class",
@@ -128,6 +189,10 @@
     "/teachers/{teacherId}/classes/{classId}/attendance/{subjectDateId}": {
       "schema": "AttendanceData",
       "description": "Daily and monthly attendance records and notes for students in a class per subject."
+    },
+    "/external_docs/{docId}": {
+      "schema": "ExternalDoc",
+      "description": "Metadata for external PDF and PowerPoint documents associated with a teacher's class."
     }
   }
 }

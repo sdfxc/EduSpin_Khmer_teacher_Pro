@@ -28,7 +28,7 @@ import {
   cloudAdminUpdateUserRole,
   cloudClaimAdmin,
   cloudGetAdminStatus,
-} from '../lib/cloudflareAccountClient';
+} from '../lib/cloudAccountClient';
 
 interface AdminAccountsModalProps {
   isOpen: boolean;
@@ -115,7 +115,6 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
 
   // Inline password reset & delete confirmation
   const [resetTarget, setResetTarget] = useState<AdminUserSummary | null>(null);
-  const [resetPasswordValue, setResetPasswordValue] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(null);
@@ -146,7 +145,6 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
       // Clear any issued plaintext password from memory whenever modal closes
       setIssuedCredentials(null);
       setResetTarget(null);
-      setResetPasswordValue('');
       setDeleteTarget(null);
       setPassword('');
       setFeedback(null);
@@ -242,25 +240,18 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
     if (!resetTarget) return;
     setResetBusy(true);
     setFeedback(null);
-    const pwd = resetPasswordValue;
-    const res = await cloudAdminResetUserPassword(resetTarget.id, pwd);
+    const res = await cloudAdminResetUserPassword(resetTarget.id, '');
     setResetBusy(false);
     if ("error" in res) {
       setFeedback({ type: 'error', text: res.error });
       return;
     }
-    setIssuedCredentials({
-      name: resetTarget.name,
-      username: resetTarget.username,
-      password: pwd,
-    });
     setResetTarget(null);
-    setResetPasswordValue('');
     setFeedback({
       type: 'success',
       text: isKm
-        ? `បានកំណត់លេខសម្ងាត់ថ្មីសម្រាប់ «${res.account.username}» ជោគជ័យ!`
-        : `Password reset for "${res.account.username}"!`,
+        ? `បានផ្ញើតំណភ្ជាប់ប្ដូរលេខសម្ងាត់ទៅកាន់អ៊ីមែលរបស់ «${res.account.name}» រួចរាល់!`
+        : `Password reset email sent to "${res.account.name}"!`,
     });
   };
 
@@ -379,6 +370,13 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                   ? 'បង្កើតគណនីថ្មី កំណត់លេខសម្ងាត់ និងគ្រប់គ្រងសិទ្ធិគ្រូបង្រៀនលើ Cloud'
                   : 'Create teacher accounts, reset passwords, and manage roles on the Cloud'}
               </p>
+              {adminStatus && (
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border bg-emerald-500/25 text-emerald-100 border-emerald-300/40">
+                    Firebase Cloud
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -799,7 +797,6 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setResetTarget(acc);
-                                  setResetPasswordValue(generateStrongPassword(10));
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                 title={isKm ? 'ប្ដូរលេខសម្ងាត់' : 'Reset password'}
@@ -849,10 +846,10 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                   onSubmit={handleConfirmResetPassword}
                   className="rounded-2xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-black text-slate-900 dark:text-white">
                       {isKm
-                        ? `កំណត់លេខសម្ងាត់ថ្មីសម្រាប់ «${resetTarget.name}» (@${resetTarget.username})`
+                        ? `ប្ដូរលេខសម្ងាត់សម្រាប់ «${resetTarget.name}» (@${resetTarget.username})`
                         : `Reset password for "${resetTarget.name}" (@${resetTarget.username})`}
                     </div>
                     <button
@@ -863,23 +860,37 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      required
-                      minLength={6}
-                      value={resetPasswordValue}
-                      onChange={(e) => setResetPasswordValue(e.target.value)}
-                      className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
-                    />
+                  {resetTarget.email ? (
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {isKm
+                        ? `ប្រព័ន្ធនឹងផ្ញើតំណភ្ជាប់កំណត់លេខសម្ងាត់ថ្មីទៅកាន់អ៊ីមែល ${resetTarget.email} ។`
+                        : `A password reset link will be emailed to ${resetTarget.email}.`}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                      {isKm
+                        ? 'គណនីនេះប្រើតែ Username និងមិនមានអ៊ីមែលពិតប្រាកដទេ។ សូមផ្លាស់ប្តូរលេខសម្ងាត់ផ្ទាល់ក្នុង Firebase Console → Authentication → Users ។'
+                        : 'This username-only account has no real email address. Please update its password directly in Firebase Console → Authentication → Users.'}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
                     <button
-                      type="submit"
-                      disabled={resetBusy}
-                      className="px-4 py-2 rounded-xl bg-[#255484] hover:bg-[#1E6B7B] text-white text-xs font-bold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                      type="button"
+                      onClick={() => setResetTarget(null)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
                     >
-                      {resetBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      <span>{isKm ? 'រក្សាទុកលេខសម្ងាត់' : 'Save Password'}</span>
+                      {isKm ? 'បិទ' : 'Close'}
                     </button>
+                    {resetTarget.email && (
+                      <button
+                        type="submit"
+                        disabled={resetBusy}
+                        className="px-4 py-1.5 rounded-lg bg-[#255484] hover:bg-[#1E6B7B] text-white text-xs font-bold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                      >
+                        {resetBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>{isKm ? 'ផ្ញើតំណភ្ជាប់ Reset' : 'Send Reset Email'}</span>
+                      </button>
+                    )}
                   </div>
                 </form>
               )}
