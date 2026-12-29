@@ -302,16 +302,26 @@ export default function SpinningWheel({
     if (!canvas || !wheelEl) return;
 
     const drawWheel = () => {
-      // clientWidth/clientHeight are invariant to CSS rotate transforms and match the inner canvas box exactly
+      // clientWidth/clientHeight are invariant to CSS rotate transforms and match the inner logical box
       const measured = Math.min(wheelEl.clientWidth, wheelEl.clientHeight);
-      const cssSize = Math.max(200, Math.round(measured || 340));
-      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+      if (!measured || measured < 120) return;
+
+      const cssSize = Math.round(measured);
+      // Cap DPR at 2 for crisp iPad/Retina rendering and fast performance on older tablets/phones
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
       const targetW = Math.round(cssSize * dpr);
       const targetH = Math.round(cssSize * dpr);
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
+      }
+      // Lock explicit CSS pixel dimensions so Safari never stretches or zooms the backing store
+      if (canvas.style.width !== `${cssSize}px`) {
+        canvas.style.width = `${cssSize}px`;
+      }
+      if (canvas.style.height !== `${cssSize}px`) {
+        canvas.style.height = `${cssSize}px`;
       }
 
       const ctx = canvas.getContext('2d');
@@ -323,7 +333,7 @@ export default function SpinningWheel({
 
       const cx = cssSize / 2;
       const cy = cssSize / 2;
-      const R = cssSize / 2 - 2;
+      const radius = cssSize / 2 - 2;
       const N = students.length;
 
       // Empty state: 6 soft placeholder slices
@@ -333,7 +343,7 @@ export default function SpinningWheel({
           const endRad = ((idx + 1) * 60 * Math.PI) / 180;
           ctx.beginPath();
           ctx.moveTo(cx, cy);
-          ctx.arc(cx, cy, R, startRad, endRad);
+          ctx.arc(cx, cy, radius, startRad, endRad);
           ctx.closePath();
           ctx.save();
           ctx.globalAlpha = 0.16;
@@ -352,19 +362,19 @@ export default function SpinningWheel({
       if (N === 1) {
         const cleanName = cleanDisplayStudentName(students[0].name).name || students[0].name;
         ctx.beginPath();
-        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
         ctx.fillStyle = PALETTE[0];
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 3;
         ctx.stroke();
 
-        const singleFs = Math.max(18, Math.min(30, R * 0.1));
+        const singleFs = Math.max(18, Math.min(30, radius * 0.1));
         ctx.font = `700 ${singleFs}px ${WHEEL_FONT_STACK}`;
         ctx.fillStyle = SLICE_TEXT_COLORS[0];
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(cleanName, cx, cy - R * 0.34, R * 1.45);
+        ctx.fillText(cleanName, cx, cy - radius * 0.34, radius * 1.4);
         ctx.restore();
         return;
       }
@@ -373,19 +383,22 @@ export default function SpinningWheel({
       const halfSectorRad = sectorRad / 2;
       const strokeWidth = N > 48 ? 0.75 : N > 30 ? 1.0 : N > 16 ? 1.5 : 2.2;
 
-      // Leave 12–15px padding from outer border; stretch inward toward compact center play button
-      const outerPad = Math.max(12, Math.min(15, R * 0.044));
-      const rOuter = R - outerPad;
+      // Safe radial text coordinates for iPad/Safari:
+      // Inset cleanly inside the rim (radius * 0.88, 28-35px inset on iPad/desktop) so Khmer glyphs never clip
+      const outerRimInset = radius >= 220
+        ? Math.min(35, Math.max(28, radius * 0.12))
+        : Math.max(18, radius * 0.12);
+      const textX = Math.min(radius * 0.88, radius - outerRimInset);
       const centerButtonRadius = cssSize >= 500 ? 25 : 22;
-      const rInner = Math.max(centerButtonRadius + 14, R * 0.145);
-      const maxRadialLength = Math.max(60, rOuter - rInner);
+      const rInner = Math.max(centerButtonRadius + 16, radius * 0.24);
+      const maxTextWidth = Math.max(56, Math.min(radius * 0.62, textX - rInner));
 
-      // Dynamic font size calculated from slice arc chord height near the OUTER edge (widest part of slice)
-      const rOuterArcRef = R * 0.84;
+      // Dynamic font size calculated from slice arc chord height at the safe outer text zone
+      const rOuterArcRef = textX * 0.92;
       const outerArcHeight = 2 * rOuterArcRef * Math.sin(halfSectorRad);
-      const maxFontCap = Math.min(28, R * 0.085);
-      const minFontFloor = Math.max(8.5, Math.min(11, R * 0.036));
-      const baseFontSize = Math.max(minFontFloor, Math.min(maxFontCap, outerArcHeight * 0.56));
+      const maxFontCap = Math.min(26, radius * 0.082);
+      const minFontFloor = Math.max(8, Math.min(10.5, radius * 0.035));
+      const baseFontSize = Math.max(minFontFloor, Math.min(maxFontCap, outerArcHeight * 0.55));
 
       const maxGraphemes = N <= 16 ? 22 : N <= 36 ? 24 : 26;
 
@@ -404,7 +417,7 @@ export default function SpinningWheel({
         // Draw slice wedge
         ctx.beginPath();
         ctx.moveTo(cx, cy);
-        ctx.arc(cx, cy, R, startRad, endRad);
+        ctx.arc(cx, cy, radius, startRad, endRad);
         ctx.closePath();
 
         ctx.save();
@@ -417,26 +430,38 @@ export default function SpinningWheel({
         ctx.lineWidth = strokeWidth;
         ctx.stroke();
 
-        // Measure and fit Khmer bold text along the radial axis from the outer rim inward
+        // Measure and fit Khmer bold text along the radial axis strictly within [rInner, textX]
         let labelFontSize = baseFontSize;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
         ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
-        let measuredWidth = ctx.measureText(displayName).width;
+        let metrics = ctx.measureText(displayName);
+        let measuredWidth = metrics.width;
 
-        // Shrink gently only if this individual name exceeds the full available radial length
-        if (measuredWidth > maxRadialLength) {
-          labelFontSize = Math.max(minFontFloor, labelFontSize * (maxRadialLength / measuredWidth));
+        // Shrink cleanly in JS before drawing so Safari/CoreText never distorts Khmer ligatures via maxWidth squish
+        if (measuredWidth > maxTextWidth) {
+          labelFontSize = Math.max(minFontFloor, labelFontSize * (maxTextWidth / measuredWidth));
           ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
-          measuredWidth = ctx.measureText(displayName).width;
+          metrics = ctx.measureText(displayName);
+          measuredWidth = metrics.width;
         }
 
-        // Prevent very long names from colliding with neighboring slices near the narrower inner zone
-        const innerTipRadius = Math.max(rInner, rOuter - measuredWidth * 0.84);
+        // Prevent long names from colliding with neighboring slices near the narrower inner zone
+        const innerTipRadius = Math.max(rInner, textX - Math.min(measuredWidth, maxTextWidth) * 0.85);
         const innerChordHeight = 2 * innerTipRadius * Math.sin(halfSectorRad);
-        const maxInnerSafeFont = innerChordHeight / 1.12;
+        const maxInnerSafeFont = innerChordHeight / 1.15;
         if (labelFontSize > maxInnerSafeFont && maxInnerSafeFont >= minFontFloor) {
-          labelFontSize = Math.max(minFontFloor, (labelFontSize * 0.35 + maxInnerSafeFont * 0.65));
+          labelFontSize = Math.max(minFontFloor, labelFontSize * 0.35 + maxInnerSafeFont * 0.65);
           ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+          metrics = ctx.measureText(displayName);
         }
+
+        // Guard against Safari/CoreText positive right-side glyph overhang on Khmer vowels/diacritics
+        const rightOverhang =
+          typeof metrics.actualBoundingBoxRight === 'number' && metrics.actualBoundingBoxRight > 0
+            ? Math.min(metrics.actualBoundingBoxRight, 14)
+            : 0;
+        const safeTextX = Math.max(rInner + 20, textX - rightOverhang);
 
         ctx.save();
         ctx.translate(cx, cy);
@@ -445,13 +470,13 @@ export default function SpinningWheel({
         ctx.fillStyle = textFill;
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
-        ctx.fillText(displayName, rOuter, 0.5, maxRadialLength);
+        ctx.fillText(displayName, safeTextX, 0, maxTextWidth);
         ctx.restore();
       }
 
       // Crisp outer rim ring
       ctx.beginPath();
-      ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, radius - 0.5, 0, Math.PI * 2);
       ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.08)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
@@ -460,17 +485,20 @@ export default function SpinningWheel({
     };
 
     drawWheel();
+    const rafId = window.requestAnimationFrame(() => drawWheel());
 
     let ro: ResizeObserver | null = null;
-    const observeTarget = outerEl || wheelEl;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
         drawWheel();
       });
-      ro.observe(observeTarget);
-    } else {
-      window.addEventListener('resize', drawWheel);
+      ro.observe(wheelEl);
+      if (outerEl && outerEl !== wheelEl) {
+        ro.observe(outerEl);
+      }
     }
+    window.addEventListener('resize', drawWheel);
+    window.addEventListener('orientationchange', drawWheel);
 
     let fontsActive = true;
     if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
@@ -481,11 +509,12 @@ export default function SpinningWheel({
 
     return () => {
       fontsActive = false;
+      window.cancelAnimationFrame(rafId);
       if (ro) {
         ro.disconnect();
-      } else {
-        window.removeEventListener('resize', drawWheel);
       }
+      window.removeEventListener('resize', drawWheel);
+      window.removeEventListener('orientationchange', drawWheel);
     };
   }, [students, pickedIds, manualCalledIds, isDarkMode]);
 
@@ -502,11 +531,11 @@ export default function SpinningWheel({
   }, [showWinnerModal]);
 
   const wheelSizeClass = compact
-    ? 'w-full max-w-[min(100%,calc(100vw-32px),calc(100vh-220px),440px)] aspect-square'
-    : 'w-full max-w-[min(100%,calc(100vw-32px),calc(100vh-195px),660px)] xl:max-w-[min(100%,calc(100vw-32px),calc(100vh-180px),740px)] aspect-square';
+    ? 'w-full min-w-0 max-w-[min(100%,calc(100vw-32px),calc(100dvh-220px),440px)] aspect-square'
+    : 'w-full min-w-0 max-w-[min(100%,calc(100vw-32px),calc(100dvh-205px),660px)] xl:max-w-[min(100%,calc(100vw-32px),calc(100dvh-190px),740px)] aspect-square';
 
   return (
-    <div className="flex flex-col items-center justify-center px-3 sm:px-5 pt-4 pb-3 my-auto w-full min-w-0">
+    <div className="flex flex-col items-center justify-center px-3 sm:px-5 pt-4 pb-3 my-auto w-full max-w-full min-w-0 overflow-hidden">
       {/* Visual Canvas Wheel Area */}
       <div ref={wheelContainerRef} className={`relative ${wheelSizeClass} flex items-center justify-center mb-3 sm:mb-4 shrink-0`}>
         {/* Pointer (Static at 12 o'clock) with dynamic matched needle color */}
@@ -525,7 +554,7 @@ export default function SpinningWheel({
         >
           <canvas
             ref={canvasRef}
-            className="w-full h-full block select-none"
+            className="absolute inset-0 w-full h-full block select-none"
             aria-label={language === 'km' ? 'កងបង្វិលឈ្មោះសិស្ស' : 'Student Spinning Wheel'}
           />
         </motion.div>

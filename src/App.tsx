@@ -5640,8 +5640,8 @@ export default function App() {
 
             {/* Sub-Tab 1: Wheel Spin & Student Panel */}
             {wheelSubTab === 'wheel' && (
-              <div className="flex-1 min-w-0 flex overflow-hidden">
-                <section className="flex-1 min-w-0 md:basis-3/5 lg:basis-[65%] xl:basis-[67%] h-full overflow-y-auto flex flex-col bg-slate-50 dark:bg-[#272525]">
+              <div className="flex-1 min-w-0 w-full max-w-full flex overflow-hidden">
+                <section className="flex-1 min-w-0 md:basis-3/5 lg:basis-[65%] xl:basis-[67%] h-full overflow-y-auto overflow-x-hidden flex flex-col bg-slate-50 dark:bg-[#272525]">
                   <SpinningWheel
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
@@ -5664,7 +5664,7 @@ export default function App() {
                   />
                 </section>
                 
-                <aside className="hidden md:block min-w-0 md:basis-2/5 lg:basis-[35%] xl:basis-[33%] h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
+                <aside className="hidden md:block min-w-0 overflow-hidden md:basis-2/5 lg:basis-[35%] xl:basis-[33%] h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
                   <StudentPanel
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
@@ -5809,7 +5809,7 @@ export default function App() {
               </div>
 
               {quizLeftView === 'wheel' ? (
-                <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center p-2">
+                <div className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden flex flex-col items-center justify-center p-2">
                   <SpinningWheel
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}

@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.3.0';
+export const APP_VERSION = '3.3.1';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-29';
 
@@ -12,6 +12,22 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.3.1',
+    date: '2026-12-29',
+    titleKm: 'ជួសជុលឈ្មោះសិស្សខ្មែរដាច់គែមលើកងបង្វិលសម្រាប់ iPad / Safari',
+    titleEn: 'Fixed iPad / Safari Spinning Wheel Khmer Text Clipping & Canvas Scaling',
+    changesKm: [
+      'កំណត់ទីតាំងសរសេរឈ្មោះសិស្សខ្មែរចូលក្នុងគែមកងបង្វិលដោយសុវត្ថិភាព (radius * 0.88 និង maxWidth = radius * 0.62) ព្រមទាំងគណនា overhang របស់ស្រៈខ្មែរលើ Safari/CoreText ដើម្បីកុំឱ្យដាច់អក្សរនៅគែមរង្វង់',
+      'កំណត់ Canvas DPR scaling (អតិបរមា 2x) និងទំហំ CSS logical pixels ឱ្យត្រូវគ្នាជាក់លាក់ជាមួយ setTransform(dpr, 0, 0, dpr, 0, 0) សម្រាប់ iPadOS Safari',
+      'បន្ថែម overflow-hidden និង min-w-0 លើផ្ទាំងកងបង្វិល និងដាក់ canvas ជា absolute inset-0 ដើម្បីការពារការរុញផ្ទាំងបញ្ជីសិស្សខាងស្ដាំចេញក្រៅអេក្រង់លើ iPad',
+    ],
+    changesEn: [
+      'Inset spinning wheel Khmer student labels safely inside the outer rim (radius * 0.88, maxWidth = radius * 0.62) with CoreText actualBoundingBoxRight overhang protection so names never clip on iPad Safari',
+      'Locked explicit logical CSS pixel dimensions and capped Retina Canvas DPR at 2x with ctx.setTransform(dpr, 0, 0, dpr, 0, 0) on every draw',
+      'Positioned the wheel canvas with absolute inset-0 and added strict overflow-hidden / min-w-0 flex guards to prevent horizontal overflow on iPad',
+    ],
+  },
   {
     version: '3.3.0',
     date: '2026-12-29',
