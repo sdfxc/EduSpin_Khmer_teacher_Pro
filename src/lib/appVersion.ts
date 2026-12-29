@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.4.0';
+export const APP_VERSION = '3.4.3';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-29';
 
@@ -12,6 +12,48 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.4.3',
+    date: '2026-12-29',
+    titleKm: 'រៀបចំប៊ូតុងក្រោមកងបង្វិលឱ្យនៅជួរដេកតែមួយយ៉ាងស្អាត',
+    titleEn: 'Unified Horizontal Wheel Controls Row',
+    changesKm: [
+      'រៀបចំប៊ូតុង «+ Add ឈ្មោះ», «បញ្ជីសិស្ស & គ្រូហៅផ្ទាល់», «Profile / Emoji» និងកុងតាក់ iPhone ឱ្យស្ថិតនៅជួរដេកតែមួយស្អាតនៅខាងក្រោមកងបង្វិល (ពីឆ្វេងទៅស្ដាំ)',
+      'រក្សាសារជូនដំណឹង 3 វិនាទី («បានបើក៖ លាក់ឈ្មោះបានហៅ» / «បានបិទ៖ បង្ហាញឈ្មោះទាំងអស់») និងការបត់បែនស្អាតលើគ្រប់ទំហំអេក្រង់',
+    ],
+    changesEn: [
+      'Aligned "+ Add ឈ្មោះ", "បញ្ជីសិស្ស & គ្រូហៅផ្ទាល់", "Profile / Emoji", and the standalone iPhone-style toggle switch into a single clean horizontal row below the wheel',
+      'Preserved the 3-second floating toast notification and responsive wrapping on narrow mobile screens',
+    ],
+  },
+  {
+    version: '3.4.2',
+    date: '2026-12-29',
+    titleKm: 'សារជូនដំណឹងរយៈពេល 3 វិនាទីសម្រាប់កុងតាក់កងបង្វិល',
+    titleEn: '3-Second Khmer Toast Notification for Wheel Toggle Switch',
+    changesKm: [
+      'បន្ថែមសារជូនដំណឹងអណ្ដែតនៅផ្នែកខាងលើកណ្ដាលកងបង្វិលរយៈពេល 3 វិនាទី («បានបើក៖ លាក់ឈ្មោះបានហៅ» / «បានបិទ៖ បង្ហាញឈ្មោះទាំងអស់») ដោយរលាយបាត់ដោយរលូន និងមិនរំខានការចុច (pointer-events-none)',
+      'កំណត់ការចាប់ផ្ដើមម៉ោងរាប់ 3 វិនាទីឡើងវិញយ៉ាងស្អាត (clearTimeout) នៅពេលចុចបើក-បិទញឹកញាប់',
+    ],
+    changesEn: [
+      'Added a smooth 3-second floating top-center toast notification when toggling the standalone wheel switch ("បានបើក៖ លាក់ឈ្មោះបានហៅ" / "បានបិទ៖ បង្ហាញឈ្មោះទាំងអស់") with pointer-events-none',
+      'Reset the 3-second auto-hide timer cleanly with clearTimeout on rapid toggles while keeping the toggle switch completely label-free',
+    ],
+  },
+  {
+    version: '3.4.1',
+    date: '2026-12-29',
+    titleKm: 'សម្រួលកុងតាក់កងបង្វិលឱ្យស្អាតនៅជ្រុងខាងលើស្ដាំ',
+    titleEn: 'Simplified Wheel Toggle Switch at Top-Right Corner',
+    changesKm: [
+      'លុបអក្សរ «លាក់អ្នកបានហៅ», ស្លាក «ប្រុស⇄ស្រី» និងប្រអប់ស៊ុមជុំវិញចេញ ដោយទុកតែកុងតាក់បែប iPhone ស្អាតមួយនៅជ្រុងខាងលើស្ដាំនៃកងបង្វិល (មាន tooltip ពេលដាក់កណ្ដុរលើ)',
+      'រក្សាដំណើរការឆ្លាស់ភេទ ប្រុស-ស្រី និងមុខងារ Mode OFF / Mode ON ទាំងអស់ឱ្យដំណើរការល្អដដែលនៅផ្ទៃខាងក្រោយ',
+    ],
+    changesEn: [
+      'Removed all visible labels, badges, and the outer pill border from the wheel toggle, keeping only a clean standalone iPhone-style switch at the top-right corner with a hover tooltip',
+      'Preserved all existing Mode OFF / Mode ON and background smart gender-alternating spin logic unchanged',
+    ],
+  },
   {
     version: '3.4.0',
     date: '2026-12-29',

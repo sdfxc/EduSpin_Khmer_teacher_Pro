@@ -118,6 +118,33 @@ export default function SpinningWheel({
   const removeCalledMode = propRemoveCalledMode ?? localRemoveCalledMode;
   const setRemoveCalledMode = propOnToggleRemoveCalledMode ?? setLocalRemoveCalledMode;
 
+  const [toggleToast, setToggleToast] = useState<{ text: string; isOn: boolean } | null>(null);
+  const toggleToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toggleToastTimerRef.current !== null) {
+        window.clearTimeout(toggleToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleRemoveCalledMode = () => {
+    const next = !removeCalledMode;
+    setRemoveCalledMode(next);
+    if (toggleToastTimerRef.current !== null) {
+      window.clearTimeout(toggleToastTimerRef.current);
+    }
+    setToggleToast({
+      text: next ? 'បានបើក៖ លាក់ឈ្មោះបានហៅ' : 'បានបិទ៖ បង្ហាញឈ្មោះទាំងអស់',
+      isOn: next,
+    });
+    toggleToastTimerRef.current = window.setTimeout(() => {
+      setToggleToast(null);
+      toggleToastTimerRef.current = null;
+    }, 3000);
+  };
+
   const [localScoredInRoundIds, setLocalScoredInRoundIds] = useState<string[]>([]);
   const scoredInRoundIds = propScoredInRoundIds ?? localScoredInRoundIds;
 
@@ -171,8 +198,6 @@ export default function SpinningWheel({
       ),
     [students, pickedIds, manualCalledIds, scoredInRoundIds, removeCalledMode]
   );
-
-  const hiddenFromWheelCount = Math.max(0, students.length - wheelStudents.length);
 
   // Auto-reset round if Mode ON hid the final remaining eligible student (after winner modal closes)
   useEffect(() => {
@@ -734,7 +759,34 @@ export default function SpinningWheel({
     : 'w-full min-w-0 max-w-[min(100%,calc(100vw-32px),calc(100dvh-205px),660px)] xl:max-w-[min(100%,calc(100vw-32px),calc(100dvh-190px),740px)] aspect-square';
 
   return (
-    <div className="flex flex-col items-center justify-center px-3 sm:px-5 pt-4 pb-3 my-auto w-full max-w-full min-w-0 overflow-hidden">
+    <div className="relative flex flex-col items-center justify-center px-3 sm:px-5 pt-4 pb-3 my-auto w-full max-w-full min-w-0 overflow-hidden">
+      {/* Floating 3-Second Toggle Mode Toast (Top-Center, Non-Blocking) */}
+      <AnimatePresence>
+        {toggleToast && (
+          <motion.div
+            key={toggleToast.text}
+            initial={{ opacity: 0, y: -6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.96 }}
+            transition={{ duration: 0.22, ease: 'easeOut' }}
+            role="status"
+            aria-live="polite"
+            className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold shadow-md backdrop-blur-md whitespace-nowrap border ${
+              toggleToast.isOn
+                ? 'bg-emerald-600/95 text-white border-emerald-400/40'
+                : 'bg-slate-800/92 dark:bg-slate-700/95 text-white border-white/15'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                toggleToast.isOn ? 'bg-emerald-200' : 'bg-slate-300'
+              }`}
+            />
+            <span>{toggleToast.text}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Visual Canvas Wheel Area */}
       <div ref={wheelContainerRef} className={`relative ${wheelSizeClass} flex items-center justify-center mb-3 sm:mb-4 shrink-0`}>
         {/* Pointer (Static at 12 o'clock) with dynamic matched needle color */}
@@ -804,56 +856,6 @@ export default function SpinningWheel({
         </button>
       </div>
 
-      {/* iPhone-Style Toggle Switch: Remove Called Mode (Mode OFF / Mode ON) + Smart Gender-Alternating Badge */}
-      <div className="w-full max-w-sm flex items-center justify-between gap-2 px-3 py-2 mb-3 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/90 dark:border-slate-700/80 shadow-2xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-            {language === 'km' ? 'លាក់អ្នកបានហៅ' : 'Remove Called'}
-          </span>
-          {removeCalledMode && hiddenFromWheelCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap">
-              -{hiddenFromWheelCount}
-            </span>
-          )}
-          <span
-            className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 whitespace-nowrap"
-            title={
-              language === 'km'
-                ? 'បង្វិលឆ្លាស់ភេទស្វ័យប្រវត្តិ (ប្រុស ⇄ ស្រី)'
-                : 'Auto-alternates Male & Female turns'
-            }
-          >
-            {language === 'km' ? 'ប្រុស⇄ស្រី' : 'M⇄F'}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={removeCalledMode}
-          aria-label={language === 'km' ? 'លាក់អ្នកបានហៅ' : 'Remove Called'}
-          onClick={() => setRemoveCalledMode(!removeCalledMode)}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
-            removeCalledMode ? 'bg-[#34C759]' : 'bg-slate-300 dark:bg-slate-600'
-          }`}
-          title={
-            removeCalledMode
-              ? language === 'km'
-                ? 'កំពុងបើក៖ លាក់សិស្សដែលបានហៅ និងទទួលពិន្ទុចេញពីកង'
-                : 'ON: Hide called students who received points from the wheel'
-              : language === 'km'
-                ? 'កំពុងបិទ៖ បង្ហាញសិស្សទាំងអស់លើកង (មិនហៅស្ទួន)'
-                : 'OFF: Keep all students visible (no repeat picks)'
-          }
-        >
-          <span
-            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-in-out ${
-              removeCalledMode ? 'translate-x-[22px]' : 'translate-x-[2px]'
-            }`}
-          />
-        </button>
-      </div>
-
       {/* Subtle inline fallback toast if parent toast handler is not wired */}
       {localToastMsg && (
         <div className="mb-2.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold shadow-sm animate-in fade-in duration-200">
@@ -861,14 +863,31 @@ export default function SpinningWheel({
         </div>
       )}
 
-      {/* Student List & Manual Call Button */}
-      <div className="w-full max-w-sm flex items-center justify-center gap-2 mb-5 flex-wrap">
+      {/* Unified Horizontal Control Row: Left (+ Add ឈ្មោះ) | Center (Student List + Profile/Emoji) | Right (Standalone Toggle) */}
+      <div
+        className={`w-full max-w-full flex items-center justify-center gap-2.5 mb-3 ${
+          compact ? 'flex-wrap xl:flex-nowrap' : 'flex-wrap sm:flex-nowrap'
+        }`}
+      >
+        {/* Left: Shortened Bulk Add Button */}
         <button
+          type="button"
+          onClick={() => setShowBulkInput(!showBulkInput)}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer whitespace-nowrap shrink-0 active:scale-95"
+          title={t('bulkAddPrompt')}
+        >
+          <Plus className="w-3.5 h-3.5 shrink-0" />
+          <span>Add ឈ្មោះ</span>
+        </button>
+
+        {/* Center: Student List & Manual Call Button */}
+        <button
+          type="button"
           onClick={() => setShowStudentListModal(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-indigo-50 hover:bg-indigo-100/80 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 border border-indigo-200/80 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 rounded-full font-bold text-xs shadow-2xs transition-all cursor-pointer active:scale-95 group"
+          className="inline-flex items-center gap-2 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100/80 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 border border-indigo-200/80 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 rounded-full font-bold text-xs shadow-2xs transition-all cursor-pointer active:scale-95 group whitespace-nowrap shrink-0"
           title={t('studentListAndManual')}
         >
-          <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform" />
+          <Users className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform shrink-0" />
           <span>{t('studentListAndManual')}</span>
           <span className="px-1.5 py-0.2 bg-indigo-200/70 dark:bg-indigo-800/80 text-indigo-800 dark:text-indigo-200 rounded-full text-[10px] font-black">
             {students.length}
@@ -881,12 +900,12 @@ export default function SpinningWheel({
           )}
         </button>
 
-        {/* Profile / Emoji Toggle Tap */}
-        <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-full border border-slate-200 dark:border-slate-700 text-xs font-bold shadow-2xs">
+        {/* Center: Profile / Emoji Toggle Pill */}
+        <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-full border border-slate-200 dark:border-slate-700 text-xs font-bold shadow-2xs whitespace-nowrap shrink-0">
           <button
             type="button"
             onClick={() => setDisplayMode('profile')}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
               displayMode === 'profile'
                 ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
@@ -898,7 +917,7 @@ export default function SpinningWheel({
           <button
             type="button"
             onClick={() => setDisplayMode('emoji')}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
               displayMode === 'emoji'
                 ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
@@ -907,19 +926,38 @@ export default function SpinningWheel({
             Emoji
           </button>
         </div>
+
+        {/* Right: Standalone iPhone-Style Toggle Switch (No Visible Text Labels) */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={removeCalledMode}
+          aria-label={language === 'km' ? 'លាក់អ្នកបានហៅ' : 'Remove Called'}
+          onClick={handleToggleRemoveCalledMode}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full shadow-xs transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+            removeCalledMode ? 'bg-[#34C759]' : 'bg-slate-300 dark:bg-slate-600'
+          }`}
+          title={
+            removeCalledMode
+              ? language === 'km'
+                ? 'បានបើក៖ លាក់ឈ្មោះបានហៅ'
+                : 'Remove Called (ON)'
+              : language === 'km'
+                ? 'បានបិទ៖ បង្ហាញឈ្មោះទាំងអស់'
+                : 'Remove Called (OFF)'
+          }
+        >
+          <span
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-in-out ${
+              removeCalledMode ? 'translate-x-[22px]' : 'translate-x-[2px]'
+            }`}
+          />
+        </button>
       </div>
 
-      {/* Bulk Add trigger link */}
-      <div className="text-center w-full max-w-sm">
-        {!showBulkInput ? (
-          <button
-            onClick={() => setShowBulkInput(true)}
-            className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 mx-auto cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t('bulkAddPrompt')}</span>
-          </button>
-        ) : (
+      {/* Expandable Bulk Add Form */}
+      {showBulkInput && (
+        <div className="text-center w-full max-w-sm">
           <form onSubmit={handleBulkSubmit} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm text-left animate-in fade-in slide-in-from-top-2 duration-300">
             <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase block mb-1">
               {t('bulkAddTitle')}
@@ -947,8 +985,8 @@ export default function SpinningWheel({
               </button>
             </div>
           </form>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Animated Winner Popup Modal (Mobile-safe scrollable + sticky close button + backdrop tap-to-close) */}
       <AnimatePresence>
