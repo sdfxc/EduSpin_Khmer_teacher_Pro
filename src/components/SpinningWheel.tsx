@@ -31,8 +31,27 @@ interface SpinningWheelProps {
   compact?: boolean;
 }
 
-const PALETTE = ['#06b6d4', '#6366f1', '#ec4899', '#10b981', '#f59e0b', '#8b5cf6', '#14b8a6', '#ef4444'];
-const SLICE_TEXT_COLORS = ['#0f172a', '#ffffff', '#ffffff', '#052e16', '#0f172a', '#ffffff', '#042f2e', '#ffffff'];
+const PALETTE = [
+  '#0284c7', // Saturated Blue -> white text
+  '#4f46e5', // Deep Indigo -> white text
+  '#db2777', // Vivid Rose/Pink -> white text
+  '#047857', // Deep Emerald Green -> white text
+  '#fbbf24', // Bright Yellow/Gold -> dark charcoal text
+  '#7c3aed', // Rich Purple -> white text
+  '#fb923c', // Bright Light Orange -> dark charcoal text
+  '#dc2626', // Vivid Red -> white text
+];
+const SLICE_TEXT_COLORS = [
+  '#FFFFFF',
+  '#FFFFFF',
+  '#FFFFFF',
+  '#FFFFFF',
+  '#111827',
+  '#FFFFFF',
+  '#111827',
+  '#FFFFFF',
+];
+const WHEEL_FONT_STACK = "'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif";
 const WINNER_EMOJIS = ['🎉', '🥳', '🌟', '🏆', '👑', '😎', '🚀', '🤩', '🎯', '✨', '👏', '🔥', '🌈', '💯', '🎖️', '🦸‍♂️', '🦸‍♀️'];
 
 export default function SpinningWheel({
@@ -72,7 +91,9 @@ export default function SpinningWheel({
   
   const controls = useAnimation();
   const [bulkText, setBulkText] = useState('');
+  const wheelContainerRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const lastSegment = useRef<number>(-1);
 
   // Exclude both wheel-called (pickedIds) and teacher manually called (manualCalledIds)
@@ -273,146 +294,209 @@ export default function SpinningWheel({
     }
   };
 
-  // Helper to draw high-resolution SVG slices (600x600) with Khmer-safe radial text
-  const renderSectors = () => {
-    const CX = 300;
-    const CY = 300;
-    const R = 294;
-    const N = students.length;
+  // Render razor-sharp Retina/HiDPI Canvas wheel with dynamic outer-arc Khmer typography
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const wheelEl = wheelRef.current;
+    const outerEl = wheelContainerRef.current;
+    if (!canvas || !wheelEl) return;
 
-    if (N === 0) {
-      return PALETTE.slice(0, 6).map((color, idx) => {
-        const startRad = (idx * 60 * Math.PI) / 180;
-        const endRad = ((idx + 1) * 60 * Math.PI) / 180;
-        const x1 = CX + R * Math.cos(startRad);
-        const y1 = CY + R * Math.sin(startRad);
-        const x2 = CX + R * Math.cos(endRad);
-        const y2 = CY + R * Math.sin(endRad);
+    const drawWheel = () => {
+      // clientWidth/clientHeight are invariant to CSS rotate transforms and match the inner canvas box exactly
+      const measured = Math.min(wheelEl.clientWidth, wheelEl.clientHeight);
+      const cssSize = Math.max(260, Math.round(measured || 560));
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
 
-        return (
-          <path
-            key={idx}
-            d={`M ${CX} ${CY} L ${x1} ${y1} A ${R} ${R} 0 0 1 ${x2} ${y2} Z`}
-            fill={color}
-            opacity="0.16"
-            stroke="#ffffff30"
-            strokeWidth="2"
-          />
-        );
+      const targetW = Math.round(cssSize * dpr);
+      const targetH = Math.round(cssSize * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssSize, cssSize);
+
+      const cx = cssSize / 2;
+      const cy = cssSize / 2;
+      const R = cssSize / 2 - 2;
+      const N = students.length;
+
+      // Empty state: 6 soft placeholder slices
+      if (N === 0) {
+        for (let idx = 0; idx < 6; idx++) {
+          const startRad = (idx * 60 * Math.PI) / 180;
+          const endRad = ((idx + 1) * 60 * Math.PI) / 180;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, R, startRad, endRad);
+          ctx.closePath();
+          ctx.save();
+          ctx.globalAlpha = 0.16;
+          ctx.fillStyle = PALETTE[idx % PALETTE.length];
+          ctx.fill();
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
+      // Single-student state
+      if (N === 1) {
+        const cleanName = cleanDisplayStudentName(students[0].name).name || students[0].name;
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.fillStyle = PALETTE[0];
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        const singleFs = Math.max(18, Math.min(30, R * 0.1));
+        ctx.font = `700 ${singleFs}px ${WHEEL_FONT_STACK}`;
+        ctx.fillStyle = SLICE_TEXT_COLORS[0];
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cleanName, cx, cy - R * 0.34, R * 1.45);
+        ctx.restore();
+        return;
+      }
+
+      const sectorRad = (Math.PI * 2) / N;
+      const halfSectorRad = sectorRad / 2;
+      const strokeWidth = N > 48 ? 0.75 : N > 30 ? 1.0 : N > 16 ? 1.5 : 2.2;
+
+      // Leave 12–15px padding from outer border; stretch inward toward compact center play button
+      const outerPad = Math.max(12, Math.min(15, R * 0.044));
+      const rOuter = R - outerPad;
+      const centerButtonRadius = cssSize >= 500 ? 25 : 22;
+      const rInner = Math.max(centerButtonRadius + 14, R * 0.145);
+      const maxRadialLength = Math.max(60, rOuter - rInner);
+
+      // Dynamic font size calculated from slice arc chord height near the OUTER edge (widest part of slice)
+      const rOuterArcRef = R * 0.84;
+      const outerArcHeight = 2 * rOuterArcRef * Math.sin(halfSectorRad);
+      const maxFontCap = Math.min(28, R * 0.085);
+      const minFontFloor = Math.max(8.5, Math.min(11, R * 0.036));
+      const baseFontSize = Math.max(minFontFloor, Math.min(maxFontCap, outerArcHeight * 0.56));
+
+      const maxGraphemes = N <= 16 ? 22 : N <= 36 ? 24 : 26;
+
+      for (let idx = 0; idx < N; idx++) {
+        const student = students[idx];
+        const startRad = idx * sectorRad;
+        const endRad = (idx + 1) * sectorRad;
+        const midRad = startRad + halfSectorRad;
+
+        const color = PALETTE[idx % PALETTE.length];
+        const textFill = SLICE_TEXT_COLORS[idx % SLICE_TEXT_COLORS.length];
+        const isPicked = pickedIds.includes(student.id) || manualCalledIds.includes(student.id);
+        const cleanName = cleanDisplayStudentName(student.name).name || student.name;
+        const displayName = truncateKhmerSafe(cleanName, maxGraphemes);
+
+        // Draw slice wedge
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, R, startRad, endRad);
+        ctx.closePath();
+
+        ctx.save();
+        ctx.globalAlpha = isPicked ? 0.32 : 1;
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
+
+        // Measure and fit Khmer bold text along the radial axis from the outer rim inward
+        let labelFontSize = baseFontSize;
+        ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+        let measuredWidth = ctx.measureText(displayName).width;
+
+        // Shrink gently only if this individual name exceeds the full available radial length
+        if (measuredWidth > maxRadialLength) {
+          labelFontSize = Math.max(minFontFloor, labelFontSize * (maxRadialLength / measuredWidth));
+          ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+          measuredWidth = ctx.measureText(displayName).width;
+        }
+
+        // Prevent very long names from colliding with neighboring slices near the narrower inner zone
+        const innerTipRadius = Math.max(rInner, rOuter - measuredWidth * 0.84);
+        const innerChordHeight = 2 * innerTipRadius * Math.sin(halfSectorRad);
+        const maxInnerSafeFont = innerChordHeight / 1.12;
+        if (labelFontSize > maxInnerSafeFont && maxInnerSafeFont >= minFontFloor) {
+          labelFontSize = Math.max(minFontFloor, (labelFontSize * 0.35 + maxInnerSafeFont * 0.65));
+          ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+        }
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(midRad);
+        ctx.globalAlpha = isPicked ? 0.58 : 1;
+        ctx.fillStyle = textFill;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(displayName, rOuter, 0.5, maxRadialLength);
+        ctx.restore();
+      }
+
+      // Crisp outer rim ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2);
+      ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.08)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.restore();
+    };
+
+    drawWheel();
+
+    let ro: ResizeObserver | null = null;
+    const observeTarget = outerEl || wheelEl;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        drawWheel();
       });
+      ro.observe(observeTarget);
+    } else {
+      window.addEventListener('resize', drawWheel);
     }
 
-    if (N === 1) {
-      const cleanName = cleanDisplayStudentName(students[0].name).name || students[0].name;
-      return (
-        <g id="single-student-sector">
-          <circle cx={CX} cy={CY} r={R} fill={PALETTE[0]} stroke="#fff" strokeWidth="4" />
-          <text
-            x={CX}
-            y={CY - 82}
-            fill="#0f172a"
-            textAnchor="middle"
-            dominantBaseline="central"
-            style={{
-              fontFamily: "'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif",
-              fontSize: '26px',
-              fontWeight: 700,
-              letterSpacing: '0px',
-            }}
-            className="select-none"
-          >
-            {cleanName}
-          </text>
-        </g>
-      );
+    let fontsActive = true;
+    if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
+      (document as any).fonts.ready.then(() => {
+        if (fontsActive) drawWheel();
+      }).catch(() => {});
     }
 
-    const sectorAngle = 360 / N;
-    const strokeWidth = N > 50 ? 0.7 : N > 32 ? 1.1 : N > 18 ? 1.6 : 2.4;
-
-    // Dynamic radial typography scaled to slice count so 50-60+ Khmer names remain crisp & legible
-    const fontSize =
-      N <= 8 ? 22
-      : N <= 12 ? 18.5
-      : N <= 18 ? 15.5
-      : N <= 26 ? 13.2
-      : N <= 36 ? 11.4
-      : N <= 48 ? 9.8
-      : N <= 60 ? 8.6
-      : N <= 75 ? 7.5
-      : 6.6;
-
-    const outerPad = N > 40 ? 10 : 14;
-    const textOuterX = CX + (R - outerPad);
-    const maxGraphemes =
-      N <= 16 ? 20
-      : N <= 32 ? 22
-      : N <= 48 ? 23
-      : 22;
-
-    return students.map((student, idx) => {
-      const startAngle = idx * sectorAngle;
-      const endAngle = (idx + 1) * sectorAngle;
-
-      const startRad = (startAngle * Math.PI) / 180;
-      const endRad = (endAngle * Math.PI) / 180;
-
-      const x1 = CX + R * Math.cos(startRad);
-      const y1 = CY + R * Math.sin(startRad);
-      const x2 = CX + R * Math.cos(endRad);
-      const y2 = CY + R * Math.sin(endRad);
-      const largeArcFlag = sectorAngle > 180 ? 1 : 0;
-
-      const color = PALETTE[idx % PALETTE.length];
-      const textFill = SLICE_TEXT_COLORS[idx % SLICE_TEXT_COLORS.length];
-      const midAngle = startAngle + sectorAngle / 2;
-      const isPicked = pickedIds.includes(student.id) || manualCalledIds.includes(student.id);
-      const cleanName = cleanDisplayStudentName(student.name).name || student.name;
-      const displayName = truncateKhmerSafe(cleanName, maxGraphemes);
-
-      return (
-        <g key={student.id}>
-          <path
-            d={`M ${CX} ${CY} L ${x1} ${y1} A ${R} ${R} 0 ${largeArcFlag} 1 ${x2} ${y2} Z`}
-            fill={color}
-            opacity={isPicked ? 0.32 : 1}
-            stroke="#ffffff"
-            strokeWidth={strokeWidth}
-          />
-          {/* Radial Khmer-safe label: anchored near outer rim (widest slice area) pointing cleanly toward center, zero letter-spacing so Khmer subscripts/vowels stay intact */}
-          <g transform={`rotate(${midAngle} ${CX} ${CY})`}>
-            <text
-              x={textOuterX}
-              y={CY}
-              fill={textFill}
-              opacity={isPicked ? 0.55 : 1}
-              textAnchor="end"
-              dominantBaseline="central"
-              textRendering="geometricPrecision"
-              style={{
-                fontFamily: "'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif",
-                fontSize: `${fontSize}px`,
-                fontWeight: N > 36 ? 600 : 700,
-                letterSpacing: '0px',
-              }}
-              className="select-none"
-            >
-              {displayName}
-            </text>
-          </g>
-        </g>
-      );
-    });
-  };
+    return () => {
+      fontsActive = false;
+      if (ro) {
+        ro.disconnect();
+      } else {
+        window.removeEventListener('resize', drawWheel);
+      }
+    };
+  }, [students, pickedIds, manualCalledIds, isDarkMode]);
 
   const wheelSizeClass = compact
-    ? 'w-[min(86vw,340px)] sm:w-[370px] md:w-[min(34vw,420px)] lg:w-[min(36vw,440px)] aspect-square'
-    : 'w-[min(92vw,370px)] sm:w-[min(84vw,480px)] md:w-[min(54vw,calc(100dvh-215px),540px)] lg:w-[min(56vw,calc(100dvh-200px),620px)] xl:w-[min(58vw,calc(100dvh-190px),680px)] 2xl:w-[min(60vw,calc(100dvh-185px),740px)] aspect-square';
+    ? 'w-[min(88vw,350px)] sm:w-[385px] md:w-[min(36vw,440px)] lg:w-[min(38vw,470px)] aspect-square'
+    : 'w-[min(94vw,395px)] sm:w-[min(86vw,510px)] md:w-[min(56vw,calc(100dvh-185px),580px)] lg:w-[min(58vw,calc(100dvh-170px),670px)] xl:w-[min(60vw,calc(100dvh-165px),730px)] 2xl:w-[min(62vw,calc(100dvh-160px),780px)] aspect-square';
 
   return (
-    <div className="flex flex-col items-center justify-center p-2.5 sm:p-4 my-auto w-full">
+    <div className="flex flex-col items-center justify-center p-1.5 sm:p-3 my-auto w-full">
       {/* Visual Canvas Wheel Area */}
-      <div className={`relative ${wheelSizeClass} flex items-center justify-center mb-4 sm:mb-5`}>
+      <div ref={wheelContainerRef} className={`relative ${wheelSizeClass} flex items-center justify-center mb-3 sm:mb-4`}>
         {/* Pointer (Static at 12 o'clock) with dynamic matched needle color */}
         <div className="absolute -top-2.5 scale-125 z-20 pointer-events-none transition-transform duration-75">
           <svg width="26" height="30" viewBox="0 0 24 28" fill="none">
@@ -420,25 +504,28 @@ export default function SpinningWheel({
           </svg>
         </div>
 
-        {/* The Animated Wheel */}
+        {/* The Animated Retina/HiDPI Canvas Wheel */}
         <motion.div
           ref={wheelRef}
           animate={controls}
-          className="w-full h-full rounded-full shadow-xl bg-white dark:bg-[#0e1524] border-[6px] sm:border-8 border-white dark:border-slate-800 p-0.5 relative overflow-hidden"
-          style={{ originX: '50%', originY: '50%' }}
+          className="w-full h-full rounded-full shadow-xl bg-white dark:bg-[#0e1524] border-[4px] sm:border-[6px] border-white dark:border-slate-800 relative overflow-hidden"
+          style={{ originX: '50%', originY: '50%', willChange: 'transform' }}
         >
-          <svg viewBox="0 0 600 600" className="w-full h-full">
-            {renderSectors()}
-          </svg>
+          <canvas
+            ref={canvasRef}
+            className="w-full h-full block select-none"
+            aria-label={language === 'km' ? 'កងបង្វិលឈ្មោះសិស្ស' : 'Student Spinning Wheel'}
+          />
         </motion.div>
 
-        {/* Center Controller Button */}
+        {/* Sleek Center Controller Button (compact so student names have maximum radial room) */}
         <button
           onClick={handleSpin}
           disabled={isSpinning || students.length === 0}
-          className="absolute w-14 h-14 sm:w-16 sm:h-16 bg-white dark:bg-slate-800 rounded-full border-4 border-indigo-600 dark:border-indigo-500 shadow-lg flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-extrabold hover:scale-105 active:scale-95 disabled:scale-100 disabled:opacity-40 transition-transform z-10 cursor-pointer"
+          className="absolute w-11 h-11 sm:w-12 sm:h-12 bg-white dark:bg-slate-800 rounded-full border-[3px] border-indigo-600 dark:border-indigo-500 shadow-lg flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-extrabold hover:scale-105 active:scale-95 disabled:scale-100 disabled:opacity-40 transition-transform z-10 cursor-pointer"
+          aria-label={language === 'km' ? 'បង្វិលកង' : 'Spin Wheel'}
         >
-          <Play className="w-7 h-7 sm:w-8 sm:h-8 fill-indigo-600 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400" />
+          <Play className="w-5 h-5 sm:w-6 sm:h-6 ml-0.5 fill-indigo-600 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400" />
         </button>
       </div>
 

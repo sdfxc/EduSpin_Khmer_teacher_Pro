@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Hanuman:wght@400;700&family=Kantumruy+Pro:wght@400;500;600;700&family=Moul&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
     <style>
-      @keyframes eduspinFlatSpin {
+      @keyframes eduspinBootSlowSpin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
@@ -35,10 +35,27 @@
         box-sizing: border-box;
         font-family: 'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif;
       }
-      .eduspin-boot-ring {
-        animation: eduspinFlatSpin 0.95s linear infinite;
-        display: block;
+      .eduspin-boot-wheel-wrap {
+        position: relative;
+        width: 84px;
+        height: 92px;
         margin: 0 auto 16px auto;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+      }
+      .eduspin-boot-pointer {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2;
+      }
+      .eduspin-boot-wheel {
+        transform-origin: center center;
+        will-change: transform;
+        animation: eduspinBootSlowSpin 2.8s linear infinite;
+        display: block;
       }
     </style>
   </head>
@@ -46,12 +63,24 @@
     <div id="root">
       <div class="eduspin-boot-loader" role="status" aria-live="polite">
         <div style="text-align:center;">
-          <svg class="eduspin-boot-ring" width="48" height="48" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-            <circle cx="24" cy="24" r="19" stroke="#1B5E63" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="68 52" stroke-dashoffset="0" />
-            <circle cx="24" cy="24" r="19" stroke="#D4A34A" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="34 86" stroke-dashoffset="-78" />
-          </svg>
-          <p style="margin:0;font-size:16px;font-weight:700;color:#1B5E63;line-height:1.4;">កំពុងដំណើរការ...</p>
-          <p style="margin:4px 0 0 0;font-size:13px;font-weight:500;color:#D4A34A;line-height:1.4;">សូមរង់ចាំបន្តិច!</p>
+          <div class="eduspin-boot-wheel-wrap">
+            <svg class="eduspin-boot-pointer" width="20" height="18" viewBox="0 0 20 18" fill="none" aria-hidden="true">
+              <path d="M 3.2 2.2 L 16.8 2.2 C 17.7 2.2 18.2 3.2 17.7 4 L 10.9 15.6 C 10.5 16.3 9.5 16.3 9.1 15.6 L 2.3 4 C 1.8 3.2 2.3 2.2 3.2 2.2 Z" fill="#6AA6E8" stroke="#FAF9F6" stroke-width="2.2" stroke-linejoin="round" />
+            </svg>
+            <svg class="eduspin-boot-wheel" width="80" height="80" viewBox="0 0 108 108" fill="none" aria-hidden="true">
+              <path d="M 54 54 L 54 4 A 50 50 0 0 1 89.36 18.64 Z" fill="#74A9F7" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 89.36 18.64 A 50 50 0 0 1 104 54 Z" fill="#F7A262" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 104 54 A 50 50 0 0 1 89.36 89.36 Z" fill="#72D693" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 89.36 89.36 A 50 50 0 0 1 54 104 Z" fill="#74A9F7" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 54 104 A 50 50 0 0 1 18.64 89.36 Z" fill="#F7A262" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 18.64 89.36 A 50 50 0 0 1 4 54 Z" fill="#74A9F7" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 4 54 A 50 50 0 0 1 18.64 18.64 Z" fill="#F7A262" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <path d="M 54 54 L 18.64 18.64 A 50 50 0 0 1 54 4 Z" fill="#72D693" stroke="#FAF9F6" stroke-width="2.4" stroke-linejoin="round" />
+              <circle cx="54" cy="54" r="14" fill="#FAF9F6" />
+            </svg>
+          </div>
+          <p style="margin:0;font-size:17px;font-weight:700;color:#1B3B6F;line-height:1.4;">កំពុងដំណើរការ...</p>
+          <p style="margin:4px 0 0 0;font-size:13.5px;font-weight:600;color:#D97A36;line-height:1.4;">សូមរង់ចាំបន្តិច!</p>
         </div>
       </div>
     </div>

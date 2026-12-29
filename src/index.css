@@ -668,6 +668,48 @@ sup {
   }
 }
 
+/* ============================================================
+   MINIMALIST SPINNING-WHEEL LOADER (GPU transform & opacity only)
+   ============================================================ */
+@keyframes eduspinLoaderSlowSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 
+@keyframes eduspinLoaderFastFinish {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 
+.eduspin-loader-overlay {
+  opacity: 1;
+  transition: opacity 0.22s ease-out;
+  will-change: opacity;
+}
 
+.eduspin-loader-overlay.is-finishing {
+  pointer-events: none;
+}
+
+.eduspin-loader-overlay.is-fading-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.eduspin-wheel-rotor {
+  transform-origin: center center;
+  will-change: transform;
+  animation: eduspinLoaderSlowSpin 2.8s linear infinite;
+}
+
+.eduspin-loader-overlay.is-finishing .eduspin-wheel-rotor {
+  animation: eduspinLoaderFastFinish 0.4s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}

@@ -1192,7 +1192,7 @@ export default function TeacherAuthModal({
         className="min-h-screen min-h-[100dvh] w-full bg-white text-slate-900 grid grid-cols-1 lg:grid-cols-12"
         style={{ fontFamily: "'Times New Roman', 'Tinos', Times, 'Battambang', serif" }}
       >
-        {isLoading && <MinimalLoadingOverlay variant="overlay" />}
+        <MinimalLoadingOverlay variant="overlay" active={isLoading} />
         {/* Left Visual Showcase Panel (Desktop) */}
         <section className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden bg-[#0B1220] text-white flex-col justify-between p-12 xl:p-16">
           {/* School Campus Background Photograph with Fallback Gradient */}
@@ -1387,7 +1387,7 @@ export default function TeacherAuthModal({
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          {isLoading && <MinimalLoadingOverlay variant="overlay" />}
+          <MinimalLoadingOverlay variant="overlay" active={isLoading} />
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

@@ -1639,63 +1639,72 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      await syncAlreadySignedUpAccountsToCloud();
-      if (cancelled) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
-        emitCloudSyncState('syncing');
-      }
-      const sessionRes = await cloudRestoreSession();
-      if (cancelled || !sessionRes.ok || !sessionRes.account) {
-        if (!cancelled) {
-          // Clear any stale pre-Firebase cached teacher session so the app cleanly prompts sign-in
-          try {
-            const rawSaved = localStorage.getItem('logged_in_teacher');
-            if (rawSaved && !auth.currentUser) {
-              localStorage.removeItem('logged_in_teacher');
-              setTeacher(null);
+      try {
+        await syncAlreadySignedUpAccountsToCloud();
+        if (cancelled) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+          emitCloudSyncState('syncing');
+        }
+        const sessionRes = await cloudRestoreSession();
+        if (cancelled || !sessionRes.ok || !sessionRes.account) {
+          if (!cancelled) {
+            // Clear any stale pre-Firebase cached teacher session so the app cleanly prompts sign-in
+            try {
+              const rawSaved = localStorage.getItem('logged_in_teacher');
+              if (rawSaved && !auth.currentUser) {
+                localStorage.removeItem('logged_in_teacher');
+                setTeacher(null);
+              }
+            } catch {}
+            if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+              emitCloudSyncState('synced');
             }
-          } catch {}
-          if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
-            emitCloudSyncState('synced');
           }
+          return;
         }
-        return;
-      }
 
-      isHydratingAccountRef.current = true;
-      suppressNextAutoSaveRef.current = true;
-      const safeAccount = mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile);
-      setActiveCachedUserId(safeAccount.id);
-      activeUserIdRef.current = safeAccount.id;
-      setCloudSessionNeedsReauth(false);
-      // Authoritative server session ALWAYS wins over any stale/mismatched localStorage teacher entry
-      setTeacher(prev => {
-        const nextAccount =
-          prev && sameAccountId(prev.id, safeAccount.id)
-            ? mergeTeacherProfiles(prev, safeAccount)
-            : safeAccount;
-        try {
-          localStorage.setItem('logged_in_teacher', JSON.stringify(nextAccount));
-        } catch {}
-        return nextAccount;
-      });
-      if (sessionRes.workspace && !isRestoringBackupRef.current) {
-        if (hasPendingOfflineSync(safeAccount.id)) {
-          const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
-          if (mergedClasses.length > 0) {
-            applyMergedClassesToState(safeAccount.id, mergedClasses);
+        isHydratingAccountRef.current = true;
+        suppressNextAutoSaveRef.current = true;
+        const safeAccount = mergeTeacherProfiles(sessionRes.account, sessionRes.workspace?.teacherProfile);
+        setActiveCachedUserId(safeAccount.id);
+        activeUserIdRef.current = safeAccount.id;
+        setCloudSessionNeedsReauth(false);
+        // Authoritative server session ALWAYS wins over any stale/mismatched localStorage teacher entry
+        setTeacher(prev => {
+          const nextAccount =
+            prev && sameAccountId(prev.id, safeAccount.id)
+              ? mergeTeacherProfiles(prev, safeAccount)
+              : safeAccount;
+          try {
+            localStorage.setItem('logged_in_teacher', JSON.stringify(nextAccount));
+          } catch {}
+          return nextAccount;
+        });
+        if (sessionRes.workspace && !isRestoringBackupRef.current) {
+          if (hasPendingOfflineSync(safeAccount.id)) {
+            const { mergedClasses } = applyCloudWorkspaceToLocal(safeAccount, sessionRes.workspace);
+            if (mergedClasses.length > 0) {
+              applyMergedClassesToState(safeAccount.id, mergedClasses);
+            }
+          } else {
+            // Cloud is the primary source of truth on initial load
+            applyRemoteWorkspaceToLiveState(safeAccount, sessionRes.workspace);
           }
-        } else {
-          // Cloud is the primary source of truth on initial load
-          applyRemoteWorkspaceToLiveState(safeAccount, sessionRes.workspace);
+        }
+        emitCloudSyncState('synced');
+        setCloudSessionReadySeq((s) => s + 1);
+        window.setTimeout(() => {
+          suppressNextAutoSaveRef.current = false;
+          isHydratingAccountRef.current = false;
+        }, 750);
+      } catch (err) {
+        console.warn('[Boot] Cloud session restore fallback:', err);
+        if (!cancelled) {
+          suppressNextAutoSaveRef.current = false;
+          isHydratingAccountRef.current = false;
+          emitCloudSyncState('offline');
         }
       }
-      emitCloudSyncState('synced');
-      setCloudSessionReadySeq((s) => s + 1);
-      window.setTimeout(() => {
-        suppressNextAutoSaveRef.current = false;
-        isHydratingAccountRef.current = false;
-      }, 750);
     })();
     return () => {
       cancelled = true;
@@ -1712,6 +1721,13 @@ export default function App() {
     const currentTeacher = stripSensitiveAccountFields(teacher);
     setActiveCachedUserId(currentTeacher.id);
     activeUserIdRef.current = currentTeacher.id;
+
+    // Hard safety guard so slow/offline Firebase calls can never trap the user behind the loading overlay
+    const loadingSafetyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setLoadingCloudData(false);
+      }
+    }, 5000);
 
     (async () => {
       isHydratingAccountRef.current = true;
@@ -1812,7 +1828,10 @@ export default function App() {
             setCloudSessionReadySeq((s) => s + 1);
           }
         }
+      } catch (err) {
+        console.warn('[CloudHydration] Fallback to local workspace:', err);
       } finally {
+        window.clearTimeout(loadingSafetyTimer);
         if (!cancelled) {
           setLoadingCloudData(false);
         }
@@ -1827,6 +1846,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(loadingSafetyTimer);
     };
   }, [teacher?.id, loginTriggerSeq, clearPendingSaveTimers, applyRemoteWorkspaceToLiveState, sameAccountId]);
 
@@ -5158,7 +5178,7 @@ export default function App() {
 
   return (
     <div className={`flex flex-row h-screen h-[100dvh] w-full max-w-full overflow-hidden pb-[env(safe-area-inset-bottom)] ${isDarkMode ? 'bg-[#1f1e22] text-slate-100 dark' : 'bg-[#f4f7fb] text-slate-900'}`}>
-      {loadingCloudData && <MinimalLoadingOverlay variant="overlay" />}
+      <MinimalLoadingOverlay variant="overlay" active={loadingCloudData} />
       {/* Modern Left Vertical Sidebar (Desktop collapsible + Mobile slide-over drawer) */}
       <SidebarNavigation
         isDarkMode={isDarkMode}

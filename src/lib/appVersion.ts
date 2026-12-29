@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.1.0';
+export const APP_VERSION = '3.1.3';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-28';
 
@@ -12,6 +12,48 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.1.3',
+    date: '2026-12-28',
+    titleKm: 'ពង្រីកអក្សរឈ្មោះសិស្សលើកងបង្វិលឱ្យធំច្បាស់សម្រាប់ថ្នាក់ ៥០-៦០+ នាក់',
+    titleEn: 'Larger, Sharper HiDPI Khmer Typography on Spinning Wheel',
+    changesKm: [
+      'ប្ដូរកងបង្វិលទៅប្រើ Retina/HiDPI Canvas (devicePixelRatio) ជាមួយពុម្ពអក្សរ Kantumruy Pro ដិត (700) ដើម្បីឱ្យស្រៈ និងជើងអក្សរខ្មែរច្បាស់ឥតព្រាល',
+      'គណនាទំហំអក្សរធំដោយស្វ័យប្រវត្តិតាមប្រវែងផ្នែកខាងក្រៅនៃចំណិត បង្រួមប៊ូតុងកណ្ដាល និងបង្កើនកម្រិតផ្ទុយពណ៌ (#FFFFFF / #111827)',
+    ],
+    changesEn: [
+      'Upgraded the spinning wheel to a Retina/HiDPI Canvas renderer with bold Kantumruy Pro (700) typography for razor-sharp Khmer script',
+      'Maximized dynamic font sizing from the outer slice arc, tightened rim padding, increased wheel diameter, and enforced high-contrast #FFFFFF / #111827 slice text colors',
+    ],
+  },
+  {
+    version: '3.1.2',
+    date: '2026-12-28',
+    titleKm: 'ពង្រឹងប្រព័ន្ធចាប់ផ្ដើមកម្មវិធី និងការការពារផ្ទាំងផ្ទុក',
+    titleEn: 'Boot Stability, Safe Loading Fallback & Preview Recovery',
+    changesKm: [
+      'បន្ថែមប្រព័ន្ធការពារពេលចាប់ផ្ដើមកម្មវិធី (try/catch និង fallback) ដើម្បីកុំឱ្យអេក្រង់ស ឬគាំងពេលផ្ទុក',
+      'កំណត់ពេលវេលាការពារអតិបរមាសម្រាប់ផ្ទាំងផ្ទុក Cloud ដើម្បីចូលកម្មវិធីបានរលូន ទោះអ៊ីនធឺណិតយឺត',
+    ],
+    changesEn: [
+      'Hardened app bootstrap and React root mounting with safe fallbacks so startup never fails to a blank screen',
+      'Added a safety timeout around Cloud hydration and pointer-safe fade-out on the spinning-wheel loader',
+    ],
+  },
+  {
+    version: '3.1.1',
+    date: '2026-12-28',
+    titleKm: 'រូបសញ្ញាផ្ទុកកងបង្វិលស្រាលបំផុត (បង្វិលយឺត -> បង្វិលលឿនបញ្ចប់)',
+    titleEn: 'Minimalist Spinning-Wheel Loader (Slow Idle -> Fast Finish Spin)',
+    changesKm: [
+      'ប្ដូររូបសញ្ញាផ្ទុកទៅជាកងបង្វិល SVG ៨ ផ្នែកពណ៌ខៀវ ទឹកក្រូច និងបៃតងស្រាល ជាមួយព្រួញខាងលើ ដោយគ្មានស្រមោល ឬ Blur',
+      'បន្ថែមចលនា CSS ២ ដំណាក់កាល (បង្វិលយឺតពេលរង់ចាំ និងបង្វិលលឿន ៣៦០° មុនបើកទំព័រ) រលូនល្អលើទូរស័ព្ទចាស់ៗ',
+    ],
+    changesEn: [
+      'Replaced the loader with a flat 8-segment blue/orange/green inline SVG spinning wheel and simple top pointer',
+      'Added a GPU-only two-stage CSS animation (calm slow spin while loading, crisp 360° fast finish spin and smooth fade-out on completion)',
+    ],
+  },
   {
     version: '3.1.0',
     date: '2026-12-28',
