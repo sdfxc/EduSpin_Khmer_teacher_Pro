@@ -8,11 +8,26 @@ import { getCurrentDateScoreSlot, getStudentCurrentWeekActivityScore } from '../
 import { playTickSound, playWinnerSound } from '../lib/soundUtils';
 import { useLanguage } from '../context/LanguageContext';
 import { cleanDisplayStudentName, parseBulkStudentText, truncateKhmerSafe } from '../lib/studentNameParser';
+import {
+  WheelGender,
+  getVisibleWheelStudents,
+  resolveStudentGender,
+  selectNextWheelStudent,
+} from '../lib/wheelSelectionUtils';
 
 interface SpinningWheelProps {
   students: Student[];
   pickedIds: string[];
   manualCalledIds?: string[];
+  scoredInRoundIds?: string[];
+  secondChanceUsedIds?: string[];
+  onMarkSecondChanceUsed?: (studentId: string) => void;
+  lastCalledGender?: WheelGender;
+  onSetLastCalledGender?: (gender: WheelGender) => void;
+  removeCalledMode?: boolean;
+  onToggleRemoveCalledMode?: (enabled: boolean) => void;
+  onResetRound?: () => void;
+  onShowToast?: (message: string) => void;
   onSetPickedIds: React.Dispatch<React.SetStateAction<string[]>>;
   onToggleManualCall?: (studentId: string) => void;
   onSelectStudent: (student: Student) => void;
@@ -58,6 +73,15 @@ export default function SpinningWheel({
   students,
   pickedIds,
   manualCalledIds = [],
+  scoredInRoundIds: propScoredInRoundIds,
+  secondChanceUsedIds: propSecondChanceUsedIds,
+  onMarkSecondChanceUsed: propOnMarkSecondChanceUsed,
+  lastCalledGender: propLastCalledGender,
+  onSetLastCalledGender: propOnSetLastCalledGender,
+  removeCalledMode: propRemoveCalledMode,
+  onToggleRemoveCalledMode: propOnToggleRemoveCalledMode,
+  onResetRound,
+  onShowToast,
   onSetPickedIds,
   onToggleManualCall,
   onSelectStudent,
@@ -83,12 +107,51 @@ export default function SpinningWheel({
   const [showWinnerModal, setShowWinnerModal] = useState(false);
   const [showStudentListModal, setShowStudentListModal] = useState(false);
   const [randomEmoji, setRandomEmoji] = useState('🎉');
-  
+  const [localToastMsg, setLocalToastMsg] = useState<string | null>(null);
+
   // Use prop if provided, otherwise local state
   const [localDisplayMode, setLocalDisplayMode] = useState<'profile' | 'emoji'>('profile');
   const displayMode = propDisplayMode ?? localDisplayMode;
   const setDisplayMode = propOnToggleDisplayMode ?? setLocalDisplayMode;
-  
+
+  const [localRemoveCalledMode, setLocalRemoveCalledMode] = useState<boolean>(false);
+  const removeCalledMode = propRemoveCalledMode ?? localRemoveCalledMode;
+  const setRemoveCalledMode = propOnToggleRemoveCalledMode ?? setLocalRemoveCalledMode;
+
+  const [localScoredInRoundIds, setLocalScoredInRoundIds] = useState<string[]>([]);
+  const scoredInRoundIds = propScoredInRoundIds ?? localScoredInRoundIds;
+
+  const [localSecondChanceUsedIds, setLocalSecondChanceUsedIds] = useState<string[]>([]);
+  const secondChanceUsedIds = propSecondChanceUsedIds ?? localSecondChanceUsedIds;
+
+  const [localLastCalledGender, setLocalLastCalledGender] = useState<WheelGender>(null);
+  const lastCalledGender = propLastCalledGender !== undefined ? propLastCalledGender : localLastCalledGender;
+
+  const setLastCalledGender = (gender: WheelGender) => {
+    if (propOnSetLastCalledGender) {
+      propOnSetLastCalledGender(gender);
+    } else {
+      setLocalLastCalledGender(gender);
+    }
+  };
+
+  const markSecondChanceUsed = (studentId: string) => {
+    if (propOnMarkSecondChanceUsed) {
+      propOnMarkSecondChanceUsed(studentId);
+    } else {
+      setLocalSecondChanceUsedIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
+    }
+  };
+
+  const notifyRoundToast = (message: string) => {
+    if (onShowToast) {
+      onShowToast(message);
+    } else {
+      setLocalToastMsg(message);
+      window.setTimeout(() => setLocalToastMsg((prev) => (prev === message ? null : prev)), 2600);
+    }
+  };
+
   const controls = useAnimation();
   const [bulkText, setBulkText] = useState('');
   const wheelContainerRef = useRef<HTMLDivElement>(null);
@@ -96,8 +159,41 @@ export default function SpinningWheel({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const lastSegment = useRef<number>(-1);
 
-  // Exclude both wheel-called (pickedIds) and teacher manually called (manualCalledIds)
-  const availableStudents = students.filter(s => !pickedIds.includes(s.id) && !manualCalledIds.includes(s.id));
+  // Visible wheel slices (Mode OFF: all students; Mode ON: hides called + scored students only)
+  const wheelStudents = React.useMemo(
+    () =>
+      getVisibleWheelStudents(
+        students,
+        pickedIds,
+        manualCalledIds,
+        scoredInRoundIds,
+        removeCalledMode
+      ),
+    [students, pickedIds, manualCalledIds, scoredInRoundIds, removeCalledMode]
+  );
+
+  const hiddenFromWheelCount = Math.max(0, students.length - wheelStudents.length);
+
+  // Auto-reset round if Mode ON hid the final remaining eligible student (after winner modal closes)
+  useEffect(() => {
+    if (
+      removeCalledMode &&
+      students.length > 0 &&
+      wheelStudents.length === 0 &&
+      !isSpinning &&
+      !showWinnerModal
+    ) {
+      if (onResetRound) {
+        onResetRound();
+      } else {
+        onSetPickedIds([]);
+        setLocalScoredInRoundIds([]);
+        setLocalSecondChanceUsedIds([]);
+        setLocalLastCalledGender(null);
+      }
+      notifyRoundToast(language === 'km' ? 'ចាប់ផ្ដើមជុំថ្មី!' : 'Starting a new round!');
+    }
+  }, [removeCalledMode, students.length, wheelStudents.length, isSpinning, showWinnerModal]);
 
   // Listen to live rotation transformations:
   // 1. Changes needle color to match current active sector at the pointer (12 o'clock)
@@ -122,7 +218,7 @@ export default function SpinningWheel({
         let angle = Math.atan2(b, a) * (180 / Math.PI);
         if (angle < 0) angle += 360;
 
-        const N = students.length || 6;
+        const N = wheelStudents.length || students.length || 6;
         const sectorAngle = 360 / N;
         // Pointer is static at the very top (270 degrees in CSS angle/rotation coordinates)
         const localAngle = (270 - angle + 360) % 360;
@@ -146,7 +242,7 @@ export default function SpinningWheel({
     return () => {
       active = false;
     };
-  }, [isSpinning, students.length]);
+  }, [isSpinning, wheelStudents.length, students.length]);
 
   const triggerFireworks = () => {
     const duration = 2.5 * 1000;
@@ -172,40 +268,54 @@ export default function SpinningWheel({
     setShowWinnerModal(false);
     setIsSpinning(true);
 
-    // Filter available pool (excluding both wheel-picked and teacher manually called)
-    let activePicked = pickedIds;
     if (excludeId) {
-      activePicked = activePicked.filter(id => id !== excludeId);
       onSetPickedIds(prev => prev.filter(id => id !== excludeId));
     }
-    let pool = students.filter(s => !activePicked.includes(s.id) && !manualCalledIds.includes(s.id));
-    if (excludeId && pool.length > 1) {
-      pool = pool.filter(s => s.id !== excludeId);
+
+    const { chosenStudent, didResetRound, wasSecondChance, nextVisibleStudents } =
+      selectNextWheelStudent({
+        students,
+        pickedIds,
+        manualCalledIds,
+        scoredInRoundIds,
+        secondChanceUsedIds,
+        removeCalledMode,
+        lastCalledGender,
+        excludeId,
+      });
+
+    if (!chosenStudent) {
+      setIsSpinning(false);
+      return;
     }
-    if (pool.length === 0) {
-      // If all uncalled students have been exhausted, try students not in manualCalledIds
-      const notManuallyCalled = students.filter(s => !manualCalledIds.includes(s.id));
-      if (notManuallyCalled.length > 0) {
-        pool = notManuallyCalled;
+
+    if (didResetRound) {
+      if (onResetRound) {
+        onResetRound();
       } else {
-        pool = [...students];
+        onSetPickedIds([]);
+        setLocalScoredInRoundIds([]);
+        setLocalSecondChanceUsedIds([]);
+        setLocalLastCalledGender(null);
       }
-      onSetPickedIds([]);
+      notifyRoundToast(language === 'km' ? 'ចាប់ផ្ដើមជុំថ្មី!' : 'Starting a new round!');
     }
 
-    // Choose final student
-    const chosenStudent = pool[Math.floor(Math.random() * pool.length)];
-    const chosenIndex = students.findIndex(s => s.id === chosenStudent.id);
+    const spinSliceList = nextVisibleStudents.length > 0 ? nextVisibleStudents : students;
+    const rawIdx = spinSliceList.findIndex((s) => s.id === chosenStudent.id);
+    const chosenIndex = rawIdx >= 0 ? rawIdx : 0;
 
-    const N = students.length;
+    const N = spinSliceList.length;
     const sectorSize = 360 / N;
     // Target angle of chosen index center:
     const sectorCenterAngle = (chosenIndex + 0.5) * sectorSize;
 
     // target landing rotation aligns chosen student centered at top (270 degrees)
-    const targetAngle = 360 - sectorCenterAngle + 270;
+    const targetAngle = ((360 - sectorCenterAngle + 270) % 360 + 360) % 360;
+    const currentMod = ((rotationDegrees % 360) + 360) % 360;
+    const forwardDelta = ((targetAngle - currentMod) % 360 + 360) % 360;
     const additionalSpins = 360 * 6; // 6 full aesthetic spins
-    const finalRotation = rotationDegrees + additionalSpins + (targetAngle - (rotationDegrees % 360));
+    const finalRotation = rotationDegrees + additionalSpins + forwardDelta;
 
     setRotationDegrees(finalRotation);
 
@@ -220,9 +330,20 @@ export default function SpinningWheel({
     if (onWheelPickStudent) {
       onWheelPickStudent(chosenStudent);
     }
+
+    const chosenGender = resolveStudentGender(chosenStudent);
+    if (chosenGender) {
+      setLastCalledGender(chosenGender);
+    }
+
+    if (wasSecondChance) {
+      markSecondChanceUsed(chosenStudent.id);
+    }
+
     onSetPickedIds(prev => {
-      if (prev.includes(chosenStudent.id)) return prev;
-      return [...prev, chosenStudent.id];
+      const base = didResetRound ? [] : prev;
+      if (base.includes(chosenStudent.id)) return base;
+      return [...base, chosenStudent.id];
     });
 
     // Keep final needle color completely synced to correct chosen student sector
@@ -245,7 +366,14 @@ export default function SpinningWheel({
   const handleSpin = () => executeSpin();
 
   const handleResetPicked = () => {
-    onSetPickedIds([]);
+    if (onResetRound) {
+      onResetRound();
+    } else {
+      onSetPickedIds([]);
+      setLocalScoredInRoundIds([]);
+      setLocalSecondChanceUsedIds([]);
+      setLocalLastCalledGender(null);
+    }
     controls.set({ rotate: 0 });
     setRotationDegrees(0);
     setNeedleColor('#ff4949');
@@ -301,6 +429,13 @@ export default function SpinningWheel({
     const outerEl = wheelContainerRef.current;
     if (!canvas || !wheelEl) return;
 
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isSafariEngine = /^((?!chrome|android|crios|fxios|edgios).)*safari/i.test(ua);
+    const isIPadOrIOS =
+      /iPad|iPhone|iPod/i.test(ua) ||
+      (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isWebKitSafari = isSafariEngine || isIPadOrIOS;
+
     const drawWheel = () => {
       // clientWidth/clientHeight are invariant to CSS rotate transforms and match the inner logical box
       const measured = Math.min(wheelEl.clientWidth, wheelEl.clientHeight);
@@ -334,7 +469,7 @@ export default function SpinningWheel({
       const cx = cssSize / 2;
       const cy = cssSize / 2;
       const radius = cssSize / 2 - 2;
-      const N = students.length;
+      const N = wheelStudents.length;
 
       // Empty state: 6 soft placeholder slices
       if (N === 0) {
@@ -360,7 +495,7 @@ export default function SpinningWheel({
 
       // Single-student state
       if (N === 1) {
-        const cleanName = cleanDisplayStudentName(students[0].name).name || students[0].name;
+        const cleanName = cleanDisplayStudentName(wheelStudents[0].name).name || wheelStudents[0].name;
         ctx.beginPath();
         ctx.arc(cx, cy, radius, 0, Math.PI * 2);
         ctx.fillStyle = PALETTE[0];
@@ -382,28 +517,30 @@ export default function SpinningWheel({
       const sectorRad = (Math.PI * 2) / N;
       const halfSectorRad = sectorRad / 2;
       const strokeWidth = N > 48 ? 0.75 : N > 30 ? 1.0 : N > 16 ? 1.5 : 2.2;
-
-      // Safe radial text coordinates for iPad/Safari:
-      // Inset cleanly inside the rim (radius * 0.88, 28-35px inset on iPad/desktop) so Khmer glyphs never clip
-      const outerRimInset = radius >= 220
-        ? Math.min(35, Math.max(28, radius * 0.12))
-        : Math.max(18, radius * 0.12);
-      const textX = Math.min(radius * 0.88, radius - outerRimInset);
       const centerButtonRadius = cssSize >= 500 ? 25 : 22;
-      const rInner = Math.max(centerButtonRadius + 16, radius * 0.24);
-      const maxTextWidth = Math.max(56, Math.min(radius * 0.62, textX - rInner));
+
+      // iPad / Safari uses deeper inset (0.80 * radius, maxWidth 0.56 * radius) + manual left-aligned
+      // right-anchor math to completely bypass WebKit's CoreText Khmer textAlign='right' clipping bug.
+      // Desktop Chrome/Edge/Firefox retains its existing crisp 0.88 * radius layout untouched.
+      const textRadius = isWebKitSafari
+        ? radius * 0.80
+        : Math.min(radius * 0.88, radius - (radius >= 220 ? Math.min(35, Math.max(28, radius * 0.12)) : Math.max(18, radius * 0.12)));
+      const rInner = Math.max(centerButtonRadius + 14, radius * 0.24);
+      const maxTextWidth = isWebKitSafari
+        ? Math.max(48, Math.min(radius * 0.56, textRadius - rInner))
+        : Math.max(56, Math.min(radius * 0.62, textRadius - rInner));
 
       // Dynamic font size calculated from slice arc chord height at the safe outer text zone
-      const rOuterArcRef = textX * 0.92;
+      const rOuterArcRef = textRadius * 0.92;
       const outerArcHeight = 2 * rOuterArcRef * Math.sin(halfSectorRad);
-      const maxFontCap = Math.min(26, radius * 0.082);
-      const minFontFloor = Math.max(8, Math.min(10.5, radius * 0.035));
-      const baseFontSize = Math.max(minFontFloor, Math.min(maxFontCap, outerArcHeight * 0.55));
+      const maxFontCap = Math.min(isWebKitSafari ? 24 : 26, radius * 0.082);
+      const minFontFloor = Math.max(7.5, Math.min(10.5, radius * 0.034));
+      const baseFontSize = Math.max(minFontFloor, Math.min(maxFontCap, outerArcHeight * (isWebKitSafari ? 0.52 : 0.55)));
 
       const maxGraphemes = N <= 16 ? 22 : N <= 36 ? 24 : 26;
 
       for (let idx = 0; idx < N; idx++) {
-        const student = students[idx];
+        const student = wheelStudents[idx];
         const startRad = idx * sectorRad;
         const endRad = (idx + 1) * sectorRad;
         const midRad = startRad + halfSectorRad;
@@ -430,48 +567,106 @@ export default function SpinningWheel({
         ctx.lineWidth = strokeWidth;
         ctx.stroke();
 
-        // Measure and fit Khmer bold text along the radial axis strictly within [rInner, textX]
-        let labelFontSize = baseFontSize;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
-        let metrics = ctx.measureText(displayName);
-        let measuredWidth = metrics.width;
-
-        // Shrink cleanly in JS before drawing so Safari/CoreText never distorts Khmer ligatures via maxWidth squish
-        if (measuredWidth > maxTextWidth) {
-          labelFontSize = Math.max(minFontFloor, labelFontSize * (maxTextWidth / measuredWidth));
+        if (isWebKitSafari) {
+          // Safari / iPadOS path: measure using textAlign='left' and position manually inside [rInner, textRadius]
+          // so WebKit's CoreText Khmer right-align + maxWidth bug can never push text past the rim.
+          let labelFontSize = baseFontSize;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
           ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
-          metrics = ctx.measureText(displayName);
-          measuredWidth = metrics.width;
-        }
 
-        // Prevent long names from colliding with neighboring slices near the narrower inner zone
-        const innerTipRadius = Math.max(rInner, textX - Math.min(measuredWidth, maxTextWidth) * 0.85);
-        const innerChordHeight = 2 * innerTipRadius * Math.sin(halfSectorRad);
-        const maxInnerSafeFont = innerChordHeight / 1.15;
-        if (labelFontSize > maxInnerSafeFont && maxInnerSafeFont >= minFontFloor) {
-          labelFontSize = Math.max(minFontFloor, labelFontSize * 0.35 + maxInnerSafeFont * 0.65);
+          const measureKhmerSafe = (fs: number) => {
+            ctx.font = `700 ${fs}px ${WHEEL_FONT_STACK}`;
+            const m = ctx.measureText(displayName);
+            const bboxW =
+              typeof m.actualBoundingBoxLeft === 'number' &&
+              typeof m.actualBoundingBoxRight === 'number'
+                ? Math.abs(m.actualBoundingBoxLeft) + Math.abs(m.actualBoundingBoxRight)
+                : 0;
+            const baseClusterCount = Array.from(displayName).filter(
+              (ch) => !/[\u17B4-\u17D3\u17DD\u200B-\u200D]/.test(ch)
+            ).length;
+            const floorW = baseClusterCount * fs * 0.56;
+            return Math.max(m.width || 0, bboxW, floorW);
+          };
+
+          let effectiveWidth = measureKhmerSafe(labelFontSize);
+
+          if (effectiveWidth > maxTextWidth) {
+            labelFontSize = Math.max(minFontFloor, labelFontSize * (maxTextWidth / effectiveWidth));
+            effectiveWidth = measureKhmerSafe(labelFontSize);
+          }
+
+          // Keep inner end of text safely inside the narrowing wedge near the center button
+          const innerTipRadius = Math.max(rInner, textRadius - Math.min(effectiveWidth, maxTextWidth));
+          const innerChordHeight = 2 * innerTipRadius * Math.sin(halfSectorRad);
+          const maxInnerSafeFont = innerChordHeight / 1.15;
+          if (labelFontSize > maxInnerSafeFont && maxInnerSafeFont >= minFontFloor) {
+            labelFontSize = Math.max(minFontFloor, labelFontSize * 0.35 + maxInnerSafeFont * 0.65);
+            effectiveWidth = measureKhmerSafe(labelFontSize);
+          }
+
+          const clampedWidth = Math.min(effectiveWidth, maxTextWidth);
+          const startX = Math.max(rInner, textRadius - clampedWidth);
+          const horizScale = effectiveWidth > maxTextWidth ? maxTextWidth / effectiveWidth : 1;
+
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(midRad);
+          ctx.globalAlpha = isPicked ? 0.58 : 1;
+          ctx.fillStyle = textFill;
           ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
-          metrics = ctx.measureText(displayName);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (horizScale < 0.995) {
+            ctx.translate(startX, 0);
+            ctx.scale(horizScale, 1);
+            ctx.fillText(displayName, 0, 0);
+          } else {
+            ctx.fillText(displayName, startX, 0);
+          }
+          ctx.restore();
+        } else {
+          // Desktop Chrome / Edge / Firefox path (preserved cleanly)
+          let labelFontSize = baseFontSize;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+          let metrics = ctx.measureText(displayName);
+          let measuredWidth = metrics.width;
+
+          if (measuredWidth > maxTextWidth) {
+            labelFontSize = Math.max(minFontFloor, labelFontSize * (maxTextWidth / measuredWidth));
+            ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+            metrics = ctx.measureText(displayName);
+            measuredWidth = metrics.width;
+          }
+
+          const innerTipRadius = Math.max(rInner, textRadius - Math.min(measuredWidth, maxTextWidth) * 0.85);
+          const innerChordHeight = 2 * innerTipRadius * Math.sin(halfSectorRad);
+          const maxInnerSafeFont = innerChordHeight / 1.15;
+          if (labelFontSize > maxInnerSafeFont && maxInnerSafeFont >= minFontFloor) {
+            labelFontSize = Math.max(minFontFloor, labelFontSize * 0.35 + maxInnerSafeFont * 0.65);
+            ctx.font = `700 ${labelFontSize}px ${WHEEL_FONT_STACK}`;
+            metrics = ctx.measureText(displayName);
+          }
+
+          const rightOverhang =
+            typeof metrics.actualBoundingBoxRight === 'number' && metrics.actualBoundingBoxRight > 0
+              ? Math.min(metrics.actualBoundingBoxRight, 14)
+              : 0;
+          const safeTextX = Math.max(rInner + 20, textRadius - rightOverhang);
+
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(midRad);
+          ctx.globalAlpha = isPicked ? 0.58 : 1;
+          ctx.fillStyle = textFill;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(displayName, safeTextX, 0, maxTextWidth);
+          ctx.restore();
         }
-
-        // Guard against Safari/CoreText positive right-side glyph overhang on Khmer vowels/diacritics
-        const rightOverhang =
-          typeof metrics.actualBoundingBoxRight === 'number' && metrics.actualBoundingBoxRight > 0
-            ? Math.min(metrics.actualBoundingBoxRight, 14)
-            : 0;
-        const safeTextX = Math.max(rInner + 20, textX - rightOverhang);
-
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(midRad);
-        ctx.globalAlpha = isPicked ? 0.58 : 1;
-        ctx.fillStyle = textFill;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(displayName, safeTextX, 0, maxTextWidth);
-        ctx.restore();
       }
 
       // Crisp outer rim ring
@@ -501,10 +696,14 @@ export default function SpinningWheel({
     window.addEventListener('orientationchange', drawWheel);
 
     let fontsActive = true;
-    if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
-      (document as any).fonts.ready.then(() => {
+    if (typeof document !== 'undefined' && (document as any).fonts) {
+      const fontSet = (document as any).fonts;
+      Promise.allSettled([
+        fontSet.load ? fontSet.load('700 14px "Kantumruy Pro"') : Promise.resolve(),
+        fontSet.ready || Promise.resolve(),
+      ]).then(() => {
         if (fontsActive) drawWheel();
-      }).catch(() => {});
+      });
     }
 
     return () => {
@@ -516,7 +715,7 @@ export default function SpinningWheel({
       window.removeEventListener('resize', drawWheel);
       window.removeEventListener('orientationchange', drawWheel);
     };
-  }, [students, pickedIds, manualCalledIds, isDarkMode]);
+  }, [wheelStudents, pickedIds, manualCalledIds, isDarkMode]);
 
   // Allow pressing Escape to close the winner popup modal
   useEffect(() => {
@@ -604,6 +803,63 @@ export default function SpinningWheel({
           <span>{t('callNext')}</span>
         </button>
       </div>
+
+      {/* iPhone-Style Toggle Switch: Remove Called Mode (Mode OFF / Mode ON) + Smart Gender-Alternating Badge */}
+      <div className="w-full max-w-sm flex items-center justify-between gap-2 px-3 py-2 mb-3 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/90 dark:border-slate-700/80 shadow-2xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+            {language === 'km' ? 'លាក់អ្នកបានហៅ' : 'Remove Called'}
+          </span>
+          {removeCalledMode && hiddenFromWheelCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap">
+              -{hiddenFromWheelCount}
+            </span>
+          )}
+          <span
+            className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 whitespace-nowrap"
+            title={
+              language === 'km'
+                ? 'បង្វិលឆ្លាស់ភេទស្វ័យប្រវត្តិ (ប្រុស ⇄ ស្រី)'
+                : 'Auto-alternates Male & Female turns'
+            }
+          >
+            {language === 'km' ? 'ប្រុស⇄ស្រី' : 'M⇄F'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={removeCalledMode}
+          aria-label={language === 'km' ? 'លាក់អ្នកបានហៅ' : 'Remove Called'}
+          onClick={() => setRemoveCalledMode(!removeCalledMode)}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+            removeCalledMode ? 'bg-[#34C759]' : 'bg-slate-300 dark:bg-slate-600'
+          }`}
+          title={
+            removeCalledMode
+              ? language === 'km'
+                ? 'កំពុងបើក៖ លាក់សិស្សដែលបានហៅ និងទទួលពិន្ទុចេញពីកង'
+                : 'ON: Hide called students who received points from the wheel'
+              : language === 'km'
+                ? 'កំពុងបិទ៖ បង្ហាញសិស្សទាំងអស់លើកង (មិនហៅស្ទួន)'
+                : 'OFF: Keep all students visible (no repeat picks)'
+          }
+        >
+          <span
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-in-out ${
+              removeCalledMode ? 'translate-x-[22px]' : 'translate-x-[2px]'
+            }`}
+          />
+        </button>
+      </div>
+
+      {/* Subtle inline fallback toast if parent toast handler is not wired */}
+      {localToastMsg && (
+        <div className="mb-2.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold shadow-sm animate-in fade-in duration-200">
+          {localToastMsg}
+        </div>
+      )}
 
       {/* Student List & Manual Call Button */}
       <div className="w-full max-w-sm flex items-center justify-center gap-2 mb-5 flex-wrap">

@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.3.1';
+export const APP_VERSION = '3.4.0';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-29';
 
@@ -12,6 +12,22 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.4.0',
+    date: '2026-12-29',
+    titleKm: 'ជួសជុលអក្សរខ្មែរដាច់លើ iPad/Safari, បង្វិលឆ្លាស់ភេទ ប្រុស-ស្រី និងកុងតាក់លាក់អ្នកបានហៅ',
+    titleEn: 'iPad Safari Wheel Fix, Smart Gender Alternation & Remove Called Toggle Mode',
+    changesKm: [
+      'ជួសជុលបញ្ហាឈ្មោះសិស្សខ្មែរដាច់ពាក់កណ្ដាលនៅគែមកងបង្វិលលើ iPad/Safari ទាំងផ្ទាំង «កងបង្វិលឈ្មោះ» និង «ក្តារសំណួរ» ដោយប្រើទីតាំង textRadius = 0.80R, maxWidth = 0.56R និងគណនាតម្រឹមស្ដាំដោយផ្ទាល់ដើម្បីគេចផុតពី WebKit CoreText bug (រក្សាទម្រង់កុំព្យូទ័រដដែល)',
+      'បន្ថែមប្រព័ន្ធបង្វិលឆ្លាស់ភេទស្វ័យប្រវត្តិ (ប្រុស ⇄ ស្រី) ដោយប្តូរទៅភេទដែលនៅសល់ដោយស្វ័យប្រវត្តិនៅពេលសល់តែមួយភេទក្នុងជុំបច្ចុប្បន្ន',
+      'បន្ថែមកុងតាក់បែប iPhone «លាក់អ្នកបានហៅ» (Mode OFF / Mode ON)៖ Mode OFF រក្សាសិស្សទាំងអស់លើកងដោយមិនហៅស្ទួន, Mode ON លាក់សិស្សដែលបានហៅ និងទទួលពិន្ទុចេញពីកងភ្លាមៗ (មិនលុបពីបញ្ជី/Database), ទុកឱកាសទី២ជាជម្រើសចុងក្រោយសម្រាប់សិស្សបាន 0 ពិន្ទុ និងចាប់ផ្ដើមជុំថ្មីស្វ័យប្រវត្តិ («ចាប់ផ្ដើមជុំថ្មី!»)',
+    ],
+    changesEn: [
+      'Fixed iPad/Safari Khmer student name clipping in both Full Wheel and Question Board views using textRadius = 0.80R, maxWidth = 0.56R, and manual left-aligned right-anchoring to bypass WebKit CoreText right-align bugs while preserving the Desktop PC layout',
+      'Added Smart Gender-Alternating spinning logic (Male ⇄ Female) with automatic fallback when only one gender remains uncalled in the round',
+      'Added an iPhone-style Remove Called toggle switch (Mode OFF: keep all visible without repeats; Mode ON: hide called+scored students without deleting them, keep 0-point called students as last-resort second-chance priority, and auto-reset rounds with a subtle toast)',
+    ],
+  },
   {
     version: '3.3.1',
     date: '2026-12-29',

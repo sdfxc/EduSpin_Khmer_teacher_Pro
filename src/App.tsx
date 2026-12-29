@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, LayoutGrid, RotateCcw, RefreshCw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, ChevronDown, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings, Dices, Flag, Menu } from 'lucide-react';
 import { AppLanguage, getSavedLanguage, saveLanguage, t } from './lib/translations';
 import { isSoundEnabled, setSoundEnabled, playChimeSound } from './lib/soundUtils';
+import { WheelGender } from './lib/wheelSelectionUtils';
 import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass } from './types';
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -518,6 +519,13 @@ export default function App() {
       return 'profile';
     }
   });
+  const [wheelRemoveCalledMode, setWheelRemoveCalledMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('khmer_teacher_wheel_remove_called_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [funGameView, setFunGameView] = useState<'duck-race' | 'study-game'>('duck-race');
 
   // Automatically route any student-lobby navigation into wheel tab's 2nd sub-tab
@@ -553,6 +561,12 @@ export default function App() {
       window.dispatchEvent(new CustomEvent('eduspin-local-data-changed', { detail: { key: 'khmer_teacher_wheel_display_mode' } }));
     } catch {}
   }, [wheelDisplayMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('khmer_teacher_wheel_remove_called_mode', wheelRemoveCalledMode ? 'true' : 'false');
+    } catch {}
+  }, [wheelRemoveCalledMode]);
 
   useEffect(() => {
     try {
@@ -731,6 +745,70 @@ export default function App() {
       return [];
     }
   });
+
+  // Tracks students who received points (> 0) in the current wheel round (used by Remove Called mode)
+  const [scoredInRoundIds, setScoredInRoundIds] = useState<string[]>(() => {
+    const { activeClassId: activeId } = getInitialActiveTeacherAndClass();
+    if (!activeId) return [];
+    try {
+      const saved = localStorage.getItem(`scored_in_round_class_${activeId}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Tracks 0-point called students who already received their second-chance turn in the current round
+  const [secondChanceUsedIds, setSecondChanceUsedIds] = useState<string[]>(() => {
+    const { activeClassId: activeId } = getInitialActiveTeacherAndClass();
+    if (!activeId) return [];
+    try {
+      const saved = localStorage.getItem(`second_chance_used_class_${activeId}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Tracks last called student's gender for smart alternating selection (ប្រុស <-> ស្រី)
+  const [lastCalledGender, setLastCalledGenderState] = useState<WheelGender>(() => {
+    const { activeClassId: activeId } = getInitialActiveTeacherAndClass();
+    if (!activeId) return null;
+    try {
+      const saved = localStorage.getItem(`last_called_gender_class_${activeId}`);
+      return saved === 'ប្រុស' || saved === 'ស្រី' ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+
+  // Reload per-class wheel round tracking when switching classes
+  useEffect(() => {
+    if (!activeClassId) {
+      setScoredInRoundIds([]);
+      setSecondChanceUsedIds([]);
+      setLastCalledGenderState(null);
+      return;
+    }
+    try {
+      const savedScored = localStorage.getItem(`scored_in_round_class_${activeClassId}`);
+      setScoredInRoundIds(savedScored ? JSON.parse(savedScored) : []);
+    } catch {
+      setScoredInRoundIds([]);
+    }
+    try {
+      const savedSecond = localStorage.getItem(`second_chance_used_class_${activeClassId}`);
+      setSecondChanceUsedIds(savedSecond ? JSON.parse(savedSecond) : []);
+    } catch {
+      setSecondChanceUsedIds([]);
+    }
+    try {
+      const savedGender = localStorage.getItem(`last_called_gender_class_${activeClassId}`);
+      setLastCalledGenderState(savedGender === 'ប្រុស' || savedGender === 'ស្រី' ? savedGender : null);
+    } catch {
+      setLastCalledGenderState(null);
+    }
+  }, [activeClassId]);
 
   const [subjects, setSubjects] = useState<QuizSubject[]>(() => {
     const { activeClassId: activeId } = getInitialActiveTeacherAndClass();
@@ -2974,6 +3052,33 @@ export default function App() {
     }
   }, [teacher, activeClassId]);
 
+  // Helper to update last called gender for smart gender-alternating wheel selection
+  const handleSetLastCalledGender = useCallback((gender: WheelGender) => {
+    setLastCalledGenderState(gender);
+    if (activeClassId) {
+      try {
+        if (gender) {
+          localStorage.setItem(`last_called_gender_class_${activeClassId}`, gender);
+        } else {
+          localStorage.removeItem(`last_called_gender_class_${activeClassId}`);
+        }
+      } catch {}
+    }
+  }, [activeClassId]);
+
+  const handleMarkSecondChanceUsed = useCallback((studentId: string) => {
+    setSecondChanceUsedIds((prev) => {
+      if (prev.includes(studentId)) return prev;
+      const next = [...prev, studentId];
+      if (activeClassId) {
+        try {
+          localStorage.setItem(`second_chance_used_class_${activeClassId}`, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
+  }, [activeClassId]);
+
   // Helper to save pickedIds updates cleanly without nested setState side effects
   const handleSetPickedIds = useCallback((updater: string[] | ((prev: string[]) => string[])) => {
     const currentPicked = pickedIdsRef.current;
@@ -2988,6 +3093,17 @@ export default function App() {
       try {
         localStorage.setItem(`picked_students_class_${activeClassId}`, JSON.stringify(next));
       } catch {}
+    }
+
+    if (next.length === 0) {
+      setScoredInRoundIds([]);
+      setSecondChanceUsedIds([]);
+      if (activeClassId) {
+        try {
+          localStorage.removeItem(`scored_in_round_class_${activeClassId}`);
+          localStorage.removeItem(`second_chance_used_class_${activeClassId}`);
+        } catch {}
+      }
     }
 
     if (activeClassId && activeRoomId && activeSubjectId) {
@@ -3010,6 +3126,21 @@ export default function App() {
     }
   }, [activeClassId, activeRoomId, activeSubjectId]);
 
+  // Reset the entire current wheel round (restores all hidden students without deleting records)
+  const handleResetWheelRound = useCallback(() => {
+    handleSetPickedIds([]);
+    setScoredInRoundIds([]);
+    setSecondChanceUsedIds([]);
+    setLastCalledGenderState(null);
+    if (activeClassId) {
+      try {
+        localStorage.removeItem(`scored_in_round_class_${activeClassId}`);
+        localStorage.removeItem(`second_chance_used_class_${activeClassId}`);
+        localStorage.removeItem(`last_called_gender_class_${activeClassId}`);
+      } catch {}
+    }
+  }, [activeClassId, handleSetPickedIds]);
+
   // Helper to award date-based activity points (5 points) into monthlyScores and total score
   const awardStudentActivityPoints = useCallback((studentId: string, points: number = 5) => {
     const currentTeacherId = teacher?.id;
@@ -3021,6 +3152,25 @@ export default function App() {
     const updatedList = currentStudents.map(s => (s.id === studentId ? updatedStudent : s));
     studentsRef.current = updatedList;
     setStudents(updatedList);
+
+    // Track whether this student earned points in the current wheel round (for Remove Called mode)
+    setScoredInRoundIds((prev) => {
+      let next = prev;
+      if (points > 0) {
+        if (!prev.includes(studentId)) next = [...prev, studentId];
+      } else if (points < 0) {
+        const remainingScore = updatedStudent.score || 0;
+        if (remainingScore <= 0 && prev.includes(studentId)) {
+          next = prev.filter((id) => id !== studentId);
+        }
+      }
+      if (next !== prev && activeClassId) {
+        try {
+          localStorage.setItem(`scored_in_round_class_${activeClassId}`, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
 
     if (activeClassId) {
       try {
@@ -3047,6 +3197,21 @@ export default function App() {
     const updatedList = currentStudents.map(s => (s.id === studentId ? updatedStudent : s));
     studentsRef.current = updatedList;
     setStudents(updatedList);
+
+    setScoredInRoundIds((prev) => {
+      let next = prev;
+      if (exactScore > 0 && !prev.includes(studentId)) {
+        next = [...prev, studentId];
+      } else if (exactScore <= 0 && prev.includes(studentId)) {
+        next = prev.filter((id) => id !== studentId);
+      }
+      if (next !== prev && activeClassId) {
+        try {
+          localStorage.setItem(`scored_in_round_class_${activeClassId}`, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
 
     if (activeClassId) {
       try {
@@ -5339,7 +5504,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    handleSetPickedIds([]);
+                    handleResetWheelRound();
                     setManualCalledIds([]);
                     if (activeClassId) {
                       localStorage.removeItem(`manual_called_students_class_${activeClassId}`);
@@ -5646,6 +5811,15 @@ export default function App() {
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
                     manualCalledIds={currentClassManualCalledIds}
+                    scoredInRoundIds={scoredInRoundIds}
+                    secondChanceUsedIds={secondChanceUsedIds}
+                    onMarkSecondChanceUsed={handleMarkSecondChanceUsed}
+                    lastCalledGender={lastCalledGender}
+                    onSetLastCalledGender={handleSetLastCalledGender}
+                    removeCalledMode={wheelRemoveCalledMode}
+                    onToggleRemoveCalledMode={setWheelRemoveCalledMode}
+                    onResetRound={handleResetWheelRound}
+                    onShowToast={showToast}
                     onSetPickedIds={handleSetPickedIds}
                     onToggleManualCall={handleToggleManualCall}
                     onSelectStudent={(s) => setSelectedStudentId(s.id)}
@@ -5669,6 +5843,14 @@ export default function App() {
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
                     manualCalledIds={currentClassManualCalledIds}
+                    scoredInRoundIds={scoredInRoundIds}
+                    secondChanceUsedIds={secondChanceUsedIds}
+                    onMarkSecondChanceUsed={handleMarkSecondChanceUsed}
+                    lastCalledGender={lastCalledGender}
+                    onSetLastCalledGender={handleSetLastCalledGender}
+                    removeCalledMode={wheelRemoveCalledMode}
+                    onResetRound={handleResetWheelRound}
+                    onShowToast={showToast}
                     onSetPickedIds={handleSetPickedIds}
                     onToggleManualCall={handleToggleManualCall}
                     onAwardActivityPoints={awardStudentActivityPoints}
@@ -5814,6 +5996,15 @@ export default function App() {
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
                     manualCalledIds={currentClassManualCalledIds}
+                    scoredInRoundIds={scoredInRoundIds}
+                    secondChanceUsedIds={secondChanceUsedIds}
+                    onMarkSecondChanceUsed={handleMarkSecondChanceUsed}
+                    lastCalledGender={lastCalledGender}
+                    onSetLastCalledGender={handleSetLastCalledGender}
+                    removeCalledMode={wheelRemoveCalledMode}
+                    onToggleRemoveCalledMode={setWheelRemoveCalledMode}
+                    onResetRound={handleResetWheelRound}
+                    onShowToast={showToast}
                     onSetPickedIds={handleSetPickedIds}
                     onToggleManualCall={handleToggleManualCall}
                     onSelectStudent={(s) => setSelectedStudentId(s.id)}
@@ -5838,6 +6029,14 @@ export default function App() {
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
                     manualCalledIds={currentClassManualCalledIds}
+                    scoredInRoundIds={scoredInRoundIds}
+                    secondChanceUsedIds={secondChanceUsedIds}
+                    onMarkSecondChanceUsed={handleMarkSecondChanceUsed}
+                    lastCalledGender={lastCalledGender}
+                    onSetLastCalledGender={handleSetLastCalledGender}
+                    removeCalledMode={wheelRemoveCalledMode}
+                    onResetRound={handleResetWheelRound}
+                    onShowToast={showToast}
                     onSetPickedIds={handleSetPickedIds}
                     onToggleManualCall={handleToggleManualCall}
                     onAwardActivityPoints={awardStudentActivityPoints}

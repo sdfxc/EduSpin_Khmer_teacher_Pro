@@ -12,11 +12,24 @@ import { playTickSound, playWinnerSound } from '../lib/soundUtils';
 import { useLanguage } from '../context/LanguageContext';
 import ListPaginationBar from './ListPaginationBar';
 import { cleanDisplayStudentName, parseBulkStudentText } from '../lib/studentNameParser';
+import {
+  WheelGender,
+  resolveStudentGender,
+  selectNextWheelStudent,
+} from '../lib/wheelSelectionUtils';
 
 interface StudentPanelProps {
   students: Student[];
   pickedIds: string[];
   manualCalledIds?: string[];
+  scoredInRoundIds?: string[];
+  secondChanceUsedIds?: string[];
+  onMarkSecondChanceUsed?: (studentId: string) => void;
+  lastCalledGender?: WheelGender;
+  onSetLastCalledGender?: (gender: WheelGender) => void;
+  removeCalledMode?: boolean;
+  onResetRound?: () => void;
+  onShowToast?: (message: string) => void;
   onSetPickedIds: React.Dispatch<React.SetStateAction<string[]>>;
   onToggleManualCall?: (studentId: string) => void;
   onAwardActivityPoints?: (studentId: string, points: number) => void;
@@ -41,6 +54,14 @@ export default function StudentPanel({
   students, 
   pickedIds,
   manualCalledIds = [],
+  scoredInRoundIds = [],
+  secondChanceUsedIds = [],
+  onMarkSecondChanceUsed,
+  lastCalledGender = null,
+  onSetLastCalledGender,
+  removeCalledMode = false,
+  onResetRound,
+  onShowToast,
   onSetPickedIds,
   onToggleManualCall,
   onAwardActivityPoints,
@@ -148,19 +169,31 @@ export default function StudentPanel({
 
     setIsSpinning(true);
     let count = 0;
-    
-    // Filter out already picked students and teacher manually called students
-    let availableStudents = students.filter(s => !pickedIds.includes(s.id) && !manualCalledIds.includes(s.id));
-    
-    // If everyone has been picked, reset the pool (excluding manualCalledIds if possible)
-    if (availableStudents.length === 0) {
-      const notManuallyCalled = students.filter(s => !manualCalledIds.includes(s.id));
-      if (notManuallyCalled.length > 0) {
-        availableStudents = notManuallyCalled;
+
+    const { chosenStudent, didResetRound, wasSecondChance } = selectNextWheelStudent({
+      students,
+      pickedIds,
+      manualCalledIds,
+      scoredInRoundIds,
+      secondChanceUsedIds,
+      removeCalledMode,
+      lastCalledGender,
+    });
+
+    if (!chosenStudent) {
+      setIsSpinning(false);
+      return;
+    }
+
+    if (didResetRound) {
+      if (onResetRound) {
+        onResetRound();
       } else {
-        availableStudents = [...students];
+        onSetPickedIds([]);
       }
-      onSetPickedIds([]);
+      if (onShowToast) {
+        onShowToast(language === 'km' ? 'ចាប់ផ្ដើមជុំថ្មី!' : 'Starting a new round!');
+      }
     }
 
     const interval = setInterval(() => {
@@ -169,16 +202,22 @@ export default function StudentPanel({
       playTickSound();
 
       count++;
-      
+
       if (count > 20) {
         clearInterval(interval);
-        
-        // Final selection from available pool
-        const finalSelection = availableStudents[Math.floor(Math.random() * availableStudents.length)];
-        onSelectStudent(finalSelection);
+
+        onSelectStudent(chosenStudent);
+        const chosenGender = resolveStudentGender(chosenStudent);
+        if (chosenGender && onSetLastCalledGender) {
+          onSetLastCalledGender(chosenGender);
+        }
+        if (wasSecondChance && onMarkSecondChanceUsed) {
+          onMarkSecondChanceUsed(chosenStudent.id);
+        }
         onSetPickedIds(prev => {
-          if (prev.includes(finalSelection.id)) return prev;
-          return [...prev, finalSelection.id];
+          const base = didResetRound ? [] : prev;
+          if (base.includes(chosenStudent.id)) return base;
+          return [...base, chosenStudent.id];
         });
         setIsSpinning(false);
 
