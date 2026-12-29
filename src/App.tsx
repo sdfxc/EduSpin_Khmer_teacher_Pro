@@ -1732,8 +1732,27 @@ export default function App() {
 
     const dump = workspace.storageDump && typeof workspace.storageDump === 'object' ? workspace.storageDump : {};
     if (targetClassId) {
-      if (Array.isArray(dump[`students_class_${targetClassId}`])) {
-        setStudents(dump[`students_class_${targetClassId}`]);
+      const remoteStudents = dump[`students_class_${targetClassId}`];
+      if (Array.isArray(remoteStudents)) {
+        if (remoteStudents.length > 0) {
+          setStudents(remoteStudents);
+        } else {
+          // Never overwrite existing local/in-memory students with an empty remote array
+          let hasLocalStudents = studentsRef.current.some((s) => !s.classId || s.classId === targetClassId);
+          if (!hasLocalStudents) {
+            try {
+              const localRaw = localStorage.getItem(`students_class_${targetClassId}`);
+              const parsed = localRaw ? JSON.parse(localRaw) : [];
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                hasLocalStudents = true;
+                setStudents(parsed.filter((s: any) => s && s.id && !isDemoStudentObject(s)));
+              }
+            } catch {}
+          }
+          if (!hasLocalStudents) {
+            setStudents([]);
+          }
+        }
       }
       if (Array.isArray(dump[`subjects_class_${targetClassId}`])) {
         setSubjects(dump[`subjects_class_${targetClassId}`]);
@@ -1761,7 +1780,7 @@ export default function App() {
     }, 650);
   }, [sameAccountId]);
 
-  // Boot effect: Firebase Cloud-first session restore before falling back to local cache
+  // Boot effect: Firebase Cloud-first session restore with safe localStorage preservation
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -1774,16 +1793,45 @@ export default function App() {
         const sessionRes = await cloudRestoreSession();
         if (cancelled || !sessionRes.ok || !sessionRes.account) {
           if (!cancelled) {
-            // Clear any stale pre-Firebase cached teacher session so the app cleanly prompts sign-in
+            // Keep any cached local teacher, classes, and students intact so a failed/offline
+            // Cloud session check never wipes the user's roster to 0 students.
             try {
               const rawSaved = localStorage.getItem('logged_in_teacher');
-              if (rawSaved && !auth.currentUser) {
-                localStorage.removeItem('logged_in_teacher');
-                setTeacher(null);
+              if (rawSaved) {
+                const parsedSaved = JSON.parse(rawSaved);
+                const savedId = String(parsedSaved?.id || '');
+                const hasCachedClasses = Boolean(
+                  savedId &&
+                  (localStorage.getItem(`khmer_teacher_classes_${savedId}`) ||
+                    localStorage.getItem('khmer_teacher_classes'))
+                );
+                if (!auth.currentUser) {
+                  if (hasCachedClasses) {
+                    // Preserve local data and prompt sign-in to resume Cloud sync
+                    setCloudSessionNeedsReauth(true);
+                    emitCloudSyncState(
+                      'error',
+                      sessionRes.error || 'Session expired — sign in to resume Cloud sync',
+                      true
+                    );
+                  } else {
+                    localStorage.removeItem('logged_in_teacher');
+                    setTeacher(null);
+                    if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+                      emitCloudSyncState('synced');
+                    }
+                  }
+                } else if (sessionRes.error) {
+                  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+                  emitCloudSyncState(offline ? 'offline' : 'error', sessionRes.error, true);
+                }
+              } else if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+                emitCloudSyncState('synced');
               }
-            } catch {}
-            if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
-              emitCloudSyncState('synced');
+            } catch {
+              if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+                emitCloudSyncState('synced');
+              }
             }
           }
           return;
@@ -2524,42 +2572,53 @@ export default function App() {
             if (Array.isArray(parsedLocals)) {
               for (const std of parsedLocals) {
                 if (std && std.id && !isDemoStudentObject(std) && !deletedStudentsSet.has(std.id)) {
-                  if (isStudentInClass(std, activeClassId, activeClassName)) {
-                    const matchIdx = loadedStudents.findIndex(s => s.id === std.id || (s.name && s.name.trim() === std.name.trim()));
-                    if (matchIdx >= 0) {
-                      const match = loadedStudents[matchIdx];
-                      const locTs = Number(std.updatedAt || 0);
-                      const fsTs = Number(match.updatedAt || 0);
-                      if (locTs >= fsTs && locTs > 0) {
-                        loadedStudents[matchIdx] = {
-                          ...match,
-                          ...std,
-                          avatarUrl: std.avatarUrl !== undefined ? std.avatarUrl : match.avatarUrl,
-                          score: Math.max(Number(match.score || 0), Number(std.score || 0)),
-                        };
-                      } else {
-                        loadedStudents[matchIdx] = {
-                          ...std,
-                          ...match,
-                          avatarUrl: match.avatarUrl || std.avatarUrl,
-                          studentId: match.studentId || std.studentId,
-                          dateOfBirth: match.dateOfBirth || std.dateOfBirth,
-                          phoneNumber: match.phoneNumber || std.phoneNumber,
-                          notes: match.notes || std.notes,
-                          monthlyScores: (match.monthlyScores && Object.keys(match.monthlyScores).length > 0) ? match.monthlyScores : std.monthlyScores,
-                          score: Math.max(Number(match.score || 0), Number(std.score || 0)),
-                        };
-                      }
+                  // Key is already scoped to activeClassId, so retain valid local students even if legacy classId differs
+                  const normalizedLocal: Student = std.classId === activeClassId ? std : { ...std, classId: activeClassId };
+                  const matchIdx = loadedStudents.findIndex(s => s.id === normalizedLocal.id || (s.name && normalizedLocal.name && s.name.trim() === normalizedLocal.name.trim()));
+                  if (matchIdx >= 0) {
+                    const match = loadedStudents[matchIdx];
+                    const locTs = Number(normalizedLocal.updatedAt || 0);
+                    const fsTs = Number(match.updatedAt || 0);
+                    if (locTs >= fsTs && locTs > 0) {
+                      loadedStudents[matchIdx] = {
+                        ...match,
+                        ...normalizedLocal,
+                        avatarUrl: normalizedLocal.avatarUrl !== undefined ? normalizedLocal.avatarUrl : match.avatarUrl,
+                        score: Math.max(Number(match.score || 0), Number(normalizedLocal.score || 0)),
+                      };
                     } else {
-                      loadedStudents.push(std.classId ? std : { ...std, classId: activeClassId });
+                      loadedStudents[matchIdx] = {
+                        ...normalizedLocal,
+                        ...match,
+                        avatarUrl: match.avatarUrl || normalizedLocal.avatarUrl,
+                        studentId: match.studentId || normalizedLocal.studentId,
+                        dateOfBirth: match.dateOfBirth || normalizedLocal.dateOfBirth,
+                        phoneNumber: match.phoneNumber || normalizedLocal.phoneNumber,
+                        notes: match.notes || normalizedLocal.notes,
+                        monthlyScores: (match.monthlyScores && Object.keys(match.monthlyScores).length > 0) ? match.monthlyScores : normalizedLocal.monthlyScores,
+                        score: Math.max(Number(match.score || 0), Number(normalizedLocal.score || 0)),
+                      };
                     }
+                  } else {
+                    loadedStudents.push(normalizedLocal);
                   }
                 }
               }
             }
-          } catch (e) {}
+          } catch {}
+        }
+
+        // Never overwrite non-empty in-memory students for this class if Cloud returned empty/failed
+        if (loadedStudents.length === 0 && studentsRef.current.length > 0) {
+          const sameClassExisting = studentsRef.current.filter(
+            (s) => s && s.id && !isDemoStudentObject(s) && !deletedStudentsSet.has(s.id) && (!s.classId || s.classId === activeClassId)
+          );
+          if (sameClassExisting.length > 0) {
+            loadedStudents = sameClassExisting;
+          }
         }
         
+        studentsRef.current = loadedStudents;
         setStudents(loadedStudents);
         if (activeClassId) {
           localStorage.setItem(`subjects_class_${activeClassId}`, JSON.stringify(loadedSubjects));
@@ -2570,11 +2629,13 @@ export default function App() {
           if (loadedActiveRoomId) {
             localStorage.setItem(`active_room_id_${activeClassId}`, loadedActiveRoomId);
           }
-          localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(loadedStudents));
+          if (loadedStudents.length > 0 || !localStudentsStr) {
+            localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(loadedStudents));
+          }
         }
         lastLoadedClassId.current = activeClassId;
-      } catch (err) {
-        console.error('Failed to load class details from Firestore:', err);
+      } catch (err: any) {
+        console.warn(`[CloudSync] Failed to load class details from Firestore [${err?.code || 'unknown'}], preserving local data:`, err?.message || err);
       } finally {
         setLoadingCloudData(false);
       }
@@ -2592,7 +2653,7 @@ export default function App() {
 
     const studentsCollRef = collection(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students');
     const unsubscribe = safeOnSnapshot(studentsCollRef, (snapshot: any) => {
-      if (isRestoringBackupRef.current || getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) {
+      if (isRestoringBackupRef.current || isHydratingAccountRef.current || getDeletedClassIds(teacher?.id).has(activeClassId) || isDemoClassObject({ id: activeClassId })) {
         return;
       }
       const deletedStudentsSet = getDeletedStudentIds();
@@ -2605,6 +2666,7 @@ export default function App() {
             if (Array.isArray(parsed)) {
               const filtered = parsed.filter((s: any) => s && s.id && !isDemoStudentObject(s) && !deletedStudentsSet.has(s.id));
               if (filtered.length > 0) {
+                studentsRef.current = filtered;
                 setStudents(filtered);
                 for (const s of filtered) {
                   safeSetDoc(doc(db, 'teachers', effectiveTeacherId, 'classes', activeClassId, 'students', s.id), s, { merge: true }).catch(() => {});
@@ -2613,6 +2675,13 @@ export default function App() {
               }
             }
           } catch {}
+        }
+        // Preserve live in-memory students for this class if subcollection is empty (e.g. hydrated from workspace chunks)
+        const liveSameClass = studentsRef.current.filter(
+          (s) => s && s.id && !isDemoStudentObject(s) && !deletedStudentsSet.has(s.id) && (!s.classId || s.classId === activeClassId)
+        );
+        if (liveSameClass.length > 0) {
+          return;
         }
         setStudents([]);
         return;
@@ -2674,8 +2743,8 @@ export default function App() {
       studentsRef.current = loadedStudents;
       setStudents(loadedStudents);
       localStorage.setItem(`students_class_${activeClassId}`, JSON.stringify(loadedStudents));
-    }, (err) => {
-      console.error("Real-time snapshot error for students collection:", err);
+    }, (err: any) => {
+      console.warn(`[CloudSync] Students snapshot fallback to local data [${err?.code || 'unknown'}]:`, err?.message || err);
     });
 
     return () => unsubscribe();
@@ -5566,76 +5635,104 @@ export default function App() {
                   setIsAuthModalOpen(true);
                   return;
                 }
-                const safeTeacher: TeacherAccount = {
-                  ...stripSensitiveAccountFields(teacher),
-                  preferences: {
-                    ...(teacher.preferences || {}),
-                    darkMode: isDarkMode,
-                    soundEnabled: soundOn,
-                    language,
-                    wheelDisplayMode,
-                    quizLeftView,
-                  },
-                };
-                saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
-                emitCloudSyncState('syncing');
+                try {
+                  const safeTeacher: TeacherAccount = {
+                    ...stripSensitiveAccountFields(teacher),
+                    preferences: {
+                      ...(teacher.preferences || {}),
+                      darkMode: isDarkMode,
+                      soundEnabled: soundOn,
+                      language,
+                      wheelDisplayMode,
+                      quizLeftView,
+                    },
+                  };
+                  saveAccountLocalSnapshot(safeTeacher.id, safeTeacher.username, safeTeacher.email);
+                  emitCloudSyncState('syncing');
 
-                if (!getCloudSessionToken()) {
-                  const restored = await cloudRestoreSession();
-                  if (!restored.ok || !getCloudSessionToken()) {
-                    emitCloudSyncState('error', 'Session expired — please sign in again', true);
+                  if (!getCloudSessionToken() || !auth.currentUser) {
+                    const restored = await cloudRestoreSession();
+                    if (!restored.ok || !getCloudSessionToken() || !auth.currentUser) {
+                      const reason = restored.error || 'Session expired — please sign in again';
+                      setCloudSessionNeedsReauth(true);
+                      emitCloudSyncState('error', reason, true);
+                      showToast(
+                        language === 'km'
+                          ? `Session បានផុតកំណត់ — សូមចូលគណនីឡើងវិញដើម្បី Sync ទៅ Cloud! (${reason})`
+                          : `Session expired — please sign in again to sync with Cloud! (${reason})`
+                      );
+                      setAuthModalMode('login');
+                      setIsAuthModalOpen(true);
+                      return;
+                    }
+                    setCloudSessionNeedsReauth(false);
+                  }
+
+                  const saveRes = hasPendingOfflineSync(safeTeacher.id)
+                    ? await flushOfflineSyncQueue(safeTeacher, latestCloudStateRef.current)
+                    : await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
+
+                  if (!saveRes.ok) {
+                    const errSummary = saveRes.error || 'Sync failed';
+                    if ('needsReauth' in saveRes && saveRes.needsReauth) {
+                      setCloudSessionNeedsReauth(true);
+                      emitCloudSyncState('error', errSummary, true);
+                      showToast(
+                        language === 'km'
+                          ? 'Session បានផុតកំណត់ — សូមចូលគណនីឡើងវិញដើម្បី Sync ទៅ Cloud!'
+                          : 'Session expired — please sign in again to sync with Cloud!'
+                      );
+                      setAuthModalMode('login');
+                      setIsAuthModalOpen(true);
+                      return;
+                    }
+                    const offline =
+                      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+                      errSummary === 'Offline' ||
+                      errSummary === 'Network unreachable';
+                    emitCloudSyncState(offline ? 'offline' : 'error', errSummary, true);
                     showToast(
-                      language === 'km'
-                        ? 'Session បានផុតកំណត់ — សូមចូលគណនីឡើងវិញដើម្បី Sync ទៅ Cloud!'
-                        : 'Session expired — please sign in again to sync with Cloud!'
+                      offline
+                        ? (language === 'km'
+                            ? 'គ្មានអ៊ីនធឺណិត — បានរក្សាទុកក្នុងឧបករណ៍ ហើយនឹង Sync ដោយស្វ័យប្រវត្តិ'
+                            : 'Offline — saved locally and will auto-sync on reconnect')
+                        : (language === 'km'
+                            ? `ការ Sync ទៅ Cloud បរាជ័យ៖ ${errSummary}`
+                            : `Cloud sync failed: ${errSummary}`)
                     );
-                    setAuthModalMode('login');
-                    setIsAuthModalOpen(true);
                     return;
                   }
-                }
 
-                const saveRes = hasPendingOfflineSync(safeTeacher.id)
-                  ? await flushOfflineSyncQueue(safeTeacher, latestCloudStateRef.current)
-                  : await cloudSaveWorkspace(safeTeacher, latestCloudStateRef.current);
-
-                if (!saveRes.ok) {
-                  if ('needsReauth' in saveRes && saveRes.needsReauth) {
-                    showToast(
-                      language === 'km'
-                        ? 'Session បានផុតកំណត់ — សូមចូលគណនីឡើងវិញដើម្បី Sync ទៅ Cloud!'
-                        : 'Session expired — please sign in again to sync with Cloud!'
-                    );
-                    setAuthModalMode('login');
-                    setIsAuthModalOpen(true);
-                    return;
+                  const latestRes = await cloudLoadLatestWorkspace(safeTeacher.id, {
+                    sinceVersion: 0,
+                    showIndicator: true,
+                  });
+                  if (latestRes.ok && latestRes.workspace) {
+                    applyRemoteWorkspaceToLiveState(safeTeacher, latestRes.workspace);
+                    realtimeSyncHandleRef.current?.notifySameBrowserTabs(latestRes.workspace);
+                  } else if (saveRes.workspace) {
+                    realtimeSyncHandleRef.current?.notifySameBrowserTabs(saveRes.workspace);
                   }
+
+                  setCloudSessionNeedsReauth(false);
+                  emitCloudSyncState('synced');
                   showToast(
-                    saveRes.error === 'Offline' || saveRes.error === 'Network unreachable'
-                      ? (language === 'km' ? 'គ្មានអ៊ីនធឺណិត — បានដាក់ក្នុងជួរ Offline ហើយនឹង Sync ដោយស្វ័យប្រវត្តិ' : 'Offline — changes queued and will auto-sync on reconnect')
-                      : (language === 'km'
-                          ? `ការ Sync ទៅ Cloud បរាជ័យ៖ ${saveRes.error || 'សូមចុច Retry Sync ម្ដងទៀត'}`
-                          : `Cloud sync failed: ${saveRes.error || 'please click Retry Sync'}`)
+                    language === 'km'
+                      ? 'បាន Sync ទិន្នន័យចុងក្រោយជាមួយ Cloud គ្រប់ឧបករណ៍រួចរាល់!'
+                      : 'Synced latest data with Cloud across all devices!'
                   );
-                  return;
+                } catch (err: any) {
+                  const errMsg = err?.code
+                    ? `${err.code}: ${err?.message || 'Sync failed'}`
+                    : (err?.message || 'Sync failed');
+                  console.warn('[CloudSync] Retry Sync error:', err?.code, err?.message || err);
+                  emitCloudSyncState('error', errMsg, true);
+                  showToast(
+                    language === 'km'
+                      ? `ការ Sync ទៅ Cloud បរាជ័យ៖ ${errMsg}`
+                      : `Cloud sync failed: ${errMsg}`
+                  );
                 }
-
-                const latestRes = await cloudLoadLatestWorkspace(safeTeacher.id, {
-                  sinceVersion: 0,
-                  showIndicator: true,
-                });
-                if (latestRes.ok && latestRes.workspace) {
-                  applyRemoteWorkspaceToLiveState(safeTeacher, latestRes.workspace);
-                  realtimeSyncHandleRef.current?.notifySameBrowserTabs(latestRes.workspace);
-                } else if (saveRes.workspace) {
-                  realtimeSyncHandleRef.current?.notifySameBrowserTabs(saveRes.workspace);
-                }
-
-                showToast(
-                  language === 'km'
-                    ? 'បាន Sync ទិន្នន័យចុងក្រោយជាមួយ Cloud គ្រប់ឧបករណ៍រួចរាល់!'
-                    : 'Synced latest data with Cloud across all devices!'
-                );
               };
 
               const badgeConfig =
@@ -5653,9 +5750,11 @@ export default function App() {
                           : 'Sync Error',
                       tooltip:
                         teacher && cloudSessionNeedsReauth
-                          ? (language === 'km'
-                              ? 'សូមចូលគណនីឡើងវិញ ដើម្បីរក្សាទុក និងភ្ជាប់ទិន្នន័យលើ Cloud'
-                              : 'Please sign in again to save and sync your data with Cloud')
+                          ? (cloudSyncErrorMsg
+                              ? `${language === 'km' ? 'សូមចូលគណនីឡើងវិញដើម្បីភ្ជាប់ Cloud' : 'Please sign in again to sync with Cloud'} (${cloudSyncErrorMsg})`
+                              : (language === 'km'
+                                  ? 'សូមចូលគណនីឡើងវិញ ដើម្បីរក្សាទុក និងភ្ជាប់ទិន្នន័យលើ Cloud'
+                                  : 'Please sign in again to save and sync your data with Cloud'))
                           : cloudSyncErrorMsg || (language === 'km' ? 'ការ Sync លើ Cloud បរាជ័យ — ចុច Retry Sync' : 'Cloud sync failed — click Retry Sync'),
                       classes: 'text-red-600 dark:text-red-400 bg-red-50/90 dark:bg-red-950/50 border-red-200/70 dark:border-red-800/50',
                     }
@@ -5680,6 +5779,11 @@ export default function App() {
               return (
                 <div
                   title={badgeConfig.tooltip}
+                  onClick={() => {
+                    if (effectiveSyncState === 'error' && cloudSyncErrorMsg) {
+                      showToast(cloudSyncErrorMsg);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 font-bold text-[10px] pl-2.5 pr-1.5 py-1.5 sm:py-1 rounded-xl border select-none leading-none shrink-0 transition-colors ${badgeConfig.classes}`}
                 >
                   {effectiveSyncState === 'syncing' ? (
@@ -5697,13 +5801,12 @@ export default function App() {
                   {effectiveSyncState === 'error' ? (
                     <button
                       type="button"
-                      onClick={handleForceCloudSync}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleForceCloudSync();
+                      }}
                       className="ml-0.5 px-1.5 py-0.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[9px] font-black tracking-tight transition-colors cursor-pointer whitespace-nowrap"
-                      title={
-                        teacher && cloudSessionNeedsReauth
-                          ? (language === 'km' ? 'ចុចដើម្បីចូលគណនីឡើងវិញ' : 'Click to sign in again')
-                          : (language === 'km' ? 'សាកល្បង Sync ម្ដងទៀត' : 'Retry Cloud Sync')
-                      }
+                      title={badgeConfig.tooltip}
                     >
                       {teacher && cloudSessionNeedsReauth
                         ? (language === 'km' ? 'ចូលគណនី' : 'Sign In')
@@ -5712,7 +5815,10 @@ export default function App() {
                   ) : (
                     <button
                       type="button"
-                      onClick={handleForceCloudSync}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleForceCloudSync();
+                      }}
                       disabled={effectiveSyncState === 'syncing'}
                       className="p-0.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50"
                       title={language === 'km' ? 'ចុចដើម្បី Sync ទិន្នន័យជាមួយ Cloud ឥឡូវនេះ' : 'Force refresh & sync with Cloud now'}

@@ -145,7 +145,7 @@ service cloud.firestore {
     function isValidClass(data) {
       return data.keys().hasOnly([
           'id', 'name', 'order', 'isPinned', 'pickedIds', 'cards',
-          'subjects', 'chapters', 'activeSubjectId', 'activeRoomId',
+          'subjects', 'chapters', 'rooms', 'quizCards', 'activeSubjectId', 'activeRoomId',
           'activeCardId', 'activeTab', 'activeCardState', 'activeCard',
           'autoApproveStudents', 'exams',
           'teacherId', 'isDeleted', 'createdAt', 'updatedAt'
@@ -158,8 +158,10 @@ service cloud.firestore {
         && (!('autoApproveStudents' in data) || data.autoApproveStudents is bool)
         && (!('pickedIds' in data) || (data.pickedIds is list && data.pickedIds.size() <= 500))
         && (!('cards' in data) || (data.cards is list && data.cards.size() <= 1000))
+        && (!('quizCards' in data) || (data.quizCards is list && data.quizCards.size() <= 1000))
         && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 100))
         && (!('chapters' in data) || (data.chapters is list && data.chapters.size() <= 200))
+        && (!('rooms' in data) || (data.rooms is list && data.rooms.size() <= 200))
         && (!('exams' in data) || (data.exams is list && data.exams.size() <= 200))
         && (!('activeSubjectId' in data) || data.activeSubjectId == null || (data.activeSubjectId is string && data.activeSubjectId.size() <= 128))
         && (!('activeRoomId' in data) || data.activeRoomId == null || (data.activeRoomId is string && data.activeRoomId.size() <= 128))
@@ -176,11 +178,11 @@ service cloud.firestore {
       return (!('id' in data) || (data.id is string && data.id.size() <= 128))
         && (!('name' in data) || (data.name is string && data.name.size() <= 150))
         && (!('score' in data) || (data.score is number && data.score >= 0 && data.score <= 1000000))
-        && (!('gender' in data) || data.gender in ['ប្រុស', 'ស្រី'])
-        && (!('status' in data) || data.status in ['ឆ្នើម', 'សកម្ម', 'កំពុងរីកចម្រើន', 'គួរឲ្យបារម្ភ'])
-        && (!('classId' in data) || (data.classId is string && data.classId.size() <= 128))
-        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 50))
-        && (!('emoji' in data) || (data.emoji is string && data.emoji.size() <= 20))
+        && (!('gender' in data) || data.gender == null || data.gender == '' || data.gender in ['ប្រុស', 'ស្រី'])
+        && (!('status' in data) || data.status == null || data.status == '' || data.status in ['ឆ្នើម', 'សកម្ម', 'កំពុងរីកចម្រើន', 'គួរឲ្យបារម្ភ'])
+        && (!('classId' in data) || data.classId == null || (data.classId is string && data.classId.size() <= 128))
+        && (!('studentId' in data) || data.studentId == null || (data.studentId is string && data.studentId.size() <= 50))
+        && (!('emoji' in data) || data.emoji == null || (data.emoji is string && data.emoji.size() <= 20))
         && (!('isApproved' in data) || data.isApproved is bool);
     }
 
@@ -334,6 +336,22 @@ service cloud.firestore {
           allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
           allow list: if isOwner(teacherId) || isAdmin();
           allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin()) && isValidExternalDoc(incoming()) && incoming().ownerId == teacherId;
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+        }
+
+        match /lessonMaterials/{docId} {
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin())
+            && (!('materials' in incoming()) || (incoming().materials is list && incoming().materials.size() <= 200));
+          allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+        }
+
+        match /settings/{docId} {
+          allow get: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
+          allow list: if isOwner(teacherId) || isAdmin();
+          allow create, update: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin())
+            && (!('spreadsheetId' in incoming()) || (incoming().spreadsheetId is string && incoming().spreadsheetId.size() <= 200));
           allow delete: if isValidId(teacherId) && isValidId(classId) && isValidId(docId) && (isOwner(teacherId) || isAdmin());
         }
       }

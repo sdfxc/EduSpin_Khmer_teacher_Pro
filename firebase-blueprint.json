@@ -195,6 +195,24 @@
         "resolvedUsername": { "type": "string", "maxLength": 120 }
       },
       "required": ["id", "fullName", "identifier", "message", "status", "createdAt"]
+    },
+    "LessonMaterialsData": {
+      "title": "LessonMaterialsData",
+      "description": "Lesson materials and teaching attachments for a teacher's class",
+      "type": "object",
+      "properties": {
+        "materials": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ClassSettingsData": {
+      "title": "ClassSettingsData",
+      "description": "Per-class integration settings such as Google Sheets sync configuration",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -237,6 +255,14 @@
     "/teachers/{teacherId}/classes/{classId}/attendance/{subjectDateId}": {
       "schema": "AttendanceData",
       "description": "Daily and monthly attendance records and notes for students in a class per subject."
+    },
+    "/teachers/{teacherId}/classes/{classId}/lessonMaterials/{docId}": {
+      "schema": "LessonMaterialsData",
+      "description": "Owner-isolated lesson materials stored for a class."
+    },
+    "/teachers/{teacherId}/classes/{classId}/settings/{docId}": {
+      "schema": "ClassSettingsData",
+      "description": "Owner-isolated class integration settings."
     },
     "/external_docs/{docId}": {
       "schema": "ExternalDoc",

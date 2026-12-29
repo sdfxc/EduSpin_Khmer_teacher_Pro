@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.4.3';
+export const APP_VERSION = '3.4.4';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-29';
 
@@ -12,6 +12,22 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.4.4',
+    date: '2026-12-29',
+    titleKm: 'ជួសជុលបញ្ហា Sync Error, កំហុសកុងសូល និងការពារបញ្ជីឈ្មោះសិស្សក្នុងឧបករណ៍',
+    titleEn: 'Fixed Console Errors, Firebase Sync Error & Local Student Roster Protection',
+    changesKm: [
+      'ជួសជុលបញ្ហាកំហុសកុងសូលពីការហៅ session sync ស្ទួនគ្នា និងច្បាប់សុវត្ថិភាព Firestore subcollection (lessonMaterials, settings, students, classes)',
+      'គណនាទំហំបំណែកទិន្នន័យ Cloud តាម UTF-8 bytes ពិតប្រាកដសម្រាប់អក្សរខ្មែរ សម្អាតតម្លៃ undefined ក្នុងអារ៉េ/អុបជិកដោយស្វ័យប្រវត្តិ និងបន្ថែម tooltip បង្ហាញមូលហេតុលម្អិតលើប៊ូតុង Sync Error / Retry Sync',
+      'ការពារបញ្ជីឈ្មោះសិស្ស និងថ្នាក់រៀនក្នុង localStorage មិនឱ្យត្រូវបានលុបជា 0 នាក់ឡើយ នៅពេល Cloud sync មានបញ្ហា ឬត្រឡប់ទិន្នន័យទទេ',
+    ],
+    changesEn: [
+      'Resolved console errors from concurrent duplicate session restores, snapshot error logging, and missing Firestore subcollection rules (lessonMaterials, settings)',
+      'Fixed UTF-8 byte sizing for Khmer Unicode Firestore workspace chunks, recursively stripped undefined values from objects and arrays, and added concise error tooltips on the Sync Error / Retry Sync badge',
+      'Added strict zero-wipe protection so failed or empty Cloud reads never overwrite existing localStorage classes or student rosters with 0 students',
+    ],
+  },
   {
     version: '3.4.3',
     date: '2026-12-29',

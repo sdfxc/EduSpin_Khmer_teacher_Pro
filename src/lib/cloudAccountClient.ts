@@ -1047,7 +1047,7 @@ export function applyRemoteWorkspaceAuthoritative(
       } catch {}
     }
 
-    // 2. Authoritative class list from remote device
+    // 2. Authoritative class list from remote device (never overwrite non-empty local classes with empty remote list)
     if (Array.isArray(workspace.classes)) {
       updatedClasses = workspace.classes
         .filter((c) => c && c.id && String(c.name || "").trim() !== "" && !isDemoClassObject(c) && !remoteDeletedSet.has(String(c.id)))
@@ -1063,12 +1063,25 @@ export function applyRemoteWorkspaceAuthoritative(
           return a.order - b.order;
         });
 
-      try {
-        localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(updatedClasses));
-        if (teacher.username) {
-          localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(updatedClasses));
-        }
-      } catch {}
+      if (updatedClasses.length > 0) {
+        try {
+          localStorage.setItem(`khmer_teacher_classes_${teacher.id}`, JSON.stringify(updatedClasses));
+          if (teacher.username) {
+            localStorage.setItem(`khmer_teacher_classes_${teacher.username}`, JSON.stringify(updatedClasses));
+          }
+        } catch {}
+      } else {
+        // Preserve existing local classes if remote snapshot returned an empty list
+        try {
+          const existingLocalRaw = localStorage.getItem(`khmer_teacher_classes_${teacher.id}`);
+          const existingLocal = safeParseJson(existingLocalRaw);
+          if (Array.isArray(existingLocal) && existingLocal.length > 0) {
+            updatedClasses = existingLocal.filter(
+              (c: any) => c && c.id && String(c.name || "").trim() !== "" && !isDemoClassObject(c) && !remoteDeletedSet.has(String(c.id))
+            );
+          }
+        } catch {}
+      }
     }
 
     // 3. Authoritatively apply all synced storageDump keys from the remote device
@@ -1099,6 +1112,14 @@ export function applyRemoteWorkspaceAuthoritative(
       if (key.startsWith("khmer_teacher_active_class_id_")) continue; // Keep each device's own selected class tab if valid
 
       try {
+        // Never allow an empty remote student list to wipe non-empty cached local students
+        if (key.startsWith("students_class_") && Array.isArray(remoteVal) && remoteVal.length === 0) {
+          const prevParsed = safeParseJson(localStorage.getItem(key));
+          if (Array.isArray(prevParsed) && prevParsed.length > 0) {
+            continue;
+          }
+        }
+
         const serialized = typeof remoteVal === "string" ? remoteVal : JSON.stringify(remoteVal);
         const prevRaw = localStorage.getItem(key);
         if (prevRaw !== serialized) {
@@ -1157,6 +1178,7 @@ import {
   auth,
   cleanFirestoreData,
   db,
+  formatFirestoreErrorSummary,
   getSecondaryAuth,
   handleFirestoreError,
   OperationType,
@@ -1164,10 +1186,21 @@ import {
 
 const SYNTHETIC_EMAIL_DOMAIN = "accounts.eduspin.app";
 const BOOTSTRAPPED_ADMIN_EMAIL = "khengkhey835@gmail.com";
-const WORKSPACE_CHUNK_MAX_BYTES = 600_000;
+// Measured in real UTF-8 bytes (Khmer Unicode uses 3 UTF-8 bytes per char); safely under Firestore's 1 MiB doc limit
+const WORKSPACE_CHUNK_MAX_UTF8_BYTES = 380_000;
 const FIREBASE_BACKEND_LABEL = "firebase-firestore";
 
 let authReadyPromise: Promise<FirebaseUser | null> | null = null;
+let restoreSessionInFlight: Promise<CloudAuthResult> | null = null;
+
+function getUtf8ByteLength(str: string): number {
+  try {
+    if (typeof TextEncoder !== "undefined") {
+      return new TextEncoder().encode(str).length;
+    }
+  } catch {}
+  return str.length * 3;
+}
 
 function waitForFirebaseAuth(): Promise<FirebaseUser | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
@@ -1401,9 +1434,11 @@ function mapFirebaseAuthError(err: any, fallback: string): string {
   return fallback;
 }
 
-// Firestore does not allow nested arrays directly (e.g. number[][]). Wrap only nested arrays cleanly as native maps.
+// Firestore does not allow nested arrays directly (e.g. number[][]) or undefined/NaN values.
 function encodeFirestoreValue(value: any): any {
   if (value === undefined) return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "function" || typeof value === "symbol") return null;
   if (value === null || typeof value !== "object") {
     if (typeof value === "string" && value.startsWith("data:") && value.length > 140_000) {
       return "";
@@ -1411,22 +1446,23 @@ function encodeFirestoreValue(value: any): any {
     return value;
   }
   if (Array.isArray(value)) {
-    const containsNestedArray = value.some((item) => Array.isArray(item));
+    const filtered = value.filter((item) => item !== undefined);
+    const containsNestedArray = filtered.some((item) => Array.isArray(item));
     if (containsNestedArray) {
       return {
         __fsMatrix: true,
-        items: value.map((item) =>
+        items: filtered.map((item) =>
           Array.isArray(item)
-            ? { __fsRow: true, values: item.map(encodeFirestoreValue) }
+            ? { __fsRow: true, values: item.filter((x) => x !== undefined).map(encodeFirestoreValue) }
             : encodeFirestoreValue(item)
         ),
       };
     }
-    return value.map(encodeFirestoreValue);
+    return filtered.map(encodeFirestoreValue);
   }
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (v !== undefined) {
+    if (v !== undefined && typeof v !== "function" && typeof v !== "symbol") {
       out[k] = encodeFirestoreValue(v);
     }
   }
@@ -1581,8 +1617,9 @@ async function ensureTeacherProfileInFirestore(
       ...(user.email ? { authEmail: user.email.toLowerCase().slice(0, 180) } : {}),
     };
     try {
-      await setDoc(ref, createdDoc);
+      await setDoc(ref, cleanFirestoreData(createdDoc));
     } catch (err) {
+      console.warn("[CloudSync] Failed creating teacher profile:", (err as any)?.code, (err as any)?.message);
       handleFirestoreError(err, OperationType.CREATE, path);
     }
     if (user.email) {
@@ -1600,7 +1637,7 @@ async function ensureTeacherProfileInFirestore(
     if (user.email && !existingData.authEmail) {
       loginPatch.authEmail = user.email.toLowerCase().slice(0, 180);
     }
-    await setDoc(ref, loginPatch, { merge: true });
+    await setDoc(ref, cleanFirestoreData(loginPatch), { merge: true });
   } catch {
     // Non-fatal
   }
@@ -1625,18 +1662,19 @@ function buildWorkspaceChunks(storageDump: Record<string, any>): Array<{ id: str
   for (const [key, rawVal] of Object.entries(storageDump || {})) {
     if (rawVal === undefined || rawVal === null) continue;
     if (key === "logged_in_teacher" || key === LOCAL_ACCOUNTS_KEY) continue;
-    const encodedVal = encodeFirestoreValue(rawVal);
+    const encodedVal = cleanFirestoreData(encodeFirestoreValue(rawVal));
+    if (encodedVal === undefined) continue;
     let approxBytes = 0;
     try {
-      approxBytes = JSON.stringify({ [key]: encodedVal }).length;
+      approxBytes = getUtf8ByteLength(JSON.stringify({ [key]: encodedVal }));
     } catch {
       continue;
     }
-    if (approxBytes > WORKSPACE_CHUNK_MAX_BYTES) {
-      // Skip oversized single entry (> 600 KB) to prevent exceeding Firestore 1 MiB doc limit
+    if (approxBytes > WORKSPACE_CHUNK_MAX_UTF8_BYTES) {
+      // Skip oversized single entry (> 380 KB UTF-8) to guarantee staying well below Firestore's 1 MiB doc limit
       continue;
     }
-    if (currentBytes > 0 && currentBytes + approxBytes > WORKSPACE_CHUNK_MAX_BYTES) {
+    if (currentBytes > 0 && currentBytes + approxBytes > WORKSPACE_CHUNK_MAX_UTF8_BYTES) {
       chunks.push({ id: `chunk_${chunks.length}`, entries: currentEntries });
       currentEntries = {};
       currentBytes = 0;
@@ -1681,68 +1719,82 @@ async function writeWorkspaceToFirestore(
     // Proceed even if meta didn't exist yet
   }
 
-  const batch = writeBatch(db);
-  for (const chunk of chunks) {
-    batch.set(doc(db, "teachers", uid, "workspace", chunk.id), {
-      ownerId: uid,
-      version: nextVersion,
-      updatedAt: nowIso,
-      entries: chunk.entries,
-    });
-  }
-
-  for (const oldId of previousChunkIds) {
-    if (!chunkIds.includes(oldId) && /^chunk_\d+$/.test(oldId)) {
-      batch.delete(doc(db, "teachers", uid, "workspace", oldId));
+  // Commit chunks in small batches (max 6 chunks per batch) so total WriteBatch stays well below Firestore's 10 MiB limit
+  const MAX_CHUNKS_PER_BATCH = 6;
+  try {
+    for (let i = 0; i < chunks.length; i += MAX_CHUNKS_PER_BATCH) {
+      const chunkBatch = writeBatch(db);
+      const slice = chunks.slice(i, i + MAX_CHUNKS_PER_BATCH);
+      for (const chunk of slice) {
+        chunkBatch.set(
+          doc(db, "teachers", uid, "workspace", chunk.id),
+          cleanFirestoreData({
+            ownerId: uid,
+            version: nextVersion,
+            updatedAt: nowIso,
+            entries: chunk.entries,
+          })
+        );
+      }
+      await chunkBatch.commit();
     }
-  }
 
-  const safeClasses = (collected.classes || []).slice(0, 200).map((c) => ({
-    id: String(c.id),
-    name: String(c.name || "").slice(0, 150),
-    order: typeof c.order === "number" ? c.order : 0,
-    isPinned: Boolean(c.isPinned),
-  }));
-
-  const safeKeyTimestamps: Record<string, number> = {};
-  if (collected.keyTimestamps) {
-    const entries = Object.entries(collected.keyTimestamps).slice(0, 300);
-    for (const [k, v] of entries) {
-      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-        safeKeyTimestamps[k] = v;
+    const metaBatch = writeBatch(db);
+    for (const oldId of previousChunkIds) {
+      if (!chunkIds.includes(oldId) && /^chunk_\d+$/.test(oldId)) {
+        metaBatch.delete(doc(db, "teachers", uid, "workspace", oldId));
       }
     }
-  }
 
-  batch.set(doc(db, "teachers", uid, "workspace", "meta"), {
-    ownerId: uid,
-    version: nextVersion,
-    updatedAt: nowIso,
-    profileUpdatedAt: Number(teacher.profileUpdatedAt || Date.now()),
-    classes: safeClasses,
-    chunkIds,
-    keyTimestamps: safeKeyTimestamps,
-    dataCounts: cleanFirestoreData(collected.dataCounts || {}),
-    originClientId: SYNC_CLIENT_ID,
-  });
+    const safeClasses = (collected.classes || []).slice(0, 200).map((c) => ({
+      id: String(c.id),
+      name: String(c.name || "").slice(0, 150),
+      order: typeof c.order === "number" && Number.isFinite(c.order) ? c.order : 0,
+      isPinned: Boolean(c.isPinned),
+    }));
 
-  try {
-    await batch.commit();
-  } catch (err) {
+    const safeKeyTimestamps: Record<string, number> = {};
+    if (collected.keyTimestamps) {
+      const entries = Object.entries(collected.keyTimestamps).slice(0, 300);
+      for (const [k, v] of entries) {
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          safeKeyTimestamps[k] = v;
+        }
+      }
+    }
+
+    metaBatch.set(
+      doc(db, "teachers", uid, "workspace", "meta"),
+      cleanFirestoreData({
+        ownerId: uid,
+        version: nextVersion,
+        updatedAt: nowIso,
+        profileUpdatedAt: Number(teacher.profileUpdatedAt || Date.now()),
+        classes: safeClasses,
+        chunkIds,
+        keyTimestamps: safeKeyTimestamps,
+        dataCounts: cleanFirestoreData(collected.dataCounts || {}),
+        originClientId: SYNC_CLIENT_ID,
+      })
+    );
+
+    await metaBatch.commit();
+
+    return {
+      accountId: uid,
+      teacherProfile: stripSensitiveAccountFields(teacher),
+      classes: safeClasses,
+      storageDump: collected.storageDump,
+      keyTimestamps: safeKeyTimestamps,
+      dataCounts: collected.dataCounts,
+      updatedAt: nowIso,
+      version: nextVersion,
+    };
+  } catch (err: any) {
+    console.warn(`[CloudSync] writeWorkspaceToFirestore failed [${err?.code || "unknown"}]:`, err?.message || err);
     handleFirestoreError(err, OperationType.WRITE, metaPath);
     throw err;
   }
-
-  return {
-    accountId: uid,
-    teacherProfile: stripSensitiveAccountFields(teacher),
-    classes: safeClasses,
-    storageDump: collected.storageDump,
-    keyTimestamps: safeKeyTimestamps,
-    dataCounts: collected.dataCounts,
-    updatedAt: nowIso,
-    version: nextVersion,
-  };
 }
 
 async function readWorkspaceFromFirestore(
@@ -2034,44 +2086,55 @@ export async function cloudOAuthSyncAccount(
 }
 
 export async function cloudRestoreSession(): Promise<CloudAuthResult> {
-  const user = await waitForFirebaseAuth();
-  if (!user) {
-    clearCloudSessionToken();
-    return { ok: false };
+  if (restoreSessionInFlight) {
+    return restoreSessionInFlight;
   }
-
-  try {
-    const { account, disabled } = await ensureTeacherProfileInFirestore(user);
-    if (disabled) {
-      await firebaseSignOut(auth).catch(() => {});
+  restoreSessionInFlight = (async (): Promise<CloudAuthResult> => {
+    const user = await waitForFirebaseAuth();
+    if (!user) {
       clearCloudSessionToken();
-      return { ok: false, error: "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។" };
+      return { ok: false, error: "Not signed in to Firebase" };
     }
 
-    setCloudSessionToken(user.uid);
-    setActiveCachedUserId(account.id);
+    try {
+      const { account, disabled } = await ensureTeacherProfileInFirestore(user);
+      if (disabled) {
+        await firebaseSignOut(auth).catch(() => {});
+        clearCloudSessionToken();
+        return { ok: false, error: "គណនីនេះត្រូវបានបិទដំណើរការដោយ Admin។" };
+      }
 
-    const { workspace } = await readWorkspaceFromFirestore(user.uid, account);
-    if (workspace) {
-      setLastKnownCloudVersion(workspace.version);
-      saveUserIsolatedCache(account, workspace);
-      updateLastSyncStatus({
-        syncedAt: workspace.updatedAt || new Date().toISOString(),
+      setCloudSessionToken(user.uid);
+      setActiveCachedUserId(account.id);
+
+      const { workspace } = await readWorkspaceFromFirestore(user.uid, account);
+      if (workspace) {
+        setLastKnownCloudVersion(workspace.version);
+        saveUserIsolatedCache(account, workspace);
+        updateLastSyncStatus({
+          syncedAt: workspace.updatedAt || new Date().toISOString(),
+          storageBackend: FIREBASE_BACKEND_LABEL,
+          dataCounts: workspace.dataCounts,
+        });
+      }
+
+      return {
+        ok: true,
+        account,
+        token: user.uid,
+        workspace,
         storageBackend: FIREBASE_BACKEND_LABEL,
-        dataCounts: workspace.dataCounts,
-      });
+      };
+    } catch (err: any) {
+      const summary = formatFirestoreErrorSummary(err);
+      console.warn(`[CloudSync] cloudRestoreSession failed [${err?.code || "unknown"}]:`, err?.message || err);
+      return { ok: false, error: summary };
     }
+  })().finally(() => {
+    restoreSessionInFlight = null;
+  });
 
-    return {
-      ok: true,
-      account,
-      token: user.uid,
-      workspace,
-      storageBackend: FIREBASE_BACKEND_LABEL,
-    };
-  } catch {
-    return { ok: false };
-  }
+  return restoreSessionInFlight;
 }
 
 export async function cloudLogoutSession(): Promise<void> {
@@ -2158,13 +2221,18 @@ export async function cloudSaveWorkspace(
     if (shouldShowIndicator) emitCloudSyncState("synced");
     return { ok: true, dataCounts: workspace.dataCounts, workspace };
   } catch (err: any) {
-    enqueueOfflineSync(teacher.id, "workspace", undefined, err?.message || "Sync failed");
-    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    const summary = formatFirestoreErrorSummary(err);
+    console.warn(`[CloudSync] cloudSaveWorkspace failed [${err?.code || "unknown"}]:`, err?.message || err);
+    enqueueOfflineSync(teacher.id, "workspace", undefined, summary);
+    const offline =
+      (typeof navigator !== "undefined" && navigator.onLine === false) ||
+      err?.code === "unavailable" ||
+      err?.code === "deadline-exceeded";
     if (shouldShowIndicator) {
-      emitCloudSyncState(offline ? "offline" : "error", err?.message || "Sync failed", true);
+      emitCloudSyncState(offline ? "offline" : "error", summary, true);
     }
     if (options?.throwOnError) throw err;
-    return { ok: false, error: err?.message || "Failed to save workspace" };
+    return { ok: false, error: summary };
   }
 }
 
@@ -2216,7 +2284,9 @@ export async function cloudLoadLatestWorkspace(
     }
     return { ok: true, unchanged: false, workspace: res.workspace, version: res.version };
   } catch (err: any) {
-    return { ok: false, error: err?.message || "Failed to load workspace" };
+    const summary = formatFirestoreErrorSummary(err);
+    console.warn(`[CloudSync] cloudLoadLatestWorkspace failed [${err?.code || "unknown"}]:`, err?.message || err);
+    return { ok: false, error: summary };
   }
 }
 
@@ -2250,12 +2320,14 @@ export async function cloudSaveTeacherProfile(
   if (nextProfile.preferences) updatePayload.preferences = cleanFirestoreData(nextProfile.preferences);
 
   try {
-    await setDoc(doc(db, "teachers", user.uid), updatePayload, { merge: true });
+    await setDoc(doc(db, "teachers", user.uid), cleanFirestoreData(updatePayload), { merge: true });
     return { ok: true, account: { ...nextProfile, isAdmin: isAdminFlag } };
   } catch (err: any) {
-    enqueueOfflineSync(user.uid, "profile", nextProfile, err?.message || "Profile save failed");
+    const summary = formatFirestoreErrorSummary(err);
+    console.warn(`[CloudSync] cloudSaveTeacherProfile failed [${err?.code || "unknown"}]:`, err?.message || err);
+    enqueueOfflineSync(user.uid, "profile", nextProfile, summary);
     handleFirestoreError(err, OperationType.UPDATE, path);
-    return { ok: false, error: err?.message || "Failed to save profile" };
+    return { ok: false, error: summary };
   }
 }
 
@@ -2273,23 +2345,29 @@ export async function flushOfflineSyncQueue(
     try {
       let syncedAnything = false;
       let workspace: CloudWorkspacePayload | undefined;
+      let lastErr: string | undefined;
       if (pending.pendingProfile) {
         const pRes = await cloudSaveTeacherProfile(pending.pendingProfile);
         if (pRes.ok) syncedAnything = true;
+        else if (pRes.error) lastErr = pRes.error;
       }
       if (pending.pendingWorkspace) {
         const wRes = await cloudSaveWorkspace(teacher, liveState, { showIndicator: false });
         if (wRes.ok) {
           syncedAnything = true;
           workspace = wRes.workspace;
+        } else if (wRes.error) {
+          lastErr = wRes.error;
         }
       }
       if (syncedAnything) {
         clearOfflineSyncQueue(teacher.id);
       }
-      return { ok: syncedAnything, syncedAnything, workspace };
+      return { ok: syncedAnything, syncedAnything, workspace, error: lastErr };
     } catch (err: any) {
-      return { ok: false, syncedAnything: false, error: err?.message || "Offline flush failed" };
+      const summary = formatFirestoreErrorSummary(err);
+      console.warn(`[CloudSync] flushOfflineSyncQueue failed [${err?.code || "unknown"}]:`, err?.message || err);
+      return { ok: false, syncedAnything: false, error: summary };
     } finally {
       offlineFlushInFlight = null;
     }

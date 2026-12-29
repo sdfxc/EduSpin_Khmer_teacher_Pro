@@ -145,9 +145,25 @@ if (typeof window !== 'undefined') {
   testConnection();
 }
 
+export const formatFirestoreErrorSummary = (error: unknown): string => {
+  const errCode = String((error as any)?.code || '').trim();
+  const rawMessage = error instanceof Error ? error.message : String(error || 'Unknown Firestore error');
+  const cleanMsg = rawMessage.replace(/^FirebaseError:\s*/i, '').trim();
+  if (errCode && !cleanMsg.includes(errCode)) {
+    return `${errCode}: ${cleanMsg}`.slice(0, 180);
+  }
+  return (cleanMsg || errCode || 'Sync failed').slice(0, 180);
+};
+
 export const cleanFirestoreData = (obj: any): any => {
   if (obj === null || obj === undefined) {
     return obj;
+  }
+  if (typeof obj === 'number') {
+    return Number.isFinite(obj) ? obj : 0;
+  }
+  if (typeof obj === 'function' || typeof obj === 'symbol') {
+    return undefined;
   }
   if (typeof obj === 'string') {
     // Strip giant base64 data URIs (>100KB) to strictly avoid Firestore 1MB document limit
@@ -159,14 +175,32 @@ export const cleanFirestoreData = (obj: any): any => {
   if (typeof obj !== 'object') {
     return obj;
   }
+  // Preserve Date / Firestore Timestamp / FieldValue sentinel objects untouched
+  if (
+    obj instanceof Date ||
+    typeof obj.toDate === 'function' ||
+    typeof obj._methodName === 'string'
+  ) {
+    return obj;
+  }
   if (Array.isArray(obj)) {
-    return obj.map(cleanFirestoreData);
+    const cleanedArr: any[] = [];
+    for (const item of obj) {
+      if (item === undefined) continue;
+      const cleanedItem = cleanFirestoreData(item);
+      if (cleanedItem !== undefined) {
+        cleanedArr.push(cleanedItem);
+      }
+    }
+    return cleanedArr;
   }
   const cleaned: Record<string, any> = {};
   for (const key of Object.keys(obj)) {
     const val = obj[key];
-    if (val !== undefined) {
-      cleaned[key] = cleanFirestoreData(val);
+    if (val === undefined) continue;
+    const cleanedVal = cleanFirestoreData(val);
+    if (cleanedVal !== undefined) {
+      cleaned[key] = cleanedVal;
     }
   }
   return cleaned;
@@ -880,7 +914,6 @@ export async function migrateLegacyTeacherDataIfNeeded(
           if (!deletedExamIds.has(eDoc.id)) {
             const eData = { ...eDoc.data(), id: eDoc.id, teacherId };
             legacyExams.push(eData);
-            safeSetDoc(doc(db, 'exams', eDoc.id), eData).catch(() => {});
           }
         });
         if (legacyExams.length > 0) {
@@ -934,13 +967,15 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errCode = (error as any)?.code || '';
+  const errCode = String((error as any)?.code || '');
   const errMessage = error instanceof Error ? error.message : String(error);
   
   if (
     errCode === 'resource-exhausted' ||
     errCode === 'unavailable' ||
     errCode === 'deadline-exceeded' ||
+    errCode === 'cancelled' ||
+    errCode === 'aborted' ||
     errMessage.includes('resource-exhausted') ||
     errMessage.includes('Quota exceeded') ||
     errMessage.includes('Quota limit exceeded') ||
@@ -952,12 +987,13 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     if (errCode === 'resource-exhausted' || errMessage.includes('Quota exceeded') || errMessage.includes('resource-exhausted')) {
       setQuotaExceeded(true);
     }
-    console.warn('[Firestore] Notice: Operating in local offline mode. Data is saved locally in localStorage and will synchronize when quota resets.', errMessage);
+    console.warn(`[Firestore] Offline/transient fallback (${errCode || 'offline'}) on ${operationType} ${path || ''}:`, errMessage);
     return;
   }
 
   const currentUser = auth?.currentUser;
-  const errInfo: FirestoreErrorInfo = {
+  const errInfo: FirestoreErrorInfo & { code?: string } = {
+    code: errCode || undefined,
     error: errMessage,
     authInfo: {
       userId: currentUser?.uid || null,
@@ -968,6 +1004,6 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     operationType,
     path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.warn(`[Firestore] ${operationType} failed on ${path || 'unknown'} [${errCode || 'unknown'}]:`, errMessage, errInfo);
 }
 
