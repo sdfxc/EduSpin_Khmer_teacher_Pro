@@ -1,4 +1,5 @@
 import React from "react";
+import { normalizeMoeysFormulas } from "../lib/moeysFormulaUtils";
 
 // Standard Replacements for LaTeX symbol macros to Unicode representations
 const SYMBOL_MAP: Record<string, string> = {
@@ -72,7 +73,7 @@ export function sanitizeMathHtml(html: string): string {
  */
 export function preprocessText(text: string): string {
   if (!text) return "";
-  let processed = text;
+  let processed = normalizeMoeysFormulas(text);
 
   // 1. Shield URLs first to prevent replacing / or other symbols in links
   const shieldUrls: string[] = [];

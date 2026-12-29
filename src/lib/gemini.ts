@@ -1,5 +1,6 @@
 import { Question } from "../types";
 import { GeneratedLessonArticleData } from "./lessonWordExporter";
+import { normalizeQuestionMoeys } from "./moeysFormulaUtils";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -457,28 +458,31 @@ export async function generateQuestions(
     throw new Error("មិនទទួលបានសំណួរត្រឡប់មកវិញទេ សូមព្យាយាមម្តងទៀត។");
   }
 
-  return rawQuestions.map((q: any, i: number) => ({
-    text: q.text,
-    options:
-      Array.isArray(q.options) && q.options.length > 0
-        ? q.options
-        : ['ក. ត្រឹមត្រូវ', 'ខ. មិនត្រឹមត្រូវ', 'គ. មិនច្បាស់លាស់', 'ឃ. គ្មានចម្លើយ'],
-    correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
-    id: `q-${i}-${Date.now()}`,
-    questionType: q.questionType || reqQuestionType,
-    category: q.category || 'choice',
-    explanation: q.explanation || "",
-    grade: q.grade || grade,
-    subject: q.subject || subject,
-    chapter: q.chapter || chapter,
-    lesson: q.lesson || lesson,
-    topic: q.topic || topic,
-    bloomLevel: q.bloomLevel || bloomLevel,
-    difficulty: q.difficulty || difficulty,
-    learningObjective: q.learningObjective || '',
-    solutionStepByStep: q.solutionStepByStep || '',
-    points: q.points || points
-  }));
+  return rawQuestions.map((rawQ: any, i: number) => {
+    const q = normalizeQuestionMoeys(rawQ || {});
+    return {
+      text: q.text,
+      options:
+        Array.isArray(q.options) && q.options.length > 0
+          ? q.options
+          : ['ក. ត្រឹមត្រូវ', 'ខ. មិនត្រឹមត្រូវ', 'គ. មិនច្បាស់លាស់', 'ឃ. គ្មានចម្លើយ'],
+      correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+      id: `q-${i}-${Date.now()}`,
+      questionType: q.questionType || reqQuestionType,
+      category: q.category || 'choice',
+      explanation: q.explanation || "",
+      grade: q.grade || grade,
+      subject: q.subject || subject,
+      chapter: q.chapter || chapter,
+      lesson: q.lesson || lesson,
+      topic: q.topic || topic,
+      bloomLevel: q.bloomLevel || bloomLevel,
+      difficulty: q.difficulty || difficulty,
+      learningObjective: q.learningObjective || '',
+      solutionStepByStep: q.solutionStepByStep || '',
+      points: q.points || points
+    };
+  });
 }
 
 interface FallbackParams {

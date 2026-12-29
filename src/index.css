@@ -141,6 +141,17 @@ html[data-app-font="kantumruy-bold"] body *:not(.katex):not(.katex *):not(.math-
   }
 }
 
+/* Bold dark-green outline box for correct answer keys (Preview & Print/PDF) */
+.answer-key-correct-box {
+  border: 2px solid #15803D !important;
+  border-radius: 8px !important;
+  background-color: #F0FDF4 !important;
+  color: #14532D !important;
+  font-weight: 700 !important;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
 /* Print Stylesheet for Exam PDF */
 @media print {
   body * {
@@ -149,6 +160,8 @@ html[data-app-font="kantumruy-bold"] body *:not(.katex):not(.katex *):not(.math-
   .printable-sheet,
   .printable-sheet * {
     visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .printable-sheet {
     display: block !important;
@@ -161,6 +174,15 @@ html[data-app-font="kantumruy-bold"] body *:not(.katex):not(.katex *):not(.math-
     padding: 0 !important;
     margin: 0 !important;
     box-shadow: none !important;
+  }
+  .printable-sheet .answer-key-correct-box {
+    border: 2px solid #15803D !important;
+    border-radius: 8px !important;
+    background-color: #F0FDF4 !important;
+    color: #14532D !important;
+    font-weight: 700 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   /* Control standard margins */
   @page {
@@ -358,7 +380,7 @@ sup {
   font-family: 'Times New Roman';
   font-style: normal;
   font-weight: 400 500;
-  src: local('Times New Roman'), local('TimesNewRomanPSMT'), local('Times'), local('Tinos'), url('https://fonts.gstatic.com/s/tinos/v24/buE4poGnedXvwjX2fmRD8Q.woff2') format('woff2');
+  src: local('Times New Roman'), local('TimesNewRomanPSMT'), local('Times'), local('Tinos');
   unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
@@ -366,7 +388,7 @@ sup {
   font-family: 'Times New Roman';
   font-style: normal;
   font-weight: 600 900;
-  src: local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'), local('Times Bold'), local('Tinos Bold'), url('https://fonts.gstatic.com/s/tinos/v24/buE1poGnedXvwj1AW3Fp2i43-Q.woff2') format('woff2');
+  src: local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'), local('Times Bold'), local('Tinos Bold');
   unicode-range: U+0000-024F, U+0370-03FF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-22FF, U+2300-23FF, U+27C0-27EF, U+2980-29FF, U+2A00-2AFF;
   font-display: swap;
 }
@@ -424,7 +446,7 @@ sup {
 /* Math and Physics Fonts */
 @font-face {
   font-family: 'STIX Two Math';
-  src: local('STIX Two Math'), local('STIXTwoMath-Regular'), url('https://fonts.gstatic.com/s/stixtwomath/v8/FBV1dDe3P93297N82dC-w5A8.woff2') format('woff2');
+  src: local('STIX Two Math'), local('STIXTwoMath-Regular'), local('Cambria Math'), local('Times New Roman');
   font-display: swap;
 }
 @font-face {

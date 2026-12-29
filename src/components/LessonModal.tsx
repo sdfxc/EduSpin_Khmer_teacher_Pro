@@ -150,6 +150,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
   const [activeConfigTab, setActiveConfigTab] = useState<'prompt_builder' | 'attachments'>('prompt_builder');
   const [loading, setLoading] = useState(false);
   const [generationProgress, setGenerationProgress] = useState<{ generated: number; total: number }>({ generated: 0, total: 0 });
+  const [displayPercent, setDisplayPercent] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   
   // Attachments
@@ -298,10 +299,33 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!loading) return;
+    const total = Math.max(1, generationProgress.total || count);
+    const actualGenerated = generationProgress.generated;
+    const nextMilestone = Math.min(total, Math.floor(actualGenerated / 20) * 20 + 20);
+    const ceilingPct =
+      actualGenerated >= total
+        ? 100
+        : nextMilestone >= total
+          ? 96
+          : Math.min(96, Math.max(8, Math.floor(((nextMilestone - 0.5) / total) * 100)));
+
+    const timer = window.setInterval(() => {
+      setDisplayPercent((prev) => {
+        if (prev >= ceilingPct) return prev;
+        return prev + 1;
+      });
+    }, 340);
+
+    return () => window.clearInterval(timer);
+  }, [loading, generationProgress.generated, generationProgress.total, count]);
+
   const handleStopGenerate = () => {
     stopGenerateQuestions();
     setLoading(false);
     setGenerationProgress({ generated: 0, total: 0 });
+    setDisplayPercent(0);
     setErrorMsg('');
   };
 
@@ -310,6 +334,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
     setCount(safeCount);
     setLoading(true);
     setGenerationProgress({ generated: 0, total: safeCount });
+    setDisplayPercent(1);
     setErrorMsg('');
     try {
       const questions = await generateQuestions({
@@ -332,12 +357,20 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
         customInstructions,
         onProgress: (generated, total) => {
           setGenerationProgress({ generated, total });
+          if (total > 0) {
+            const realPct = generated >= total ? 100 : Math.min(99, Math.round((generated / total) * 100));
+            setDisplayPercent((prev) => Math.max(prev, realPct));
+          }
         }
       });
 
       if (!questions || questions.length === 0) {
         throw new Error("មិនទទួលបានសំណួរត្រឡប់មកវិញទេ សូមព្យាយាមម្តងទៀត។");
       }
+
+      setGenerationProgress({ generated: questions.length, total: Math.max(safeCount, questions.length) });
+      setDisplayPercent(100);
+      await new Promise((resolve) => window.setTimeout(resolve, 220));
 
       onQuestionsGenerated(questions);
       // Reset inputs
@@ -365,6 +398,7 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
       }
     } finally {
       setLoading(false);
+      setDisplayPercent(0);
     }
   };
 
@@ -882,46 +916,66 @@ export default function LessonModal({ isOpen, onClose, onQuestionsGenerated, isD
               </div>
 
               {/* Submit & Stop Generate Action Bar */}
-              {loading ? (
-                <div className="space-y-2 w-full">
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full">
-                    <div className="relative flex-1 py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.4)] overflow-hidden isolate select-none">
-                      {generationProgress.total > 0 && (
+              {loading ? (() => {
+                const totalTarget = Math.max(1, generationProgress.total || count);
+                const safePct = Math.min(100, Math.max(1, displayPercent));
+                const liveCount =
+                  safePct >= 100
+                    ? totalTarget
+                    : Math.max(
+                        generationProgress.generated,
+                        Math.min(Math.max(0, totalTarget - 1), Math.floor((safePct / 100) * totalTarget))
+                      );
+
+                return (
+                  <div className="space-y-2 w-full">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full">
+                      <div
+                        className="relative flex-1 pt-3.5 pb-4 px-5 sm:px-6 rounded-full font-black text-xs sm:text-sm text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 flex items-center justify-center gap-2.5 shadow-[0_12px_28px_-6px_rgba(79,70,229,0.45)] overflow-hidden isolate select-none"
+                        role="progressbar"
+                        aria-valuenow={safePct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        {/* Subtle full-height progress sweep */}
                         <div
-                          className="absolute inset-y-0 left-0 bg-white/15 transition-all duration-500 ease-out"
-                          style={{
-                            width: `${Math.min(100, Math.max(8, Math.round((generationProgress.generated / generationProgress.total) * 100)))}%`
-                          }}
+                          className="absolute inset-y-0 left-0 bg-white/12 transition-[width] duration-300 ease-out pointer-events-none"
+                          style={{ width: `${safePct}%` }}
                         />
-                      )}
-                      <span className="relative z-10 flex items-center justify-center gap-2.5 drop-shadow-xs">
-                        <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-                        <span className="inline-flex items-center">
-                          <span>{t('ai_generating_msg').replace(/\.+$/, '')}</span>
-                          <span className="ml-1.5">
-                            ({generationProgress.generated > 0
-                              ? `${generationProgress.generated} / ${generationProgress.total}`
-                              : count}{' '}
-                            {t('questions')})
+
+                        <span className="relative z-10 flex items-center justify-center gap-2 sm:gap-2.5 drop-shadow-xs text-center flex-wrap">
+                          <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin shrink-0" />
+                          <span>
+                            {uiLanguage === 'km'
+                              ? `កំពុងវិភាគ និងបង្កើតសំណួរ... ${safePct}% (${liveCount}/${totalTarget} សំណួរ)`
+                              : `Analyzing & generating questions... ${safePct}% (${liveCount}/${totalTarget} questions)`}
                           </span>
                         </span>
-                      </span>
-                    </div>
 
-                    <motion.button
-                      type="button"
-                      onClick={handleStopGenerate}
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.96 }}
-                      className="py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] cursor-pointer shrink-0 border border-rose-400/30 transition-all"
-                      title={uiLanguage === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
-                    >
-                      <Square className="w-4 h-4 fill-current shrink-0" />
-                      <span>{uiLanguage === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
-                    </motion.button>
+                        {/* Sleek animated bottom progress bar */}
+                        <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/25 pointer-events-none">
+                          <div
+                            className="h-full bg-gradient-to-r from-cyan-300 via-white to-amber-200 transition-[width] duration-300 ease-out shadow-[0_0_8px_rgba(255,255,255,0.75)]"
+                            style={{ width: `${safePct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <motion.button
+                        type="button"
+                        onClick={handleStopGenerate}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.96 }}
+                        className="py-3.5 px-6 rounded-full font-black text-sm text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(225,29,72,0.45)] cursor-pointer shrink-0 border border-rose-400/30 transition-all"
+                        title={uiLanguage === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
+                      >
+                        <Square className="w-4 h-4 fill-current shrink-0" />
+                        <span>{uiLanguage === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
+                      </motion.button>
+                    </div>
                   </div>
-                </div>
-              ) : (
+                );
+              })() : (
                 <motion.button
                   type="button"
                   onClick={handleGenerate}

@@ -1,6 +1,6 @@
-export const APP_VERSION = '3.1.4';
+export const APP_VERSION = '3.3.0';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
-export const LAST_UPDATED = '2026-12-28';
+export const LAST_UPDATED = '2026-12-29';
 
 export interface AppChangelogEntry {
   version: string;
@@ -12,6 +12,54 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.3.0',
+    date: '2026-12-29',
+    titleKm: 'រូបមន្តផ្លូវការ MoEYS, សមីការ Word (.docx), ឈ្មោះឯកសារ PDF និងប្រអប់ចម្លើយត្រឹមត្រូវច្បាស់',
+    titleEn: 'MoEYS Formulas, Native Word Equations, Matched PDF Filenames & Bold Answer Key Boxes',
+    changesKm: [
+      'ជួសជុលបញ្ហាកំហុសកុងសូល (Firestore security rules សម្រាប់ការធ្វើសមកាលកម្មទិន្នន័យថ្នាក់ និងតំណភ្ជាប់ពុម្ពអក្សរដែលលែងដំណើរការ)',
+      'អនុវត្តទម្រង់រូបមន្តសីតុណ្ហភាពផ្លូវការរបស់ក្រសួងអប់រំ MoEYS (T = t + 273, F = 1.8t + 32) នៅគ្រប់ការបង្កើតសំណួរ AI, ការបង្ហាញផ្ទាល់, Print/PDF និង Word',
+      'បម្លែងរូបមន្តគណិតវិទ្យា និងរូបវិទ្យាទៅជាសមីការ Microsoft Word ពិតប្រាកដ (OMML) ដែលអាចកែសម្រួលបានក្នុងឯកសារ .docx',
+      'កំណត់ឈ្មោះឯកសារ PDF ស្វ័យប្រវត្តិពេលបោះពុម្ពឱ្យត្រូវគ្នានឹងឈ្មោះឯកសារ Word (ឧ. វិញ្ញាសា_មេរៀនទី១ សីតុណ្ហភាព)',
+      'ពង្រឹងប្រអប់ស៊ុមពណ៌បៃតងដិតច្បាស់ (2px #15803D) សម្រាប់ចម្លើយត្រឹមត្រូវទាំងលើការបង្ហាញ, Print/PDF និង Word (.doc/.docx)',
+    ],
+    changesEn: [
+      'Fixed the remaining console error by updating Firestore class sync security rules and removing stale 404 font URLs',
+      'Enforced official MoEYS physics temperature formula notation (T = t + 273, F = 1.8t + 32) across AI generation, live preview, Print/PDF, and Word exports',
+      'Converted math & physics formulas in .docx exports into native editable Microsoft Word Equations (OMML) with italic variables, upright numbers/units, and true stacked fractions',
+      'Synced Print-to-PDF default filenames automatically with the Word export filename and restored the page title afterward',
+      'Upgraded correct-answer highlights to crisp, bold dark-green outline boxes (2px solid #15803D, #F0FDF4 tint, #14532D bold text) across Preview, Print/PDF, and Word exports',
+    ],
+  },
+  {
+    version: '3.2.1',
+    date: '2026-12-29',
+    titleKm: 'ជួសជុលបញ្ហាការផ្ទុកផ្ទាំងសំណួរ (QuizPanel) និងពង្រឹងស្ថិរភាពម៉ូឌុល',
+    titleEn: 'Fixed QuizPanel Dynamic Import Crash & Hardened Module Loading',
+    changesKm: [
+      'ប្ដូរការផ្ទុក QuizPanel ទៅជា static import ដោយផ្ទាល់ និងបន្ថែមប្រព័ន្ធសាកល្បងម្ដងទៀត (retry) សម្រាប់គ្រប់ផ្ទាំង lazy-loaded ដើម្បីការពារបញ្ហា «Failed to fetch dynamically imported module»',
+      'កំណត់ការរៀបចំកញ្ចប់បណ្ណាល័យសំខាន់ៗទុកជាមុនក្នុង Vite (optimizeDeps) ដើម្បីឱ្យផ្ទាំងសំណួរបើកបានភ្លាមៗ និងរលូនជានិច្ច',
+    ],
+    changesEn: [
+      'Switched QuizPanel to a direct static import and added a resilient retry/recovery wrapper for all lazy-loaded modules to prevent dynamic import fetch errors',
+      'Pre-bundled core dependencies (docx, canvas-confetti, katex, lucide-react, motion/react) in Vite optimizeDeps to prevent mid-session 504 Outdated Optimize Dep failures',
+    ],
+  },
+  {
+    version: '3.2.0',
+    date: '2026-12-29',
+    titleKm: 'ភាគរយដំណើរការបង្កើតសំណួរ AI និងប៊ូតុងប្ដូរផ្ទៃភ្លឺ/ងងឹតលើផ្ទាំងសំណួរពេញអេក្រង់',
+    titleEn: 'Live AI Generation Progress % & Full-Screen Q&A Light/Dark Toggle',
+    changesKm: [
+      'បន្ថែមភាគរយពេលវេលាជាក់ស្ដែង (0% – 100%) ចំនួនសំណួរដែលកំពុងបង្កើត និងរបារដំណើរការរលូននៅផ្នែកខាងក្រោមប៊ូតុងបង្កើតសំណួរ AI ដោយរក្សាប៊ូតុងឈប់បង្កើត (Stop) ដំណើរការល្អដដែល',
+      'បន្ថែមប៊ូតុងប្ដូរផ្ទៃភ្លឺ/ងងឹតបែប iPhone (ព្រះអាទិត្យ/ព្រះចន្ទ) លើផ្ទាំងសំណួរ-ចម្លើយពេញអេក្រង់ ដោយកំណត់លំនាំដើមជាផ្ទៃភ្លឺ (#FFFFFF / អក្សរខ្មៅច្បាស់ #111827) និងរក្សាទុកជម្រើសអ្នកប្រើប្រាស់ដោយស្វ័យប្រវត្តិ',
+    ],
+    changesEn: [
+      'Added real-time progress percentage (0%–100%), live question count, and a sleek animated bottom progress bar to the AI Question Generator loading button while keeping Stop Generate working',
+      'Added an iPhone-style Sun/Moon Light/Dark mode pill toggle in the full-screen Q&A header (defaulting to high-contrast Light Mode #FFFFFF / #111827, persisted in localStorage)',
+    ],
+  },
   {
     version: '3.1.4',
     date: '2026-12-28',

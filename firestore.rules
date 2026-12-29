@@ -146,6 +146,8 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'id', 'name', 'order', 'isPinned', 'pickedIds', 'cards',
           'subjects', 'chapters', 'activeSubjectId', 'activeRoomId',
+          'activeCardId', 'activeTab', 'activeCardState', 'activeCard',
+          'autoApproveStudents', 'exams',
           'teacherId', 'isDeleted', 'createdAt', 'updatedAt'
         ])
         && (!('id' in data) || (data.id is string && data.id.size() <= 128))
@@ -153,13 +155,21 @@ service cloud.firestore {
         && (!('order' in data) || data.order is number)
         && (!('isPinned' in data) || data.isPinned is bool)
         && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('autoApproveStudents' in data) || data.autoApproveStudents is bool)
         && (!('pickedIds' in data) || (data.pickedIds is list && data.pickedIds.size() <= 500))
         && (!('cards' in data) || (data.cards is list && data.cards.size() <= 1000))
         && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 100))
         && (!('chapters' in data) || (data.chapters is list && data.chapters.size() <= 200))
-        && (!('activeSubjectId' in data) || (data.activeSubjectId is string && data.activeSubjectId.size() <= 128))
-        && (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 128))
-        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128));
+        && (!('exams' in data) || (data.exams is list && data.exams.size() <= 200))
+        && (!('activeSubjectId' in data) || data.activeSubjectId == null || (data.activeSubjectId is string && data.activeSubjectId.size() <= 128))
+        && (!('activeRoomId' in data) || data.activeRoomId == null || (data.activeRoomId is string && data.activeRoomId.size() <= 128))
+        && (!('activeCardId' in data) || data.activeCardId == null || (data.activeCardId is string && data.activeCardId.size() <= 128))
+        && (!('activeTab' in data) || data.activeTab == null || (data.activeTab is string && data.activeTab.size() <= 64))
+        && (!('activeCardState' in data) || data.activeCardState == null || data.activeCardState in ['answering', 'revealed'])
+        && (!('activeCard' in data) || data.activeCard == null || data.activeCard is map)
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidStudent(data) {

@@ -26,6 +26,25 @@ class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundary
 
   public componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('[AppErrorBoundary] Uncaught UI error:', error, info?.componentStack);
+    const msg = String(error?.message || '').toLowerCase();
+    const isDynamicImportError =
+      msg.includes('failed to fetch dynamically imported module') ||
+      msg.includes('importing a module script failed') ||
+      msg.includes('loading chunk') ||
+      msg.includes('outdated optimize dep');
+
+    if (isDynamicImportError && typeof window !== 'undefined') {
+      try {
+        const key = 'eduspin_boundary_chunk_reload_ts';
+        const lastReload = Number(sessionStorage.getItem(key) || '0');
+        if (Date.now() - lastReload > 10000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
   }
 
   private handleReload = () => {

@@ -50,31 +50,79 @@ import { BookOpen, FileSpreadsheet } from 'lucide-react';
 import { addActivityPointsToStudent, setActivityScoreForStudent, addGroupWorkPointsToStudent, getCurrentDateScoreSlot } from './lib/scoreUtils';
 import { cleanDisplayStudentName, parseStudentLine } from './lib/studentNameParser';
 import MinimalLoadingOverlay from './components/MinimalLoadingOverlay';
+import QuizPanel from './components/QuizPanel';
+
+// Resilient React.lazy wrapper: retries transient dev-server / network blips and recovers once from stale chunks
+function isDynamicImportFetchError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch dynamically imported module') ||
+    msg.includes('importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('loading chunk') ||
+    msg.includes('outdated optimize dep')
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    const delays = [250, 750];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportFetchError(err) || attempt === delays.length) {
+          break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, delays[attempt]));
+      }
+    }
+
+    if (isDynamicImportFetchError(lastError) && typeof window !== 'undefined') {
+      try {
+        const key = 'eduspin_chunk_reload_ts';
+        const lastReload = Number(sessionStorage.getItem(key) || '0');
+        if (Date.now() - lastReload > 10000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        // Ignore storage restrictions and fall through to ErrorBoundary
+      }
+    }
+
+    throw lastError;
+  });
+}
 
 // Lazy-loaded tabs, games, and modals for fast startup on older/low-RAM phones
-const StudentPanel = lazy(() => import('./components/StudentPanel'));
-const QuizPanel = lazy(() => import('./components/QuizPanel'));
-const LessonModal = lazy(() => import('./components/LessonModal'));
-const TeacherAuthModal = lazy(() => import('./components/TeacherAuthModal'));
-const TeacherProfileModal = lazy(() => import('./components/TeacherProfileModal').then((m) => ({ default: m.TeacherProfileModal })));
-const BackupRestoreModal = lazy(() => import('./components/BackupRestoreModal').then((m) => ({ default: m.BackupRestoreModal })));
-const SettingsMenuDrawer = lazy(() => import('./components/SettingsMenuDrawer').then((m) => ({ default: m.SettingsMenuDrawer })));
-const ShortcutsHelpModal = lazy(() => import('./components/ShortcutsHelpModal').then((m) => ({ default: m.ShortcutsHelpModal })));
-const SpinningWheel = lazy(() => import('./components/SpinningWheel'));
-const GroupDivider = lazy(() => import('./components/GroupDivider'));
-const StopwatchPanel = lazy(() => import('./components/StopwatchPanel'));
-const StudentManager = lazy(() => import('./components/StudentManager'));
-const StudentPlayView = lazy(() => import('./components/StudentPlayView'));
-const StudentLobby = lazy(() => import('./components/StudentLobby'));
-const DuckRaceGame = lazy(() => import('./components/DuckRaceGame'));
-const RandomNamePickers = lazy(() => import('./components/RandomNamePickers'));
-const RaceTimersGame = lazy(() => import('./components/RaceTimersGame'));
-const ExamsPanel = lazy(() => import('./components/ExamsPanel'));
-const ClassModal = lazy(() => import('./components/ClassModal').then((m) => ({ default: m.ClassModal })));
-const SmartNotesApp = lazy(() => import('./components/smart-notes/SmartNotesApp'));
-const LessonsPanel = lazy(() => import('./components/lessons/LessonsPanel'));
-const GoogleSheetsSyncModal = lazy(() => import('./components/GoogleSheetsSyncModal'));
-const AdminAccountsModal = lazy(() => import('./components/AdminAccountsModal'));
+const StudentPanel = lazyWithRetry(() => import('./components/StudentPanel'));
+const LessonModal = lazyWithRetry(() => import('./components/LessonModal'));
+const TeacherAuthModal = lazyWithRetry(() => import('./components/TeacherAuthModal'));
+const TeacherProfileModal = lazyWithRetry(() => import('./components/TeacherProfileModal').then((m) => ({ default: m.TeacherProfileModal })));
+const BackupRestoreModal = lazyWithRetry(() => import('./components/BackupRestoreModal').then((m) => ({ default: m.BackupRestoreModal })));
+const SettingsMenuDrawer = lazyWithRetry(() => import('./components/SettingsMenuDrawer').then((m) => ({ default: m.SettingsMenuDrawer })));
+const ShortcutsHelpModal = lazyWithRetry(() => import('./components/ShortcutsHelpModal').then((m) => ({ default: m.ShortcutsHelpModal })));
+const SpinningWheel = lazyWithRetry(() => import('./components/SpinningWheel'));
+const GroupDivider = lazyWithRetry(() => import('./components/GroupDivider'));
+const StopwatchPanel = lazyWithRetry(() => import('./components/StopwatchPanel'));
+const StudentManager = lazyWithRetry(() => import('./components/StudentManager'));
+const StudentPlayView = lazyWithRetry(() => import('./components/StudentPlayView'));
+const StudentLobby = lazyWithRetry(() => import('./components/StudentLobby'));
+const DuckRaceGame = lazyWithRetry(() => import('./components/DuckRaceGame'));
+const RandomNamePickers = lazyWithRetry(() => import('./components/RandomNamePickers'));
+const RaceTimersGame = lazyWithRetry(() => import('./components/RaceTimersGame'));
+const ExamsPanel = lazyWithRetry(() => import('./components/ExamsPanel'));
+const ClassModal = lazyWithRetry(() => import('./components/ClassModal').then((m) => ({ default: m.ClassModal })));
+const SmartNotesApp = lazyWithRetry(() => import('./components/smart-notes/SmartNotesApp'));
+const LessonsPanel = lazyWithRetry(() => import('./components/lessons/LessonsPanel'));
+const GoogleSheetsSyncModal = lazyWithRetry(() => import('./components/GoogleSheetsSyncModal'));
+const AdminAccountsModal = lazyWithRetry(() => import('./components/AdminAccountsModal'));
 
 const LazyViewFallback: React.FC<{ isDarkMode?: boolean; fullScreen?: boolean }> = ({ fullScreen = false }) => (
   <MinimalLoadingOverlay variant={fullScreen ? 'fullscreen' : 'inline'} />

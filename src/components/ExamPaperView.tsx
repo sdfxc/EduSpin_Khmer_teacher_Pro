@@ -280,9 +280,9 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                         return (
                           <div 
                             key={oIdx} 
-                            className={`flex items-start gap-1.5 py-0.5 px-1.5 rounded ${
+                            className={`flex items-start gap-1.5 py-1 px-2.5 rounded-lg ${
                               highlightKey && isCorrectIdx 
-                                ? 'bg-emerald-50 text-emerald-900 font-bold border border-emerald-300' 
+                                ? 'answer-key-correct-box bg-[#F0FDF4] text-[#14532D] font-bold border-2 border-[#15803D]' 
                                 : 'text-slate-900'
                             }`}
                           >
@@ -369,7 +369,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                                       <div className="flex items-center justify-center gap-1.5 font-bold">
                                         <span>{leftLetter} ➔</span>
                                         {highlightKey ? (
-                                          <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-300 text-xs">
+                                          <span className="answer-key-correct-box text-[#14532D] font-bold bg-[#F0FDF4] px-2.5 py-0.5 rounded-md border-2 border-[#15803D] text-xs">
                                             {getMatchingAnswerForIndex(q, row.ansNum)}
                                           </span>
                                         ) : (
@@ -442,7 +442,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                                     <span key={idx}>
                                       <FormulaRenderer text={part} />
                                       {idx < parts.length - 1 && (
-                                        <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.5 mx-1 rounded border border-emerald-300 inline-block">
+                                        <span className="answer-key-correct-box text-[#14532D] font-bold bg-[#F0FDF4] px-2 py-0.5 mx-1 rounded-md border-2 border-[#15803D] inline-block">
                                           {ans}
                                         </span>
                                       )}
@@ -454,7 +454,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                               return (
                                 <span>
                                   <FormulaRenderer text={q.text} /> ➔{' '}
-                                  <span className="text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.5 ml-1.5 rounded border border-emerald-300 inline-block">
+                                  <span className="answer-key-correct-box text-[#14532D] font-bold bg-[#F0FDF4] px-2 py-0.5 ml-1.5 rounded-md border-2 border-[#15803D] inline-block">
                                     {ans}
                                   </span>
                                 </span>
@@ -490,8 +490,8 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                       <span className="text-[9pt] text-slate-600 font-normal ml-1.5">({toKhmerNum(q.points || 2)} ពិន្ទុ)</span>
                     </div>
                     {highlightKey ? (
-                      <div className="mt-1.5 p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-1.5 text-left max-w-2xl">
-                        <div className="text-[9pt] font-bold text-emerald-900 uppercase">● ចម្លើយគំរូ (Model Answer)</div>
+                      <div className="answer-key-correct-box mt-1.5 p-3 bg-[#F0FDF4] border-2 border-[#15803D] rounded-lg space-y-1.5 text-left max-w-2xl">
+                        <div className="text-[9pt] font-bold text-[#14532D] uppercase">● ចម្លើយគំរូ (Model Answer)</div>
                         <div className="text-xs text-slate-900 leading-relaxed whitespace-pre-wrap">
                           <FormulaRenderer text={q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានចម្លើយគំរូ"} />
                         </div>
@@ -534,8 +534,8 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                       <span className="text-[9pt] text-slate-600 font-normal ml-1.5">({toKhmerNum(q.points || 5)} ពិន្ទុ)</span>
                     </div>
                     {highlightKey ? (
-                      <div className="mt-1.5 p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-1.5 text-left max-w-2xl">
-                        <div className="text-[9pt] font-bold text-emerald-900 uppercase">● ដំណោះស្រាយគំរូ (Model Solution)</div>
+                      <div className="answer-key-correct-box mt-1.5 p-3 bg-[#F0FDF4] border-2 border-[#15803D] rounded-lg space-y-1.5 text-left max-w-2xl">
+                        <div className="text-[9pt] font-bold text-[#14532D] uppercase">● ដំណោះស្រាយគំរូ (Model Solution)</div>
                         <div className="text-xs text-slate-900 leading-relaxed whitespace-pre-wrap">
                           <FormulaRenderer text={q.options && q.options[q.correctIndex] ? q.options[q.correctIndex] : q.explanation || "មិនទាន់មានដំណោះស្រាយគំរូ"} />
                         </div>

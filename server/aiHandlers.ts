@@ -306,6 +306,26 @@ function extractQuestionsArray(parsed: any): any[] {
   return [];
 }
 
+function normalizeMoeysFormulaText(input: string): string {
+  if (!input || typeof input !== "string") return input;
+  let text = input;
+  text = text.replace(/\b[Tt]\s*\(\s*(?:K|Kelvin)\s*\)/g, "T");
+  text = text.replace(/\b[Tt]_\{\s*K\s*\}/g, "T");
+  text = text.replace(/\b[Tt]_K\b/g, "T");
+  text = text.replace(/\b[Tt]\s*\(\s*(?:[°º]\s*C|\^\{?\\?(?:circ|o)\}?\s*C|C)\s*\)/g, "t");
+  text = text.replace(/\b[Tt]_\{\s*(?:[°º]\s*C|\^\{?\\?(?:circ|o)\}?\s*C|C)\s*\}/g, "t");
+  text = text.replace(/\b[Tt]_C\b/g, "t");
+  text = text.replace(/\b[TtFf]\s*\(\s*(?:[°º]\s*F|\^\{?\\?(?:circ|o)\}?\s*F|F)\s*\)/g, "F");
+  text = text.replace(/\b[Tt]_\{\s*(?:[°º]\s*F|\^\{?\\?(?:circ|o)\}?\s*F|F)\s*\}/g, "F");
+  text = text.replace(/\b[Tt]_F\b/g, "F");
+  text = text.replace(/\bF\s*=\s*1\.8\s*(?:[×*·]|\\times|\\cdot)\s*t\s*\+\s*32\b/g, "F = 1.8t + 32");
+  text = text.replace(/\bF\s*=\s*(?:\(\s*9\s*\/\s*5\s*\)|\\frac\{9\}\{5\}|9\s*\/\s*5)\s*(?:[×*·]|\\times|\\cdot)?\s*t\s*\+\s*32\b/g, "F = 1.8t + 32");
+  text = text.replace(/\bt\s*=\s*(?:\(\s*F\s*[-−]\s*32\s*\)\s*(?:\/|÷)\s*1\.8|\\frac\{\s*F\s*[-−]\s*32\s*\}\{\s*1\.8\s*\})/g, "t = (F - 32) / 1.8");
+  text = text.replace(/\bT\s*=\s*t\s*\+\s*273\.15\b/g, "T = t + 273");
+  text = text.replace(/\bt\s*=\s*T\s*[-−]\s*273\.15\b/g, "t = T - 273");
+  return text;
+}
+
 async function extractOfficeFilesText(officeFiles: any[] = []): Promise<string> {
   let extractedOfficeText = "";
   for (const file of officeFiles) {
@@ -543,9 +563,13 @@ ${customInstructions ? `- ការណែនាំបន្ថែមពីគ្
 
 ${bloomPrompt}
 ${avoidListText}
-# NATURAL KHMER TEACHER STYLE & FORMULA NOTATION:
+# NATURAL KHMER TEACHER STYLE & OFFICIAL MoEYS FORMULA NOTATION:
 - សរសេរភាសាខ្មែរឱ្យដូចគ្រូបង្រៀនកម្ពុជាពិតប្រាកដ៖ ប្រើឃ្លាសំណួរផ្លូវការ ("តើ...", "ចូរគណនា...", "ចូររក...", "ហេតុអ្វីបានជា...") ខ្លី ខ្លឹម ច្បាស់ ត្រឹមត្រូវតាមវចនានុក្រមសម្តេចព្រះសង្ឃរាជ ជួន ណាត និងសៀវភៅពុម្ព MoEYS។
 - ស្វ័យគុណប្រើ "^" (ឧ. "$x^2$"), សន្ទស្សន៍ប្រើ "_" (ឧ. "$H_2O$"), ប្រភាគប្រើ "\\frac{a}{b}", ឫសប្រើ "\\sqrt{x}"។
+- STRICT MoEYS CAMBODIA PHYSICS TEMPERATURE NOTATION:
+  * Celsius (°C) to Kelvin (K): MUST strictly write "T = t + 273" and "t = T - 273".
+  * Celsius (°C) to Fahrenheit (°F): MUST strictly write "F = 1.8t + 32" and "t = (F - 32) / 1.8".
+  * NEVER write T(K), T(°C), T(°F), T_K, T_C, or T_F. Always use clean single-letter MoEYS symbols: T for absolute temperature in Kelvin (K), t for temperature in Celsius (°C), and F for temperature in Fahrenheit (°F).
 - សំណួរទាំងអស់ក្នុងផ្នែកនេះត្រូវខុសគ្នាទាំងស្រុង មិនជាន់គ្នាឡើយ។
 
 ${languagePrompt}
@@ -780,7 +804,9 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
           : expectedCategoryQueue[idx] || (questionType === "fill_blank" ? "fill_blank" : "choice");
       }
 
-      let cleanText = String(q.text || q.question || `សំណួរទី ${idx + 1}`).trim();
+      let cleanText = normalizeMoeysFormulaText(
+        String(q.text || q.question || `សំណួរទី ${idx + 1}`).trim()
+      );
       cleanText = cleanText.replace(/^([០-៩0-9]+[\.\)]\s*|សំណួរទី\s*[០-៩0-9]+\s*[:៖\.]?\s*)/, "");
 
       if (category === "fill_blank" && !cleanText.includes("....") && !cleanText.includes("___")) {
@@ -789,11 +815,15 @@ Generate exactly ${batchCount} unique structured questions in JSON array format.
 
       const rawOptions = Array.isArray(q.options) ? q.options : [];
       let cleanOptions = rawOptions
-        .map((opt: any) => String(opt || "").trim().replace(/^([កខគឃA-Da-d1-4១-៤][\.\)]\s*)/, ""))
+        .map((opt: any) =>
+          normalizeMoeysFormulaText(
+            String(opt || "").trim().replace(/^([កខគឃA-Da-d1-4១-៤][\.\)]\s*)/, "")
+          )
+        )
         .filter((opt: string) => opt.length > 0);
 
-      const solutionText = String(q.solutionStepByStep || "").trim();
-      const explanationText = String(q.explanation || "").trim();
+      const solutionText = normalizeMoeysFormulaText(String(q.solutionStepByStep || "").trim());
+      const explanationText = normalizeMoeysFormulaText(String(q.explanation || "").trim());
       const combinedSolution = [solutionText, explanationText].filter(Boolean).join("\n");
 
       let correctIndex = typeof q.correctIndex === "number" && q.correctIndex >= 0 ? q.correctIndex : 0;
@@ -897,6 +927,8 @@ export async function handleGenerateLessonPlan(body: any): Promise<{ status: num
 - រយៈពេល៖ ${duration}
 - គ្រូបង្រៀន៖ ${teacherName}
 ${extraInstructions ? `- សេចក្តីណែនាំបន្ថែម៖ ${extraInstructions}` : ""}
+
+រូបមន្តស្តង់ដារ MoEYS (រូបវិទ្យាសីតុណ្ហភាព)៖ ត្រូវប្រើតែ T = t + 273, t = T - 273, F = 1.8t + 32, t = (F - 32) / 1.8 (ហាមប្រើ T(K), T(°C), T(°F))។
 
 សូមបង្កើតជាទម្រង់ JSON ត្រឹមត្រូវ 100% តាមរចនាសម្ព័ន្ធខាងក្រោម (ជាភាសាខ្មែរទាំងអស់ ហាមសរសេរអក្សរឡាតាំង លើកលែងរូបមន្ត ឬពាក្យបច្ចេកទេស)៖
 {
@@ -1056,6 +1088,7 @@ export async function handleGenerateLessonArticle(body: any): Promise<{ status: 
 - ជំពូក៖ ${chapter || "ជំពូកពាក់ព័ន្ធ"}
 - ចំណងជើងមេរៀន / ប្រធានបទ៖ ${lessonTitle || "មេរៀនប្រចាំថ្នាក់"}
 ${customInstructions ? `- ការណែនាំបន្ថែមពិសេសពីគ្រូ៖ ${customInstructions}` : ""}
+- រូបមន្តសីតុណ្ហភាពផ្លូវការ MoEYS៖ ត្រូវប្រើតែ T = t + 273, t = T - 273, F = 1.8t + 32, t = (F - 32) / 1.8 (ហាមប្រើ T(K), T(°C), T(°F))។
 
 # ទម្រង់លទ្ធផល (OUTPUT FORMAT - JSON STRICT):
 {

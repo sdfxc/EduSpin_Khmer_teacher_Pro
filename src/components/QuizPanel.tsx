@@ -3,7 +3,7 @@ import { ensureExtraKhmerFontsLoaded } from '../lib/extraFonts';
 ensureExtraKhmerFontsLoaded();
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight, Type } from 'lucide-react';
+import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight, Type, Sun, Moon } from 'lucide-react';
 import { formatGoogleDriveImageUrl, DEFAULT_MOEYS_LOGO_URL, isLegacySchoolLogoUrl, getActiveSchoolLogoUrl } from '../lib/driveUtils';
 import { removeWhiteBackgroundFromDataUrl } from '../lib/imageUtils';
 import confetti from 'canvas-confetti';
@@ -11,11 +11,20 @@ import { Question, QuizCard, Student, QuizRoom, QuizChapter, QuizSubject } from 
 import { useConfirm } from '../context/ConfirmContext.tsx';
 import FormulaRenderer, { renderFormulaToHtml, preprocessText } from './FormulaRenderer';
 import { GlassLiquidOverlay } from './GlassLiquidCapsule';
+import {
+  convertFormulaTextToDocxChildren,
+  DOCX_CORRECT_ANSWER_CELL_BORDERS,
+  DOCX_CORRECT_ANSWER_CELL_MARGINS,
+  DOCX_CORRECT_ANSWER_CELL_SHADING,
+  DOCX_CORRECT_ANSWER_TEXT_COLOR,
+} from '../lib/docxMathBuilder';
+import { printWithFilename } from '../lib/printUtils';
 import { 
   Document, 
   Packer, 
   Paragraph, 
   TextRun, 
+  Math as DocxMath,
   Table, 
   TableRow, 
   TableCell, 
@@ -220,6 +229,22 @@ export default function QuizPanel({
   const [showResult, setShowResult] = useState<'correct' | 'wrong' | null>(null);
   const [showCorrectFullScreenPopup, setShowCorrectFullScreenPopup] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [fullScreenDarkMode, setFullScreenDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('eduspin_fullscreen_quiz_dark_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleFullScreenDarkMode = () => {
+    setFullScreenDarkMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('eduspin_fullscreen_quiz_dark_mode', String(next));
+      } catch {}
+      return next;
+    });
+  };
   const [quizDisplayFontId, setQuizDisplayFontId] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('khmer_quiz_display_font') || localStorage.getItem('edu_spin_app_font');
@@ -628,8 +653,13 @@ export default function QuizPanel({
     return String.fromCharCode(65 + index);
   };
 
+  const getExportFilenameBase = () => {
+    const safeRoomName = (activeRoom ? activeRoom.name : 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
+    return `វិញ្ញាសា_${safeRoomName}`;
+  };
+
   const triggerPrint = () => {
-    window.print();
+    printWithFilename(getExportFilenameBase());
   };
 
   const getWordPageSize = (size: string) => {
@@ -941,9 +971,12 @@ export default function QuizPanel({
           font-size: ${bodyFontSize}pt;
         }
         .correct-highlight {
-          color: #059669;
+          color: #14532D;
           font-weight: bold;
-          background-color: #ecfdf5;
+          background-color: #F0FDF4;
+          border: 2px solid #15803D;
+          border-radius: 6px;
+          padding: 4px 8px;
         }
       </style>
     </head>
@@ -1071,286 +1104,34 @@ export default function QuizPanel({
       }
     };
 
-    // Helper: Parse and convert LaTeX, Math formulas, Sub/Superscripts on-the-fly to beautiful edit-ready Docx TextRuns
+    // Helper: Convert mixed Khmer text, LaTeX, and MoEYS Physics/Math formulas into native Word OMML (<m:oMath>) Equations & TextRuns
     const convertHtmlToTextRuns = (
-      text: string, 
-      fontName: string, 
-      fontSizePt: number, 
-      bold: boolean = false, 
-      italic: boolean = false, 
-      fontColor?: string,
-      isSub: boolean = false,
-      isSup: boolean = false
-    ): TextRun[] => {
+      text: string,
+      fontName: string,
+      fontSizePt: number,
+      bold: boolean = false,
+      italic: boolean = false,
+      fontColor?: string
+    ): Array<TextRun | DocxMath> => {
       if (!text) return [];
-
-      let processed = preprocessText(text);
-
-      // Normalize ^{...} to <sup>...</sup>
-      processed = processed.replace(/\^\{([^}]*)\}/g, "<sup>$1</sup>");
-      // Normalize _{...} to <sub>...</sub>
-      processed = processed.replace(/_\{([^}]*)\}/g, "<sub>$1</sub>");
-
-      // Normalize simple ^... to <sup>...</sup>
-      processed = processed.replace(/\^([0-9a-zA-Z+\-≈=#*]+)/g, "<sup>$1</sup>");
-      // Normalize simple _... to <sub>...</sub>
-      processed = processed.replace(/_([0-9a-zA-Z\x7f-\xff]+)/g, "<sub>$1</sub>");
-
-      const runs: TextRun[] = [];
-      let index = 0;
-
-      while (index < processed.length) {
-        const subIdx = processed.indexOf("<sub>", index);
-        const supIdx = processed.indexOf("<sup>", index);
-        const fracIdx = processed.indexOf("\\frac", index);
-        const sqrtIdx = processed.indexOf("\\sqrt", index);
-
-        const candidates = [
-          { type: "sub", idx: subIdx },
-          { type: "sup", idx: supIdx },
-          { type: "frac", idx: fracIdx },
-          { type: "sqrt", idx: sqrtIdx }
-        ].filter(c => c.idx !== -1);
-
-        if (candidates.length === 0) {
-          const remainingText = processed.substring(index);
-          runs.push(new TextRun({
-            text: remainingText,
+      const children = convertFormulaTextToDocxChildren(text, {
+        khmerFont: fontName,
+        latinFont: "Times New Roman",
+        size: fontSizePt * 2,
+        bold,
+        italics: italic,
+        color: fontColor,
+      });
+      if (children.length === 0) {
+        return [
+          new TextRun({
+            text: "",
             font: fontName,
             size: fontSizePt * 2,
-            bold,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-          break;
-        }
-
-        candidates.sort((a, b) => a.idx - b.idx);
-        const nextMatch = candidates[0];
-
-        if (nextMatch.idx > index) {
-          const textBefore = processed.substring(index, nextMatch.idx);
-          runs.push(new TextRun({
-            text: textBefore,
-            font: fontName,
-            size: fontSizePt * 2,
-            bold,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-        }
-
-        index = nextMatch.idx;
-
-        if (nextMatch.type === "sub" || nextMatch.type === "sup") {
-          const isSubscript = nextMatch.type === "sub";
-          const startTag = isSubscript ? "<sub>" : "<sup>";
-          const endTag = isSubscript ? "</sub>" : "</sup>";
-          const startIdx = index + startTag.length;
-          const endIdx = processed.indexOf(endTag, startIdx);
-
-          if (endIdx === -1) {
-            runs.push(new TextRun({
-              text: startTag,
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-            index = startIdx;
-          } else {
-            const innerText = processed.substring(startIdx, endIdx);
-            const innerRuns = convertHtmlToTextRuns(
-              innerText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub || isSubscript,
-              isSup || !isSubscript
-            );
-            runs.push(...innerRuns);
-            index = endIdx + endTag.length;
-          }
-        } else if (nextMatch.type === "sqrt") {
-          let innerText = "";
-          let nextCharIdx = index + 5; // skip "\sqrt"
-          while (nextCharIdx < processed.length && /\s/.test(processed[nextCharIdx])) {
-            nextCharIdx++;
-          }
-          if (processed[nextCharIdx] === "{") {
-            let braceCount = 1;
-            let scanIdx = nextCharIdx + 1;
-            while (scanIdx < processed.length && braceCount > 0) {
-              if (processed[scanIdx] === "{") braceCount++;
-              else if (processed[scanIdx] === "}") braceCount--;
-              scanIdx++;
-            }
-            if (braceCount === 0) {
-              innerText = processed.substring(nextCharIdx + 1, scanIdx - 1);
-              index = scanIdx;
-            } else {
-              innerText = processed.substring(nextCharIdx + 1);
-              index = processed.length;
-            }
-          } else {
-            innerText = processed[nextCharIdx] || "";
-            index = nextCharIdx + 1;
-          }
-
-          runs.push(new TextRun({
-            text: "√(",
-            font: fontName,
-            size: fontSizePt * 2,
-            bold: true,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-
-          const innerRuns = convertHtmlToTextRuns(
-            innerText,
-            fontName,
-            fontSizePt,
-            bold,
-            italic,
-            fontColor,
-            isSub,
-            isSup
-          );
-          runs.push(...innerRuns);
-
-          runs.push(new TextRun({
-            text: ")",
-            font: fontName,
-            size: fontSizePt * 2,
-            bold: true,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-        } else if (nextMatch.type === "frac") {
-          let numText = "";
-          let denText = "";
-          let scanIdx = index + 5; // skip "\frac"
-          
-          const parseCurlyBlock = () => {
-            while (scanIdx < processed.length && /\s/.test(processed[scanIdx])) {
-              scanIdx++;
-            }
-            if (processed[scanIdx] === "{") {
-              let braceCount = 1;
-              let startBlock = scanIdx + 1;
-              scanIdx++;
-              while (scanIdx < processed.length && braceCount > 0) {
-                if (processed[scanIdx] === "{") braceCount++;
-                else if (processed[scanIdx] === "}") braceCount--;
-                scanIdx++;
-              }
-              if (braceCount === 0) {
-                return processed.substring(startBlock, scanIdx - 1);
-              }
-            }
-            return "";
-          };
-
-          numText = parseCurlyBlock();
-          denText = parseCurlyBlock();
-
-          if (numText || denText) {
-            index = scanIdx;
-            
-            runs.push(new TextRun({
-              text: "(",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-
-            const numRuns = convertHtmlToTextRuns(
-              numText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub,
-              isSup
-            );
-            runs.push(...numRuns);
-
-            runs.push(new TextRun({
-              text: " / ",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold: true,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-
-            const denRuns = convertHtmlToTextRuns(
-              denText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub,
-              isSup
-            );
-            runs.push(...denRuns);
-
-            runs.push(new TextRun({
-              text: ")",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-          } else {
-            runs.push(new TextRun({
-              text: "\\frac",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-            index = index + 5;
-          }
-        }
+          }),
+        ];
       }
-
-      if (runs.length === 0) {
-        runs.push(new TextRun({
-          text: "",
-          font: fontName,
-          size: fontSizePt * 2,
-        }));
-      }
-
-      return runs;
+      return children;
     };
 
     // Document Table Layout widths calculations (Summing up to 90%, leaving 10% for the Score box)
@@ -1671,7 +1452,11 @@ export default function QuizPanel({
             const cells = [
               new TableCell({
                 width: { size: 50, type: WidthType.PERCENTAGE },
-                borders: tableBordersNone,
+                borders: isCorrect1 ? DOCX_CORRECT_ANSWER_CELL_BORDERS : tableBordersNone,
+                shading: isCorrect1 ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
+                margins: isCorrect1
+                  ? DOCX_CORRECT_ANSWER_CELL_MARGINS
+                  : { top: 60, bottom: 60, left: 100, right: 100 },
                 children: [
                   new Paragraph({
                     spacing: { before: 40, after: 40 },
@@ -1681,9 +1466,16 @@ export default function QuizPanel({
                         font: selectedBodyFontObj.name,
                         size: bodyFontSize * 2,
                         bold: true,
-                        color: isCorrect1 ? "047857" : undefined,
+                        color: isCorrect1 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                       }),
-                      ...convertHtmlToTextRuns(opt1, selectedBodyFontObj.name, bodyFontSize, isCorrect1, false, isCorrect1 ? "047857" : undefined)
+                      ...convertHtmlToTextRuns(
+                        opt1,
+                        selectedBodyFontObj.name,
+                        bodyFontSize,
+                        isCorrect1,
+                        false,
+                        isCorrect1 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                      )
                     ]
                   })
                 ]
@@ -1694,7 +1486,11 @@ export default function QuizPanel({
               cells.push(
                 new TableCell({
                   width: { size: 50, type: WidthType.PERCENTAGE },
-                  borders: tableBordersNone,
+                  borders: isCorrect2 ? DOCX_CORRECT_ANSWER_CELL_BORDERS : tableBordersNone,
+                  shading: isCorrect2 ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
+                  margins: isCorrect2
+                    ? DOCX_CORRECT_ANSWER_CELL_MARGINS
+                    : { top: 60, bottom: 60, left: 100, right: 100 },
                   children: [
                     new Paragraph({
                       spacing: { before: 40, after: 40 },
@@ -1704,9 +1500,16 @@ export default function QuizPanel({
                           font: selectedBodyFontObj.name,
                           size: bodyFontSize * 2,
                           bold: true,
-                          color: isCorrect2 ? "047857" : undefined,
+                          color: isCorrect2 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                         }),
-                        ...convertHtmlToTextRuns(opt2, selectedBodyFontObj.name, bodyFontSize, isCorrect2, false, isCorrect2 ? "047857" : undefined)
+                        ...convertHtmlToTextRuns(
+                          opt2,
+                          selectedBodyFontObj.name,
+                          bodyFontSize,
+                          isCorrect2,
+                          false,
+                          isCorrect2 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                        )
                       ]
                     })
                   ]
@@ -1731,16 +1534,25 @@ export default function QuizPanel({
             childrenElements.push(
               new Paragraph({
                 indent: { left: 450 },
-                spacing: { before: 40, after: 40 },
+                spacing: { before: 60, after: 60 },
+                border: isCorrect ? DOCX_CORRECT_ANSWER_CELL_BORDERS : undefined,
+                shading: isCorrect ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
                 children: [
                   new TextRun({
                     text: `${getOptionPrefix(oIdx)}. `,
                     font: selectedBodyFontObj.name,
                     size: bodyFontSize * 2,
                     bold: true,
-                    color: isCorrect ? "047857" : undefined,
+                    color: isCorrect ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                   }),
-                  ...convertHtmlToTextRuns(opt, selectedBodyFontObj.name, bodyFontSize, isCorrect, false, isCorrect ? "047857" : undefined)
+                  ...convertHtmlToTextRuns(
+                    opt,
+                    selectedBodyFontObj.name,
+                    bodyFontSize,
+                    isCorrect,
+                    false,
+                    isCorrect ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                  )
                 ]
               })
             );
@@ -2082,8 +1894,7 @@ export default function QuizPanel({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      const safeRoomName = (activeRoom ? activeRoom.name : 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
-      link.download = `វិញ្ញាសា_${safeRoomName}.docx`;
+      link.download = `${getExportFilenameBase()}.docx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -2106,8 +1917,7 @@ export default function QuizPanel({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const safeRoomName = (activeRoom ? activeRoom.name : 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
-    link.download = `វិញ្ញាសា_${safeRoomName}.doc`;
+    link.download = `${getExportFilenameBase()}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -4225,9 +4035,9 @@ export default function QuizPanel({
                               return (
                                 <div 
                                   key={oIdx} 
-                                  className={`flex items-start gap-1.5 py-0.5 px-1.5 rounded-md ${
+                                  className={`flex items-start gap-1.5 py-1 px-2.5 rounded-lg ${
                                     highlightKey && isCorrectIdx 
-                                      ? 'bg-emerald-50 text-emerald-800 font-bold border border-emerald-200/40' 
+                                      ? 'answer-key-correct-box bg-[#F0FDF4] text-[#14532D] font-bold border-2 border-[#15803D]' 
                                       : 'text-slate-700'
                                   }`}
                                 >
@@ -4436,9 +4246,9 @@ export default function QuizPanel({
                   return (
                     <div 
                       key={oIdx} 
-                      className={`flex items-start gap-2.5 py-1 px-2 rounded-md ${
+                      className={`flex items-start gap-2.5 py-1.5 px-2.5 rounded-lg ${
                         highlightKey && isCorrectIdx 
-                          ? 'bg-emerald-50 text-emerald-800 font-bold border border-emerald-200/50' 
+                          ? 'answer-key-correct-box bg-[#F0FDF4] text-[#14532D] font-bold border-2 border-[#15803D]' 
                           : ''
                       }`}
                     >
@@ -4454,65 +4264,97 @@ export default function QuizPanel({
       </div>
     </div>
 
-    {/* Fullscreen Question & Answer Modal with Blurred Glass Backdrop */}
+    {/* Fullscreen Question & Answer Modal with High-Contrast Light (Default) & Dark Mode */}
     {activeCard && !activeCard.isRevealed && typeof document !== 'undefined' && createPortal(
       <AnimatePresence>
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[9999] flex flex-col justify-between overflow-y-auto bg-slate-950/85 backdrop-blur-2xl p-4 sm:p-6 md:p-10 text-white select-none custom-scrollbar"
+          className={`fixed inset-0 z-[9999] flex flex-col justify-between overflow-y-auto p-4 sm:p-6 md:p-10 select-none custom-scrollbar transition-colors duration-300 ${
+            fullScreenDarkMode
+              ? 'bg-[#0F172A] text-[#FFFFFF]'
+              : 'bg-[#FFFFFF] text-[#111827]'
+          }`}
         >
           {/* Top Navigation & Status Bar */}
-          <div className="w-full max-w-6xl mx-auto flex items-center justify-between gap-4 border-b border-white/10 pb-4 shrink-0">
+          <div
+            className={`w-full max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b pb-4 shrink-0 transition-colors duration-300 ${
+              fullScreenDarkMode ? 'border-[#334155]' : 'border-[#E2E8F0]'
+            }`}
+          >
             {/* Left: Card badge & metadata */}
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-3 sm:gap-4 min-w-0">
               <motion.div 
                 initial={{ scale: 0.8, rotate: -5 }}
                 animate={{ scale: 1, rotate: 0 }}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-indigo-600 border border-indigo-400/40 text-white flex items-center justify-center font-black text-2xl sm:text-3xl shadow-xl shadow-indigo-600/30"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-indigo-600 border border-indigo-400/40 text-white flex items-center justify-center font-black text-2xl sm:text-3xl shadow-xl shadow-indigo-600/25 shrink-0"
               >
                 {activeCard.number}
               </motion.div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] sm:text-xs uppercase tracking-widest font-black text-indigo-400">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`text-[11px] sm:text-xs uppercase tracking-widest font-black ${
+                    fullScreenDarkMode ? 'text-indigo-300' : 'text-indigo-700'
+                  }`}>
                     សន្លឹកប័ណ្ណសំណួរលេខ {activeCard.number}
                   </span>
                   <span className={`text-[10px] sm:text-xs font-black px-2.5 py-0.5 rounded-full border ${
                     activeCard.question?.questionType === 'pisa'
-                      ? 'text-indigo-300 bg-indigo-950/60 border-indigo-500/40'
-                      : 'text-amber-300 bg-amber-950/60 border-amber-500/40'
+                      ? fullScreenDarkMode
+                        ? 'text-indigo-200 bg-indigo-950/70 border-indigo-500/50'
+                        : 'text-indigo-800 bg-indigo-50 border-indigo-200'
+                      : fullScreenDarkMode
+                        ? 'text-amber-200 bg-amber-950/70 border-amber-500/50'
+                        : 'text-amber-900 bg-amber-50 border-amber-200'
                   }`}>
                     {activeCard.question?.questionType === 'pisa' ? '🎯 តេស្ត PISA' : '📚 មេរៀនទូទៅ'}
                   </span>
                 </div>
-                <h3 className="text-base sm:text-xl font-black text-white tracking-tight">
+                <h3 className={`text-base sm:text-xl font-black tracking-tight ${
+                  fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
+                }`}>
                   ផ្ទាំងសំណួរ និងចម្លើយពេញអេក្រង់
                 </h3>
               </div>
 
               {/* Selected Student Tag if present */}
               {selectedStudent && (
-                <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300">
-                  <span className="text-xs font-semibold text-amber-400/80">សិស្សឆ្លើយ៖</span>
+                <div className={`hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                  fullScreenDarkMode
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                    : 'bg-amber-50 border-amber-300 text-[#111827]'
+                }`}>
+                  <span className={`text-xs font-semibold ${
+                    fullScreenDarkMode ? 'text-amber-300' : 'text-amber-800'
+                  }`}>សិស្សឆ្លើយ៖</span>
                   <span className="text-sm font-black">{selectedStudent.name}</span>
                   {selectedStudent.emoji && <span className="text-base">{selectedStudent.emoji}</span>}
                 </div>
               )}
             </div>
 
-            {/* Right: Big Timer, Sound Toggle, and Close Button */}
-            <div className="flex items-center gap-3 sm:gap-5">
+            {/* Right: Big Timer, iPhone-Style Light/Dark Toggle, Sound Toggle, and Close Button */}
+            <div className="flex items-center gap-2.5 sm:gap-3.5 ml-auto">
               {/* High Visibility Jumping Countdown Timer */}
               <div className={`flex flex-col items-end px-3 sm:px-4 py-1.5 sm:py-2 rounded-2xl border transition-all ${
-                timeLeft <= 5 
-                  ? 'bg-red-500/20 border-red-500 text-red-300 shadow-lg shadow-red-500/30 animate-pulse' 
-                  : 'bg-white/5 border-white/15 text-indigo-200'
+                timeLeft <= 5
+                  ? fullScreenDarkMode
+                    ? 'bg-red-500/20 border-red-500 text-red-200 shadow-lg shadow-red-500/30 animate-pulse'
+                    : 'bg-red-50 border-red-400 text-red-700 shadow-md shadow-red-500/15 animate-pulse'
+                  : fullScreenDarkMode
+                    ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827]'
               }`}>
                 <div className="flex items-center gap-2">
-                  <Timer className={`w-5 h-5 sm:w-6 sm:h-6 ${timeLeft <= 5 ? 'text-red-400 animate-spin' : 'text-indigo-400'}`} />
-                  <span className="text-xs sm:text-sm font-bold text-slate-300">
+                  <Timer className={`w-5 h-5 sm:w-6 sm:h-6 ${
+                    timeLeft <= 5
+                      ? fullScreenDarkMode ? 'text-red-400 animate-spin' : 'text-red-600 animate-spin'
+                      : fullScreenDarkMode ? 'text-indigo-400' : 'text-indigo-600'
+                  }`} />
+                  <span className={`text-xs sm:text-sm font-bold ${
+                    fullScreenDarkMode ? 'text-slate-300' : 'text-slate-600'
+                  }`}>
                     នៅសល់៖
                   </span>
                   <motion.span
@@ -4520,19 +4362,25 @@ export default function QuizPanel({
                     initial={{ scale: 1.25, y: -2 }}
                     animate={{ scale: 1, y: 0 }}
                     className={`text-2xl sm:text-3xl md:text-4xl font-black font-mono tracking-tight ${
-                      timeLeft <= 5 ? 'text-red-400' : 'text-white'
+                      timeLeft <= 5
+                        ? fullScreenDarkMode ? 'text-red-400' : 'text-red-600'
+                        : fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
                     }`}
                   >
                     {timeLeft}
                   </motion.span>
-                  <span className="text-xs font-bold text-slate-400">វិនាទី</span>
+                  <span className={`text-xs font-bold ${
+                    fullScreenDarkMode ? 'text-slate-300' : 'text-slate-600'
+                  }`}>វិនាទី</span>
                 </div>
-                <div className="w-32 sm:w-44 h-1.5 bg-white/10 rounded-full overflow-hidden mt-1">
+                <div className={`w-32 sm:w-44 h-1.5 rounded-full overflow-hidden mt-1 ${
+                  fullScreenDarkMode ? 'bg-slate-700' : 'bg-slate-200'
+                }`}>
                   <motion.div 
                     initial={{ width: '100%' }}
                     animate={{ width: `${Math.min(100, Math.max(0, (timeLeft / questionTimerLimit) * 100))}%` }}
                     className={`h-full transition-all duration-300 ${
-                      timeLeft <= 5 ? 'bg-red-500' : 'bg-gradient-to-r from-indigo-500 to-emerald-400'
+                      timeLeft <= 5 ? 'bg-red-500' : 'bg-gradient-to-r from-indigo-500 to-emerald-500'
                     }`}
                   />
                 </div>
@@ -4540,7 +4388,11 @@ export default function QuizPanel({
                   <button
                     type="button"
                     onClick={() => setTimeLeft(prev => prev + 10)}
-                    className="px-1.5 py-0.5 bg-indigo-500/30 hover:bg-indigo-500/50 border border-indigo-400/30 text-indigo-200 text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90"
+                    className={`px-1.5 py-0.5 border text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90 ${
+                      fullScreenDarkMode
+                        ? 'bg-indigo-500/30 hover:bg-indigo-500/50 border-indigo-400/40 text-indigo-100'
+                        : 'bg-indigo-100 hover:bg-indigo-200 border-indigo-200 text-indigo-800'
+                    }`}
                     title="បន្ថែម ១០វិនាទី"
                   >
                     +10s
@@ -4548,7 +4400,11 @@ export default function QuizPanel({
                   <button
                     type="button"
                     onClick={() => setTimeLeft(prev => Math.max(1, prev - 5))}
-                    className="px-1.5 py-0.5 bg-rose-500/30 hover:bg-rose-500/50 border border-rose-400/30 text-rose-200 text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90"
+                    className={`px-1.5 py-0.5 border text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90 ${
+                      fullScreenDarkMode
+                        ? 'bg-rose-500/30 hover:bg-rose-500/50 border-rose-400/40 text-rose-100'
+                        : 'bg-rose-100 hover:bg-rose-200 border-rose-200 text-rose-800'
+                    }`}
                     title="បន្ថយ ៥វិនាទី"
                   >
                     -5s
@@ -4556,7 +4412,11 @@ export default function QuizPanel({
                   <button
                     type="button"
                     onClick={() => setIsSetTimerModalOpen(true)}
-                    className="px-1.5 py-0.5 bg-sky-500/30 hover:bg-sky-500/50 border border-sky-400/30 text-sky-200 text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90"
+                    className={`px-1.5 py-0.5 border text-[9px] font-bold rounded cursor-pointer transition-all active:scale-90 ${
+                      fullScreenDarkMode
+                        ? 'bg-sky-500/30 hover:bg-sky-500/50 border-sky-400/40 text-sky-100'
+                        : 'bg-sky-100 hover:bg-sky-200 border-sky-200 text-sky-800'
+                    }`}
                     title="កំណត់ពេលដើមសំណួរ"
                   >
                     ⚙️ {questionTimerLimit}s
@@ -4564,14 +4424,51 @@ export default function QuizPanel({
                 </div>
               </div>
 
+              {/* iPhone-Style Light / Dark Mode Pill Toggle Switch */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={fullScreenDarkMode}
+                aria-label={fullScreenDarkMode ? 'Dark Mode On — Switch to Light Mode' : 'Light Mode On — Switch to Dark Mode'}
+                onClick={toggleFullScreenDarkMode}
+                title={fullScreenDarkMode ? 'ប្ដូរទៅផ្ទៃភ្លឺ (Light Mode)' : 'ប្ដូរទៅផ្ទៃងងឹត (Dark Mode)'}
+                className={`relative inline-flex items-center w-[62px] h-8 sm:w-[68px] sm:h-9 rounded-full p-1 border transition-colors duration-300 cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  fullScreenDarkMode
+                    ? 'bg-indigo-600 border-indigo-400/60 shadow-inner'
+                    : 'bg-slate-200 border-slate-300 shadow-inner'
+                }`}
+              >
+                <span className="absolute left-2 flex items-center justify-center pointer-events-none">
+                  <Sun className={`w-3.5 h-3.5 transition-opacity duration-200 ${fullScreenDarkMode ? 'text-indigo-200/75 opacity-80' : 'opacity-0'}`} />
+                </span>
+                <span className="absolute right-2 flex items-center justify-center pointer-events-none">
+                  <Moon className={`w-3.5 h-3.5 transition-opacity duration-200 ${fullScreenDarkMode ? 'opacity-0' : 'text-slate-500 opacity-85'}`} />
+                </span>
+                <span
+                  className={`relative z-10 w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white shadow-md flex items-center justify-center transition-transform duration-300 ease-out ${
+                    fullScreenDarkMode ? 'translate-x-[28px] sm:translate-x-[30px]' : 'translate-x-0'
+                  }`}
+                >
+                  {fullScreenDarkMode ? (
+                    <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-700" />
+                  ) : (
+                    <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
+                  )}
+                </span>
+              </button>
+
               {/* Sound Toggle */}
               <button
                 type="button"
                 onClick={() => setSoundEnabled(prev => !prev)}
-                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
-                  soundEnabled 
-                    ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white' 
-                    : 'bg-red-950/40 border-red-500/30 text-red-400'
+                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                  soundEnabled
+                    ? fullScreenDarkMode
+                      ? 'bg-[#1E293B] hover:bg-slate-700 border-[#334155] text-[#FFFFFF]'
+                      : 'bg-[#F8FAFC] hover:bg-slate-200/80 border-[#E2E8F0] text-[#111827]'
+                    : fullScreenDarkMode
+                      ? 'bg-red-950/60 border-red-500/40 text-red-400'
+                      : 'bg-red-50 border-red-300 text-red-600'
                 }`}
                 title={soundEnabled ? 'បិទសំឡេង' : 'បើកសំឡេង'}
               >
@@ -4582,7 +4479,11 @@ export default function QuizPanel({
               <button
                 type="button"
                 onClick={handleCloseModal}
-                className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-white/10 hover:bg-red-600/80 hover:border-red-500 border border-white/20 text-white flex items-center justify-center transition-all cursor-pointer active:scale-95 shadow-lg"
+                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 shadow-sm shrink-0 ${
+                  fullScreenDarkMode
+                    ? 'bg-[#1E293B] hover:bg-red-600 hover:border-red-500 border-[#334155] text-[#FFFFFF]'
+                    : 'bg-[#F8FAFC] hover:bg-red-600 hover:border-red-600 border-[#E2E8F0] text-[#111827] hover:text-white'
+                }`}
                 title="បិទ (Esc)"
               >
                 <X className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -4596,17 +4497,27 @@ export default function QuizPanel({
             <motion.div
               initial={{ y: 20, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
-              className="relative w-full rounded-3xl sm:rounded-[2.5rem] bg-gradient-to-b from-white/15 to-white/5 border-2 border-white/20 shadow-2xl p-6 sm:p-10 md:p-14 backdrop-blur-xl flex flex-col items-center justify-center text-center mb-6 sm:mb-8"
+              className={`relative w-full rounded-3xl sm:rounded-[2.5rem] border-2 p-6 sm:p-10 md:p-14 flex flex-col items-center justify-center text-center mb-6 sm:mb-8 transition-colors duration-300 ${
+                fullScreenDarkMode
+                  ? 'bg-[#1E293B] border-[#334155] shadow-2xl shadow-black/40'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] shadow-lg shadow-slate-200/70'
+              }`}
             >
               <div className="absolute inset-0 rounded-3xl sm:rounded-[2.5rem] overflow-hidden pointer-events-none">
-                <HelpCircle className="absolute -top-10 -right-10 w-48 h-48 sm:w-64 sm:h-64 text-white/5 rotate-12" />
+                <HelpCircle className={`absolute -top-10 -right-10 w-48 h-48 sm:w-64 sm:h-64 rotate-12 ${
+                  fullScreenDarkMode ? 'text-white/5' : 'text-slate-900/[0.04]'
+                }`} />
               </div>
 
               <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-4 sm:mb-5 relative z-30">
                 <div className="hidden sm:block sm:w-48" />
 
                 <span
-                  className="mx-auto text-xs uppercase tracking-widest text-indigo-300 bg-indigo-500/20 border border-indigo-400/30 px-3.5 py-1 rounded-full"
+                  className={`mx-auto text-xs uppercase tracking-widest border px-3.5 py-1 rounded-full ${
+                    fullScreenDarkMode
+                      ? 'text-indigo-200 bg-indigo-500/20 border-indigo-400/40'
+                      : 'text-indigo-800 bg-indigo-50 border-indigo-200'
+                  }`}
                   style={{ fontFamily: activeQuizFont.fontFamily, fontWeight: activeQuizFont.questionWeight }}
                 >
                   សំណួរលេខ {activeCard.number}
@@ -4621,14 +4532,20 @@ export default function QuizPanel({
                   <button
                     type="button"
                     onClick={() => setIsQuizFontDropdownOpen(prev => !prev)}
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/70 hover:bg-slate-800/90 border border-white/15 hover:border-indigo-400/50 text-xs text-indigo-100 transition-all cursor-pointer shadow-md max-w-full"
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition-all cursor-pointer shadow-sm max-w-full ${
+                      fullScreenDarkMode
+                        ? 'bg-[#0F172A] hover:bg-slate-800 border-[#334155] hover:border-indigo-400 text-[#FFFFFF]'
+                        : 'bg-[#FFFFFF] hover:bg-slate-50 border-[#E2E8F0] hover:border-indigo-400 text-[#111827]'
+                    }`}
                     title="ប្ដូរពុម្ពអក្សរខ្មែរ (អង់គ្លេស/លេខ/រូបមន្ត៖ Times New Roman)"
                   >
-                    <Type className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                    <Type className={`w-3.5 h-3.5 shrink-0 ${fullScreenDarkMode ? 'text-indigo-300' : 'text-indigo-600'}`} />
                     <span className="truncate font-medium" style={{ fontFamily: activeQuizFont.fontFamily }}>
                       {activeQuizFont.shortLabel}
                     </span>
-                    <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${isQuizFontDropdownOpen ? 'rotate-180' : ''}`} />
+                    <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                      fullScreenDarkMode ? 'text-slate-400' : 'text-slate-500'
+                    } ${isQuizFontDropdownOpen ? 'rotate-180' : ''}`} />
                   </button>
 
                   <AnimatePresence>
@@ -4638,11 +4555,21 @@ export default function QuizPanel({
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: -6, scale: 0.97 }}
                         transition={{ duration: 0.14 }}
-                        className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl bg-slate-900/95 backdrop-blur-2xl border border-white/15 shadow-2xl shadow-black/60 p-1.5 text-left z-50"
+                        className={`absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl border p-1.5 text-left z-50 ${
+                          fullScreenDarkMode
+                            ? 'bg-[#1E293B] border-[#334155] shadow-2xl shadow-black/60'
+                            : 'bg-[#FFFFFF] border-[#E2E8F0] shadow-xl shadow-slate-900/15'
+                        }`}
                       >
-                        <div className="px-2.5 py-1.5 border-b border-white/10 mb-1">
-                          <div className="text-[11px] font-semibold text-indigo-300">ជ្រើសរើសពុម្ពអក្សរខ្មែរ (Font)</div>
-                          <div className="text-[10px] text-slate-400" style={{ fontFamily: "'Times New Roman', serif" }}>
+                        <div className={`px-2.5 py-1.5 border-b mb-1 ${
+                          fullScreenDarkMode ? 'border-[#334155]' : 'border-[#E2E8F0]'
+                        }`}>
+                          <div className={`text-[11px] font-semibold ${
+                            fullScreenDarkMode ? 'text-indigo-300' : 'text-indigo-700'
+                          }`}>ជ្រើសរើសពុម្ពអក្សរខ្មែរ (Font)</div>
+                          <div className={`text-[10px] ${
+                            fullScreenDarkMode ? 'text-slate-300' : 'text-slate-500'
+                          }`} style={{ fontFamily: "'Times New Roman', serif" }}>
                             English, 0-9 & Formula: Times New Roman
                           </div>
                         </div>
@@ -4657,8 +4584,10 @@ export default function QuizPanel({
                                 onClick={() => handleSelectQuizDisplayFont(fontOpt.id)}
                                 className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
                                   isSelected
-                                    ? 'bg-indigo-600/90 text-white shadow-md shadow-indigo-600/30'
-                                    : 'text-slate-200 hover:bg-white/10'
+                                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/25'
+                                    : fullScreenDarkMode
+                                      ? 'text-[#FFFFFF] hover:bg-slate-700/70'
+                                      : 'text-[#111827] hover:bg-slate-100'
                                 }`}
                               >
                                 <div className="flex flex-col min-w-0">
@@ -4672,7 +4601,11 @@ export default function QuizPanel({
                                     {fontOpt.label}
                                   </span>
                                   <span
-                                    className={`text-[11px] truncate ${isSelected ? 'text-indigo-100/90' : 'text-slate-400'}`}
+                                    className={`text-[11px] truncate ${
+                                      isSelected
+                                        ? 'text-indigo-100'
+                                        : fullScreenDarkMode ? 'text-slate-300' : 'text-slate-500'
+                                    }`}
                                     style={{
                                       fontFamily: fontOpt.fontFamily,
                                       fontWeight: fontOpt.optionWeight
@@ -4686,7 +4619,9 @@ export default function QuizPanel({
                                     <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${
                                       isSelected
                                         ? 'bg-white/20 text-white'
-                                        : 'bg-white/10 text-indigo-200'
+                                        : fullScreenDarkMode
+                                          ? 'bg-slate-700 text-indigo-200'
+                                          : 'bg-slate-100 text-indigo-700'
                                     }`}>
                                       {fontOpt.badge}
                                     </span>
@@ -4704,7 +4639,9 @@ export default function QuizPanel({
               </div>
 
               <h2
-                className="relative z-10 text-2xl sm:text-3xl md:text-4xl lg:text-5xl text-white leading-relaxed md:leading-relaxed max-w-4xl drop-shadow-md break-words whitespace-normal word-break-break-word"
+                className={`relative z-10 text-2xl sm:text-3xl md:text-4xl lg:text-5xl leading-relaxed md:leading-relaxed max-w-4xl break-words whitespace-normal word-break-break-word ${
+                  fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
+                }`}
                 style={{
                   fontFamily: activeQuizFont.fontFamily,
                   fontWeight: activeQuizFont.questionWeight
@@ -4728,23 +4665,33 @@ export default function QuizPanel({
                     whileTap={showResult === null ? { scale: 0.98 } : {}}
                     onClick={() => handleAnswer(idx)}
                     disabled={showResult !== null}
-                    className={`relative p-5 sm:p-6 md:p-7 rounded-2xl sm:rounded-3xl border-2 sm:border-3 text-left transition-all group overflow-hidden cursor-pointer shadow-lg flex items-center gap-4 sm:gap-6 ${
+                    className={`relative p-5 sm:p-6 md:p-7 rounded-2xl sm:rounded-3xl border-2 text-left transition-all group overflow-hidden cursor-pointer flex items-center gap-4 sm:gap-6 ${
                       showResult === null
-                        ? 'bg-slate-900/75 hover:bg-indigo-950/80 border-white/20 hover:border-indigo-400 hover:shadow-2xl hover:shadow-indigo-500/20 text-white'
+                        ? fullScreenDarkMode
+                          ? 'bg-[#1E293B] hover:bg-indigo-950/90 border-[#334155] hover:border-indigo-400 shadow-lg hover:shadow-2xl hover:shadow-indigo-500/20 text-[#FFFFFF]'
+                          : 'bg-[#FFFFFF] hover:bg-indigo-50/70 border-[#E2E8F0] hover:border-indigo-500 shadow-md hover:shadow-xl hover:shadow-indigo-500/10 text-[#111827]'
                         : isSelectedCorrect
-                          ? 'bg-emerald-600/30 border-emerald-400 text-emerald-100 shadow-2xl shadow-emerald-500/30 scale-[1.02] ring-4 ring-emerald-500/30'
+                          ? fullScreenDarkMode
+                            ? 'bg-emerald-900/50 border-emerald-400 text-[#FFFFFF] shadow-2xl shadow-emerald-500/25 scale-[1.02] ring-4 ring-emerald-500/30'
+                            : 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-xl shadow-emerald-500/15 scale-[1.02] ring-4 ring-emerald-500/20'
                           : isSelectedWrong
-                            ? 'bg-red-950/30 border-red-500/30 opacity-40 text-slate-400'
-                            : 'bg-slate-900/30 border-white/10 opacity-30 text-slate-500'
+                            ? fullScreenDarkMode
+                              ? 'bg-red-950/40 border-red-500/40 opacity-50 text-slate-300'
+                              : 'bg-red-50/60 border-red-200 opacity-55 text-slate-600'
+                            : fullScreenDarkMode
+                              ? 'bg-[#1E293B]/60 border-[#334155] opacity-40 text-slate-400'
+                              : 'bg-slate-100 border-[#E2E8F0] opacity-50 text-slate-500'
                     }`}
                   >
                     {/* Option Letter Badge */}
                     <span
                       className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center shrink-0 shadow-md transition-all ${
                         isSelectedCorrect
-                          ? 'bg-emerald-500 text-white ring-4 ring-emerald-400/40'
+                          ? 'bg-emerald-600 text-white ring-4 ring-emerald-400/35'
                           : showResult !== null
-                            ? 'bg-slate-800 text-slate-400'
+                            ? fullScreenDarkMode
+                              ? 'bg-slate-800 text-slate-400'
+                              : 'bg-slate-200 text-slate-600'
                             : 'bg-indigo-600 group-hover:bg-indigo-500 text-white group-hover:ring-4 group-hover:ring-indigo-400/30'
                       }`}
                       style={{ fontFamily: "'Times New Roman', 'Tinos', serif" }}
@@ -4756,8 +4703,10 @@ export default function QuizPanel({
                     <span
                       className={`text-lg sm:text-xl md:text-2xl tracking-tight leading-snug flex-1 break-words whitespace-normal ${
                         isSelectedCorrect
-                          ? 'text-emerald-300'
-                          : 'text-white'
+                          ? fullScreenDarkMode ? 'text-emerald-200' : 'text-emerald-950'
+                          : showResult !== null
+                            ? fullScreenDarkMode ? 'text-slate-300' : 'text-slate-600'
+                            : fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
                       }`}
                       style={{
                         fontFamily: activeQuizFont.fontFamily,
@@ -4777,37 +4726,61 @@ export default function QuizPanel({
                 <motion.div
                   initial={{ scale: 0.9, opacity: 0, y: 20 }}
                   animate={{ scale: 1, opacity: 1, y: 0 }}
-                  className={`flex flex-col sm:flex-row items-center justify-between gap-6 p-6 sm:p-8 rounded-3xl border-3 shadow-2xl backdrop-blur-2xl ${
+                  className={`flex flex-col sm:flex-row items-center justify-between gap-6 p-6 sm:p-8 rounded-3xl border-2 shadow-xl ${
                     showResult === 'correct'
-                      ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100 shadow-emerald-500/20'
-                      : 'bg-red-950/90 border-red-400 text-red-100 shadow-red-500/20'
+                      ? fullScreenDarkMode
+                        ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100 shadow-emerald-500/20'
+                        : 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-emerald-500/15'
+                      : fullScreenDarkMode
+                        ? 'bg-red-950/90 border-red-400 text-red-100 shadow-red-500/20'
+                        : 'bg-red-50 border-red-400 text-red-950 shadow-red-500/15'
                   }`}
                   style={{ fontFamily: activeQuizFont.fontFamily }}
                 >
                   <div className="flex-1">
                     <div className="flex items-center gap-3 mb-2">
                       {showResult === 'correct' ? (
-                        <CheckCircle className="w-9 h-9 text-emerald-400 shrink-0" />
+                        <CheckCircle className={`w-9 h-9 shrink-0 ${fullScreenDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`} />
                       ) : (
-                        <XCircle className="w-9 h-9 text-red-400 shrink-0" />
+                        <XCircle className={`w-9 h-9 shrink-0 ${fullScreenDarkMode ? 'text-red-400' : 'text-red-600'}`} />
                       )}
-                      <h4 className="text-xl sm:text-2xl font-bold uppercase tracking-tight text-white">
+                      <h4 className={`text-xl sm:text-2xl font-bold uppercase tracking-tight ${
+                        fullScreenDarkMode
+                          ? 'text-[#FFFFFF]'
+                          : showResult === 'correct' ? 'text-emerald-950' : 'text-red-950'
+                      }`}>
                         {showResult === 'correct' ? '🎉 អស្ចារ្យណាស់! ចម្លើយត្រឹមត្រូវ (+៥ ពិន្ទុ)' : '❌ គួរឲ្យសោកស្ដាយ! មិនទាន់ត្រឹមត្រូវទេ'}
                       </h4>
                     </div>
 
                     {showResult === 'wrong' && (
-                      <div className="flex items-start gap-2 text-red-200 bg-red-900/40 p-3.5 rounded-2xl mt-3 max-w-2xl border border-red-500/30">
-                        <Info className="w-5 h-5 shrink-0 mt-0.5 text-red-300" />
+                      <div className={`flex items-start gap-2 p-3.5 rounded-2xl mt-3 max-w-2xl border ${
+                        fullScreenDarkMode
+                          ? 'text-red-100 bg-red-900/40 border-red-500/35'
+                          : 'text-red-950 bg-[#FFFFFF] border-red-200'
+                      }`}>
+                        <Info className={`w-5 h-5 shrink-0 mt-0.5 ${fullScreenDarkMode ? 'text-red-300' : 'text-red-600'}`} />
                         <p className="text-sm sm:text-base" style={{ fontWeight: activeQuizFont.optionWeight }}>
-                          ចម្លើយត្រឹមត្រូវគឺ៖ <span className="underline text-white" style={{ fontWeight: activeQuizFont.questionWeight }}><FormulaRenderer text={shuffledOptions[correctIndex] || ''} /></span>
+                          ចម្លើយត្រឹមត្រូវគឺ៖{' '}
+                          <span
+                            className={`underline ${fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'}`}
+                            style={{ fontWeight: activeQuizFont.questionWeight }}
+                          >
+                            <FormulaRenderer text={shuffledOptions[correctIndex] || ''} />
+                          </span>
                         </p>
                       </div>
                     )}
 
                     {activeCard?.question?.explanation && (
-                      <div className="mt-3 p-4 bg-white/10 border border-white/15 rounded-2xl max-w-2xl text-slate-200">
-                        <div className="text-xs font-bold uppercase text-indigo-300 mb-1 tracking-wide">
+                      <div className={`mt-3 p-4 border rounded-2xl max-w-2xl ${
+                        fullScreenDarkMode
+                          ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                          : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#111827]'
+                      }`}>
+                        <div className={`text-xs font-bold uppercase mb-1 tracking-wide ${
+                          fullScreenDarkMode ? 'text-indigo-300' : 'text-indigo-700'
+                        }`}>
                           💡 ការពន្យល់ស្ដង់ដា (Explanation)៖
                         </div>
                         <p className="text-sm sm:text-base leading-relaxed" style={{ fontWeight: activeQuizFont.optionWeight }}>
@@ -4831,10 +4804,14 @@ export default function QuizPanel({
                     <button
                       type="button"
                       onClick={handleContinue}
-                      className={`px-8 py-4 rounded-2xl font-black text-lg shadow-2xl transition-all hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-2 ${
+                      className={`px-8 py-4 rounded-2xl font-black text-lg shadow-xl transition-all hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-2 ${
                         showResult === 'correct'
-                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/40'
-                          : 'bg-white hover:bg-slate-100 text-slate-950 shadow-white/20'
+                          ? fullScreenDarkMode
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/30'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/25'
+                          : fullScreenDarkMode
+                            ? 'bg-white hover:bg-slate-100 text-slate-950 shadow-white/20'
+                            : 'bg-[#111827] hover:bg-slate-800 text-white shadow-slate-900/20'
                       }`}
                     >
                       <span>បន្តទៅទៀត (Enter)</span>
@@ -4847,17 +4824,37 @@ export default function QuizPanel({
           </div>
 
           {/* Bottom Keyboard Hint Bar */}
-          <div className="w-full max-w-5xl mx-auto flex items-center justify-between text-xs text-slate-400 border-t border-white/10 pt-3 shrink-0">
+          <div className={`w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs border-t pt-3 shrink-0 transition-colors duration-300 ${
+            fullScreenDarkMode
+              ? 'text-slate-300 border-[#334155]'
+              : 'text-slate-600 border-[#E2E8F0]'
+          }`}>
             <div className="flex items-center gap-2">
-              <span className="bg-white/10 px-2 py-0.5 rounded text-[11px] font-mono text-white">A, B, C, D</span>
+              <span className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                fullScreenDarkMode
+                  ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827] font-semibold'
+              }`}>A, B, C, D</span>
               <span>ឬ</span>
-              <span className="bg-white/10 px-2 py-0.5 rounded text-[11px] font-mono text-white">1, 2, 3, 4</span>
+              <span className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                fullScreenDarkMode
+                  ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827] font-semibold'
+              }`}>1, 2, 3, 4</span>
               <span>ដើម្បីជ្រើសរើសចម្លើយ</span>
             </div>
             <div className="flex items-center gap-3">
-              <span>ចុច <kbd className="bg-white/10 px-1.5 py-0.5 rounded text-[11px] font-mono text-white">Enter</kbd> ដើម្បីបន្ត</span>
+              <span>ចុច <kbd className={`px-1.5 py-0.5 rounded text-[11px] font-mono border ${
+                fullScreenDarkMode
+                  ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827] font-semibold'
+              }`}>Enter</kbd> ដើម្បីបន្ត</span>
               <span>•</span>
-              <span>ចុច <kbd className="bg-white/10 px-1.5 py-0.5 rounded text-[11px] font-mono text-white">Esc</kbd> ដើម្បីចាកចេញ</span>
+              <span>ចុច <kbd className={`px-1.5 py-0.5 rounded text-[11px] font-mono border ${
+                fullScreenDarkMode
+                  ? 'bg-[#1E293B] border-[#334155] text-[#FFFFFF]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827] font-semibold'
+              }`}>Esc</kbd> ដើម្បីចាកចេញ</span>
             </div>
           </div>
 
@@ -4868,57 +4865,77 @@ export default function QuizPanel({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/98 backdrop-blur-2xl p-3 sm:p-6 md:p-8 flex flex-col justify-start sm:justify-center items-center"
+                className={`fixed inset-0 z-[10000] overflow-y-auto backdrop-blur-xl p-3 sm:p-6 md:p-8 flex flex-col justify-start sm:justify-center items-center ${
+                  fullScreenDarkMode ? 'bg-[#0F172A]/95' : 'bg-white/95'
+                }`}
               >
                 <motion.div
                   initial={{ scale: 0.9, y: 20, opacity: 0 }}
                   animate={{ scale: 1, y: 0, opacity: 1 }}
                   exit={{ scale: 0.9, y: 20, opacity: 0 }}
                   transition={{ type: "spring", damping: 25, stiffness: 350 }}
-                  className="relative my-auto w-full max-w-3xl bg-linear-to-b from-slate-900 via-slate-900 to-emerald-950/95 border-2 sm:border-3 border-emerald-400/80 rounded-3xl p-5 sm:p-8 text-center shadow-[0_0_80px_rgba(16,185,129,0.35)]"
+                  className={`relative my-auto w-full max-w-3xl border-2 rounded-3xl p-5 sm:p-8 text-center ${
+                    fullScreenDarkMode
+                      ? 'bg-linear-to-b from-[#1E293B] via-[#1E293B] to-emerald-950/95 border-emerald-400/80 shadow-[0_0_80px_rgba(16,185,129,0.3)]'
+                      : 'bg-[#FFFFFF] border-emerald-500 shadow-2xl shadow-emerald-500/15'
+                  }`}
                 >
                   {/* Decorative glowing backdrops */}
-                  <div className="absolute -top-24 -left-24 w-72 h-72 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
-                  <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-teal-500/15 rounded-full blur-3xl pointer-events-none" />
+                  <div className="absolute -top-24 -left-24 w-72 h-72 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+                  <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
 
                   {/* Top celebration icon */}
                   <motion.div
                     animate={{ rotate: [0, 6, -6, 0], scale: [1, 1.05, 1] }}
                     transition={{ repeat: Infinity, duration: 2.5, ease: "easeInOut" }}
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-linear-to-tr from-emerald-500 to-teal-400 p-1 shadow-xl shadow-emerald-500/40 mx-auto mb-4 flex items-center justify-center ring-4 ring-emerald-400/40"
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-linear-to-tr from-emerald-500 to-teal-400 p-1 shadow-xl shadow-emerald-500/35 mx-auto mb-4 flex items-center justify-center ring-4 ring-emerald-400/35"
                   >
                     <Trophy className="w-9 h-9 sm:w-12 sm:h-12 text-yellow-300 fill-yellow-300 drop-shadow-md" />
                   </motion.div>
 
                   {/* Heading 1: អក្សរធំៗ ចម្លើយរបស់អ្នកត្រឹមត្រូវ */}
-                  <h1 className="text-2xl sm:text-4xl md:text-5xl font-black text-emerald-400 tracking-tight drop-shadow-[0_4px_20px_rgba(16,185,129,0.5)] leading-snug">
+                  <h1 className={`text-2xl sm:text-4xl md:text-5xl font-black tracking-tight leading-snug ${
+                    fullScreenDarkMode ? 'text-emerald-400' : 'text-emerald-700'
+                  }`}>
                     ចម្លើយរបស់អ្នកត្រឹមត្រូវ
                   </h1>
 
                   {/* Heading 2: អបអរសាទរអ្នកទទួលបាន 5 ពិន្ទុ */}
-                  <div className="mt-3 sm:mt-4 inline-flex items-center gap-2 sm:gap-2.5 px-5 sm:px-7 py-2 sm:py-2.5 rounded-full bg-emerald-500/20 border border-emerald-400/80 shadow-lg shadow-emerald-500/20">
-                    <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-amber-400 fill-amber-400 shrink-0" />
-                    <span className="text-lg sm:text-2xl font-black text-white tracking-wide">
+                  <div className={`mt-3 sm:mt-4 inline-flex items-center gap-2 sm:gap-2.5 px-5 sm:px-7 py-2 sm:py-2.5 rounded-full border shadow-sm ${
+                    fullScreenDarkMode
+                      ? 'bg-emerald-500/20 border-emerald-400/80 text-[#FFFFFF]'
+                      : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                  }`}>
+                    <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-amber-500 fill-amber-400 shrink-0" />
+                    <span className="text-lg sm:text-2xl font-black tracking-wide">
                       អបអរសាទរអ្នកទទួលបាន 5 ពិន្ទុ
                     </span>
-                    <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-amber-400 fill-amber-400 shrink-0" />
+                    <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-amber-500 fill-amber-400 shrink-0" />
                   </div>
 
                   {/* Selected Student information if present */}
                   {selectedStudent && (
-                    <div className="mt-4 inline-flex items-center gap-3 px-4 py-2 rounded-2xl bg-white/10 border border-white/20 backdrop-blur-md">
+                    <div className={`mt-4 inline-flex items-center gap-3 px-4 py-2 rounded-2xl border ${
+                      fullScreenDarkMode
+                        ? 'bg-[#0F172A]/80 border-[#334155]'
+                        : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                    }`}>
                       {selectedStudent.avatarUrl ? (
                         <img
                           src={selectedStudent.avatarUrl}
                           alt={selectedStudent.name}
-                          className="w-9 h-9 rounded-xl object-cover ring-2 ring-emerald-400"
+                          className="w-9 h-9 rounded-xl object-cover ring-2 ring-emerald-500"
                         />
                       ) : (
                         <span className="text-xl">{selectedStudent.emoji || '🧑‍🎓'}</span>
                       )}
                       <div className="text-left">
-                        <div className="text-[11px] text-slate-300 font-bold">សិស្សឡើងឆ្លើយ៖</div>
-                        <div className="text-sm sm:text-base font-black text-white">{selectedStudent.name}</div>
+                        <div className={`text-[11px] font-bold ${
+                          fullScreenDarkMode ? 'text-slate-300' : 'text-slate-600'
+                        }`}>សិស្សឡើងឆ្លើយ៖</div>
+                        <div className={`text-sm sm:text-base font-black ${
+                          fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
+                        }`}>{selectedStudent.name}</div>
                       </div>
                       <span className="ml-1.5 px-2.5 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-black text-xs shadow-xs">
                         +5 ពិន្ទុ (សកម្មភាព)
@@ -4928,22 +4945,38 @@ export default function QuizPanel({
 
                   {/* Correct answer preview box */}
                   <div
-                    className="mt-4 max-w-2xl mx-auto px-4 py-3 rounded-xl bg-slate-950/80 border border-emerald-500/40 text-left"
+                    className={`mt-4 max-w-2xl mx-auto px-4 py-3 rounded-xl border text-left ${
+                      fullScreenDarkMode
+                        ? 'bg-[#0F172A] border-emerald-500/40'
+                        : 'bg-[#F8FAFC] border-emerald-300'
+                    }`}
                     style={{ fontFamily: activeQuizFont.fontFamily }}
                   >
-                    <div className="text-xs font-bold uppercase text-emerald-400 tracking-wider mb-1 flex items-center gap-1.5">
-                      <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className={`text-xs font-bold uppercase tracking-wider mb-1 flex items-center gap-1.5 ${
+                      fullScreenDarkMode ? 'text-emerald-400' : 'text-emerald-700'
+                    }`}>
+                      <CheckCircle className={`w-4 h-4 shrink-0 ${fullScreenDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`} />
                       <span>ចម្លើយត្រឹមត្រូវ (ជម្រើស {String.fromCharCode(65 + correctIndex)})៖</span>
                     </div>
                     <div
-                      className="text-sm sm:text-lg text-white leading-relaxed break-words"
+                      className={`text-sm sm:text-lg leading-relaxed break-words ${
+                        fullScreenDarkMode ? 'text-[#FFFFFF]' : 'text-[#111827]'
+                      }`}
                       style={{ fontWeight: activeQuizFont.optionWeight }}
                     >
                       <FormulaRenderer text={shuffledOptions[correctIndex] || ''} />
                     </div>
                     {activeCard?.question?.explanation && (
-                      <div className="mt-2 pt-2 border-t border-white/10 text-xs sm:text-sm text-slate-300" style={{ fontWeight: activeQuizFont.optionWeight }}>
-                        <span className="text-emerald-300 font-bold">💡 ការពន្យល់៖</span> <FormulaRenderer text={activeCard.question.explanation} />
+                      <div
+                        className={`mt-2 pt-2 border-t text-xs sm:text-sm ${
+                          fullScreenDarkMode
+                            ? 'border-[#334155] text-slate-200'
+                            : 'border-[#E2E8F0] text-slate-700'
+                        }`}
+                        style={{ fontWeight: activeQuizFont.optionWeight }}
+                      >
+                        <span className={`font-bold ${fullScreenDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>💡 ការពន្យល់៖</span>{' '}
+                        <FormulaRenderer text={activeCard.question.explanation} />
                       </div>
                     )}
                   </div>
@@ -4956,7 +4989,11 @@ export default function QuizPanel({
                         setShowCorrectFullScreenPopup(false);
                         handleContinue();
                       }}
-                      className="w-full sm:w-auto px-7 sm:px-10 py-3.5 sm:py-4 rounded-2xl bg-linear-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-base sm:text-xl shadow-xl shadow-emerald-500/40 hover:scale-105 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2.5"
+                      className={`w-full sm:w-auto px-7 sm:px-10 py-3.5 sm:py-4 rounded-2xl font-black text-base sm:text-xl shadow-xl hover:scale-105 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2.5 ${
+                        fullScreenDarkMode
+                          ? 'bg-linear-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-emerald-500/35'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/25'
+                      }`}
                     >
                       <span>យល់ព្រម / បន្តបន្ទាប់ (Enter)</span>
                       <ArrowRight className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -4964,7 +5001,11 @@ export default function QuizPanel({
                     <button
                       type="button"
                       onClick={() => setShowCorrectFullScreenPopup(false)}
-                      className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs sm:text-sm transition-all cursor-pointer"
+                      className={`w-full sm:w-auto px-5 py-3 rounded-2xl border font-bold text-xs sm:text-sm transition-all cursor-pointer ${
+                        fullScreenDarkMode
+                          ? 'bg-[#0F172A] hover:bg-slate-800 border-[#334155] text-[#FFFFFF]'
+                          : 'bg-[#F8FAFC] hover:bg-slate-100 border-[#E2E8F0] text-[#111827]'
+                      }`}
                     >
                       ពិនិត្យផ្ទាំងសំណួរឡើងវិញ
                     </button>

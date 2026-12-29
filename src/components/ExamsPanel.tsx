@@ -59,11 +59,20 @@ import { db, safeSetDoc, safeGetDoc, safeOnSnapshot } from '../lib/firebase';
 import { doc } from 'firebase/firestore';
 import { safeSetItem, safeSetJSON } from '../lib/storageUtils';
 import { getDeletedExamIds, markExamAsDeleted, unmarkExamAsDeleted } from '../lib/deletionRegistry';
+import {
+  convertFormulaTextToDocxChildren,
+  DOCX_CORRECT_ANSWER_CELL_BORDERS,
+  DOCX_CORRECT_ANSWER_CELL_MARGINS,
+  DOCX_CORRECT_ANSWER_CELL_SHADING,
+  DOCX_CORRECT_ANSWER_TEXT_COLOR,
+} from '../lib/docxMathBuilder';
+import { printWithFilename } from '../lib/printUtils';
 import { 
   Document, 
   Packer, 
   Paragraph, 
   TextRun, 
+  Math as DocxMath,
   Table, 
   TableRow, 
   TableCell, 
@@ -682,6 +691,27 @@ export default function ExamsPanel({
   const [isExpertDragging, setIsExpertDragging] = useState(false);
   const expertFileInputRef = useRef<HTMLInputElement>(null);
   const [isExpertGenerating, setIsExpertGenerating] = useState(false);
+  const [expertGenProgress, setExpertGenProgress] = useState<{ generated: number; total: number }>({ generated: 0, total: 0 });
+  const [expertDisplayPercent, setExpertDisplayPercent] = useState(0);
+
+  useEffect(() => {
+    if (!isExpertGenerating) return;
+    const total = Math.max(1, expertGenProgress.total || expertAiCount);
+    const actualGenerated = expertGenProgress.generated;
+    const nextMilestone = Math.min(total, Math.floor(actualGenerated / 20) * 20 + 20);
+    const ceilingPct =
+      actualGenerated >= total
+        ? 100
+        : nextMilestone >= total
+          ? 96
+          : Math.min(96, Math.max(8, Math.floor(((nextMilestone - 0.5) / total) * 100)));
+
+    const timer = window.setInterval(() => {
+      setExpertDisplayPercent((prev) => (prev >= ceilingPct ? prev : prev + 1));
+    }, 340);
+
+    return () => window.clearInterval(timer);
+  }, [isExpertGenerating, expertGenProgress.generated, expertGenProgress.total, expertAiCount]);
 
   // Sync default grade and subject when active exam/classroom shifts
   useEffect(() => {
@@ -836,6 +866,8 @@ export default function ExamsPanel({
     }
 
     setIsExpertGenerating(true);
+    setExpertGenProgress({ generated: 0, total: totalCountToRequest });
+    setExpertDisplayPercent(1);
     try {
       const categoryCountsParam = expertAiSectionMode === 'by_section' ? {
         choice: expertAiSectionCounts.choice,
@@ -864,9 +896,19 @@ export default function ExamsPanel({
         points: expertAiPointsPerQuestion,
         includeExplanation: expertAiIncludeExplanation,
         customInstructions: `${expertAiExamType === 'monthly' ? 'វិញ្ញាសាប្រលងប្រចាំខែ (Monthly Exam)' : 'វិញ្ញាសាប្រឡងឆមាស (Semester Exam)'}។ ${expertAiInstructions}`,
+        onProgress: (done, total) => {
+          setExpertGenProgress({ generated: done, total });
+          if (total > 0) {
+            const realPct = done >= total ? 100 : Math.min(99, Math.round((done / total) * 100));
+            setExpertDisplayPercent((prev) => Math.max(prev, realPct));
+          }
+        },
       });
       
       if (generated && generated.length > 0) {
+        setExpertGenProgress({ generated: generated.length, total: Math.max(totalCountToRequest, generated.length) });
+        setExpertDisplayPercent(100);
+        await new Promise((resolve) => window.setTimeout(resolve, 200));
         const mappedQuestions: ExamQuestion[] = generated.map((g, idx) => {
           const cat = (g.category as any) || (
             expertAiQuestionType === 'problem_solving' || expertAiQuestionType === 'stem' ? 'exercise' :
@@ -977,12 +1019,15 @@ export default function ExamsPanel({
       appToast(`កំហុសក្នុងការបង្កើត៖ ${err?.message || "សូមព្យាយាមម្ដងទៀត"}`, 'error');
     } finally {
       setIsExpertGenerating(false);
+      setExpertDisplayPercent(0);
     }
   };
 
   const handleStopExpertGenerate = () => {
     stopGenerateQuestions();
     setIsExpertGenerating(false);
+    setExpertGenProgress({ generated: 0, total: 0 });
+    setExpertDisplayPercent(0);
   };
 
   // Gemini AI state
@@ -1500,8 +1545,14 @@ export default function ExamsPanel({
     }
   };
 
+  const getExportFilenameBase = () => {
+    const safeSub = (activeSubject?.name || 'ប្រឡង').replace(/[/\\?%*:|"<>]/g, '_');
+    const safeTitle = (activeExam?.title || '').replace(/[/\\?%*:|"<>]/g, '_');
+    return safeTitle ? `វិញ្ញាសា_${safeSub}_${safeTitle}` : `វិញ្ញាសា_${safeSub}`;
+  };
+
   const triggerPrint = () => {
-    window.print();
+    printWithFilename(getExportFilenameBase());
   };
 
   const getWordPageSize = (size: string) => {
@@ -1616,7 +1667,7 @@ export default function ExamsPanel({
           const tdLeft = leftText ? `<div style="display: flex; gap: 4px;"><b>${leftLetter}.</b> <span>${stripPrefix(leftText)}</span></div>` : "";
           const tdRight = rightText ? `<div style="display: flex; gap: 4px;"><b>${rightLetter}.</b> <span>${stripPrefix(rightText)}</span></div>` : "";
           
-          const matchingAns = highlightKey ? `<span style="color: #059669; font-weight: bold; background-color: #ecfdf5; padding: 1px 6px; border: 1px solid #a7f3d0; border-radius: 4px; font-family: sans-serif;">${getMatchingAnswerForIndex(card.question, i + 1)}</span>` : ".........";
+          const matchingAns = highlightKey ? `<span style="color: #14532D; font-weight: bold; background-color: #F0FDF4; padding: 2px 8px; border: 2px solid #15803D; border-radius: 6px; font-family: sans-serif;">${getMatchingAnswerForIndex(card.question, i + 1)}</span>` : ".........";
           const tdAns = i < lhs.length ? `<b>${leftLetter} ➔ </b> ${matchingAns}` : "";
 
           rowHtml += `
@@ -1683,9 +1734,9 @@ export default function ExamsPanel({
         if (ans && highlightKey) {
           const blankRegex = /_{3,}|\.{3,}|-{3,}/g;
           if (blankRegex.test(fillBlankText)) {
-            fillBlankText = fillBlankText.replace(blankRegex, `<span style="color: #059669; font-weight: 900; background-color: #ecfdf5; padding: 2px 6px; border: 1px solid #a7f3d0; border-radius: 4px; font-family: sans-serif; display: inline-block; margin: 0 4px;">${ans}</span>`);
+            fillBlankText = fillBlankText.replace(blankRegex, `<span style="color: #14532D; font-weight: 900; background-color: #F0FDF4; padding: 2px 8px; border: 2px solid #15803D; border-radius: 6px; font-family: sans-serif; display: inline-block; margin: 0 4px;">${ans}</span>`);
           } else {
-            fillBlankText = `${fillBlankText} ➔ <span style="color: #059669; font-weight: 900; background-color: #ecfdf5; padding: 2px 6px; border: 1px solid #a7f3d0; border-radius: 4px; font-family: sans-serif; display: inline-block; margin-left: 6px;">${ans}</span>`;
+            fillBlankText = `${fillBlankText} ➔ <span style="color: #14532D; font-weight: 900; background-color: #F0FDF4; padding: 2px 8px; border: 2px solid #15803D; border-radius: 6px; font-family: sans-serif; display: inline-block; margin-left: 6px;">${ans}</span>`;
           }
         }
 
@@ -1714,8 +1765,8 @@ export default function ExamsPanel({
         if (highlightKey) {
           const modelAns = card.question.options && card.question.options[card.question.correctIndex] ? card.question.options[card.question.correctIndex] : card.question.explanation || "មិនទាន់មានចម្លើយគំរូ";
           theoryAnsHtml = `
-            <div style="margin-top: 10px; padding: 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; text-align: left; font-family: inherit;">
-              <div style="font-size: 8.5pt; font-weight: bold; color: #065f46; margin-bottom: 6px; text-transform: uppercase;">● ចម្លើយគំរូ (Model Answer)</div>
+            <div style="margin-top: 10px; padding: 12px; background-color: #F0FDF4; border: 2px solid #15803D; border-radius: 8px; text-align: left; font-family: inherit;">
+              <div style="font-size: 8.5pt; font-weight: bold; color: #14532D; margin-bottom: 6px; text-transform: uppercase;">● ចម្លើយគំរូ (Model Answer)</div>
               <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${renderFormulaToHtml(modelAns)}</div>
               ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] && card.question.explanation !== modelAns ? `
                 <div style="font-size: 8.5pt; color: #64748b; margin-top: 8px; border-top: 1px dashed #d1fae5; padding-top: 6px; font-style: italic;">
@@ -1758,8 +1809,8 @@ export default function ExamsPanel({
         if (highlightKey) {
           const modelSol = card.question.options && card.question.options[card.question.correctIndex] ? card.question.options[card.question.correctIndex] : card.question.explanation || "មិនទាន់មានដំណោះស្រាយគំរូ";
           exerciseAnsHtml = `
-            <div style="margin-top: 10px; padding: 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; text-align: left; font-family: inherit;">
-              <div style="font-size: 8.5pt; font-weight: bold; color: #065f46; margin-bottom: 6px; text-transform: uppercase;">● ដំណោះស្រាយគំរូ (Model Solution)</div>
+            <div style="margin-top: 10px; padding: 12px; background-color: #F0FDF4; border: 2px solid #15803D; border-radius: 8px; text-align: left; font-family: inherit;">
+              <div style="font-size: 8.5pt; font-weight: bold; color: #14532D; margin-bottom: 6px; text-transform: uppercase;">● ដំណោះស្រាយគំរូ (Model Solution)</div>
               <div style="font-size: 10pt; color: #1e293b; line-height: 1.6; white-space: pre-wrap;">${renderFormulaToHtml(modelSol)}</div>
               ${card.question.explanation && card.question.options && card.question.options[card.question.correctIndex] && card.question.explanation !== modelSol ? `
                 <div style="font-size: 8.5pt; color: #64748b; margin-top: 8px; border-top: 1px dashed #d1fae5; padding-top: 6px; font-style: italic;">
@@ -1900,9 +1951,12 @@ export default function ExamsPanel({
           font-size: ${bodyFontSize}pt;
         }
         .correct-highlight {
-          color: #059669;
+          color: #14532D;
           font-weight: bold;
-          background-color: #ecfdf5;
+          background-color: #F0FDF4;
+          border: 2px solid #15803D;
+          border-radius: 6px;
+          padding: 4px 8px;
         }
       </style>
     </head>
@@ -2011,9 +2065,7 @@ export default function ExamsPanel({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const safeSub = activeSubject.name.replace(/[/\\?%*:|"<>]/g, '_');
-    const safeTitle = activeExam.title.replace(/[/\\?%*:|"<>]/g, '_');
-    link.download = `ExamPaper_${safeSub}_${safeTitle}.doc`;
+    link.download = `${getExportFilenameBase()}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2089,286 +2141,34 @@ export default function ExamsPanel({
       }
     };
 
-    // Helper: Parse and convert LaTeX, Math formulas, Sub/Superscripts on-the-fly to beautiful edit-ready Docx TextRuns
+    // Helper: Convert mixed Khmer text, LaTeX, and MoEYS Physics/Math formulas into native Word OMML (<m:oMath>) Equations & TextRuns
     const convertHtmlToTextRuns = (
-      text: string, 
-      fontName: string, 
-      fontSizePt: number, 
-      bold: boolean = false, 
-      italic: boolean = false, 
-      fontColor?: string,
-      isSub: boolean = false,
-      isSup: boolean = false
-    ): TextRun[] => {
+      text: string,
+      fontName: string,
+      fontSizePt: number,
+      bold: boolean = false,
+      italic: boolean = false,
+      fontColor?: string
+    ): Array<TextRun | DocxMath> => {
       if (!text) return [];
-
-      let processed = preprocessText(text);
-
-      // Normalize ^{...} to <sup>...</sup>
-      processed = processed.replace(/\^\{([^}]*)\}/g, "<sup>$1</sup>");
-      // Normalize _{...} to <sub>...</sub>
-      processed = processed.replace(/_\{([^}]*)\}/g, "<sub>$1</sub>");
-
-      // Normalize simple ^... to <sup>...</sup>
-      processed = processed.replace(/\^([0-9a-zA-Z+\-≈=#*]+)/g, "<sup>$1</sup>");
-      // Normalize simple _... to <sub>...</sub>
-      processed = processed.replace(/_([0-9a-zA-Z\x7f-\xff]+)/g, "<sub>$1</sub>");
-
-      const runs: TextRun[] = [];
-      let index = 0;
-
-      while (index < processed.length) {
-        const subIdx = processed.indexOf("<sub>", index);
-        const supIdx = processed.indexOf("<sup>", index);
-        const fracIdx = processed.indexOf("\\frac", index);
-        const sqrtIdx = processed.indexOf("\\sqrt", index);
-
-        const candidates = [
-          { type: "sub", idx: subIdx },
-          { type: "sup", idx: supIdx },
-          { type: "frac", idx: fracIdx },
-          { type: "sqrt", idx: sqrtIdx }
-        ].filter(c => c.idx !== -1);
-
-        if (candidates.length === 0) {
-          const remainingText = processed.substring(index);
-          runs.push(new TextRun({
-            text: remainingText,
+      const children = convertFormulaTextToDocxChildren(text, {
+        khmerFont: fontName,
+        latinFont: "Times New Roman",
+        size: fontSizePt * 2,
+        bold,
+        italics: italic,
+        color: fontColor,
+      });
+      if (children.length === 0) {
+        return [
+          new TextRun({
+            text: "",
             font: fontName,
             size: fontSizePt * 2,
-            bold,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-          break;
-        }
-
-        candidates.sort((a, b) => a.idx - b.idx);
-        const nextMatch = candidates[0];
-
-        if (nextMatch.idx > index) {
-          const textBefore = processed.substring(index, nextMatch.idx);
-          runs.push(new TextRun({
-            text: textBefore,
-            font: fontName,
-            size: fontSizePt * 2,
-            bold,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-        }
-
-        index = nextMatch.idx;
-
-        if (nextMatch.type === "sub" || nextMatch.type === "sup") {
-          const isSubscript = nextMatch.type === "sub";
-          const startTag = isSubscript ? "<sub>" : "<sup>";
-          const endTag = isSubscript ? "</sub>" : "</sup>";
-          const startIdx = index + startTag.length;
-          const endIdx = processed.indexOf(endTag, startIdx);
-
-          if (endIdx === -1) {
-            runs.push(new TextRun({
-              text: startTag,
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-            index = startIdx;
-          } else {
-            const innerText = processed.substring(startIdx, endIdx);
-            const innerRuns = convertHtmlToTextRuns(
-              innerText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub || isSubscript,
-              isSup || !isSubscript
-            );
-            runs.push(...innerRuns);
-            index = endIdx + endTag.length;
-          }
-        } else if (nextMatch.type === "sqrt") {
-          let innerText = "";
-          let nextCharIdx = index + 5; // skip "\sqrt"
-          while (nextCharIdx < processed.length && /\s/.test(processed[nextCharIdx])) {
-            nextCharIdx++;
-          }
-          if (processed[nextCharIdx] === "{") {
-            let braceCount = 1;
-            let scanIdx = nextCharIdx + 1;
-            while (scanIdx < processed.length && braceCount > 0) {
-              if (processed[scanIdx] === "{") braceCount++;
-              else if (processed[scanIdx] === "}") braceCount--;
-              scanIdx++;
-            }
-            if (braceCount === 0) {
-              innerText = processed.substring(nextCharIdx + 1, scanIdx - 1);
-              index = scanIdx;
-            } else {
-              innerText = processed.substring(nextCharIdx + 1);
-              index = processed.length;
-            }
-          } else {
-            innerText = processed[nextCharIdx] || "";
-            index = nextCharIdx + 1;
-          }
-
-          runs.push(new TextRun({
-            text: "√(",
-            font: fontName,
-            size: fontSizePt * 2,
-            bold: true,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-
-          const innerRuns = convertHtmlToTextRuns(
-            innerText,
-            fontName,
-            fontSizePt,
-            bold,
-            italic,
-            fontColor,
-            isSub,
-            isSup
-          );
-          runs.push(...innerRuns);
-
-          runs.push(new TextRun({
-            text: ")",
-            font: fontName,
-            size: fontSizePt * 2,
-            bold: true,
-            italics: italic,
-            color: fontColor,
-            subScript: isSub,
-            superScript: isSup,
-          }));
-        } else if (nextMatch.type === "frac") {
-          let numText = "";
-          let denText = "";
-          let scanIdx = index + 5; // skip "\frac"
-          
-          const parseCurlyBlock = () => {
-            while (scanIdx < processed.length && /\s/.test(processed[scanIdx])) {
-              scanIdx++;
-            }
-            if (processed[scanIdx] === "{") {
-              let braceCount = 1;
-              let startBlock = scanIdx + 1;
-              scanIdx++;
-              while (scanIdx < processed.length && braceCount > 0) {
-                if (processed[scanIdx] === "{") braceCount++;
-                else if (processed[scanIdx] === "}") braceCount--;
-                scanIdx++;
-              }
-              if (braceCount === 0) {
-                return processed.substring(startBlock, scanIdx - 1);
-              }
-            }
-            return "";
-          };
-
-          numText = parseCurlyBlock();
-          denText = parseCurlyBlock();
-
-          if (numText || denText) {
-            index = scanIdx;
-            
-            runs.push(new TextRun({
-              text: "(",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-
-            const numRuns = convertHtmlToTextRuns(
-              numText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub,
-              isSup
-            );
-            runs.push(...numRuns);
-
-            runs.push(new TextRun({
-              text: " / ",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold: true,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-
-            const denRuns = convertHtmlToTextRuns(
-              denText,
-              fontName,
-              fontSizePt,
-              bold,
-              italic,
-              fontColor,
-              isSub,
-              isSup
-            );
-            runs.push(...denRuns);
-
-            runs.push(new TextRun({
-              text: ")",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-          } else {
-            runs.push(new TextRun({
-              text: "\\frac",
-              font: fontName,
-              size: fontSizePt * 2,
-              bold,
-              italics: italic,
-              color: fontColor,
-              subScript: isSub,
-              superScript: isSup,
-            }));
-            index = index + 5;
-          }
-        }
+          }),
+        ];
       }
-
-      if (runs.length === 0) {
-        runs.push(new TextRun({
-          text: "",
-          font: fontName,
-          size: fontSizePt * 2,
-        }));
-      }
-
-      return runs;
+      return children;
     };
 
     // Document Table Layout widths calculations (Summing up to 90%, leaving 10% for the Score box)
@@ -2706,7 +2506,11 @@ export default function ExamsPanel({
             const cells = [
               new TableCell({
                 width: { size: 50, type: WidthType.PERCENTAGE },
-                borders: cellBordersNone,
+                borders: isCorrect1 ? DOCX_CORRECT_ANSWER_CELL_BORDERS : cellBordersNone,
+                shading: isCorrect1 ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
+                margins: isCorrect1
+                  ? DOCX_CORRECT_ANSWER_CELL_MARGINS
+                  : { top: 60, bottom: 60, left: 100, right: 100 },
                 children: [
                    new Paragraph({
                     spacing: { before: 40, after: 40 },
@@ -2716,9 +2520,16 @@ export default function ExamsPanel({
                         font: selectedBodyFontObj.name,
                         size: bodyFontSize * 2,
                         bold: true,
-                        color: isCorrect1 ? "047857" : undefined,
+                        color: isCorrect1 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                       }),
-                      ...convertHtmlToTextRuns(opt1, selectedBodyFontObj.name, bodyFontSize, isCorrect1, false, isCorrect1 ? "047857" : undefined)
+                      ...convertHtmlToTextRuns(
+                        opt1,
+                        selectedBodyFontObj.name,
+                        bodyFontSize,
+                        isCorrect1,
+                        false,
+                        isCorrect1 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                      )
                     ]
                   })
                 ]
@@ -2729,7 +2540,11 @@ export default function ExamsPanel({
               cells.push(
                 new TableCell({
                   width: { size: 50, type: WidthType.PERCENTAGE },
-                  borders: cellBordersNone,
+                  borders: isCorrect2 ? DOCX_CORRECT_ANSWER_CELL_BORDERS : cellBordersNone,
+                  shading: isCorrect2 ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
+                  margins: isCorrect2
+                    ? DOCX_CORRECT_ANSWER_CELL_MARGINS
+                    : { top: 60, bottom: 60, left: 100, right: 100 },
                   children: [
                     new Paragraph({
                       spacing: { before: 40, after: 40 },
@@ -2739,9 +2554,16 @@ export default function ExamsPanel({
                           font: selectedBodyFontObj.name,
                           size: bodyFontSize * 2,
                           bold: true,
-                          color: isCorrect2 ? "047857" : undefined,
+                          color: isCorrect2 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                         }),
-                        ...convertHtmlToTextRuns(opt2, selectedBodyFontObj.name, bodyFontSize, isCorrect2, false, isCorrect2 ? "047857" : undefined)
+                        ...convertHtmlToTextRuns(
+                          opt2,
+                          selectedBodyFontObj.name,
+                          bodyFontSize,
+                          isCorrect2,
+                          false,
+                          isCorrect2 ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                        )
                       ]
                     })
                   ]
@@ -2766,16 +2588,25 @@ export default function ExamsPanel({
             childrenElements.push(
               new Paragraph({
                 indent: { left: 450 },
-                spacing: { before: 40, after: 40 },
+                spacing: { before: 60, after: 60 },
+                border: isCorrect ? DOCX_CORRECT_ANSWER_CELL_BORDERS : undefined,
+                shading: isCorrect ? DOCX_CORRECT_ANSWER_CELL_SHADING : undefined,
                 children: [
                   new TextRun({
                     text: `${getOptionPrefix(oIdx)}. `,
                     font: selectedBodyFontObj.name,
                     size: bodyFontSize * 2,
                     bold: true,
-                    color: isCorrect ? "047857" : undefined,
+                    color: isCorrect ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined,
                   }),
-                  ...convertHtmlToTextRuns(opt, selectedBodyFontObj.name, bodyFontSize, isCorrect, false, isCorrect ? "047857" : undefined)
+                  ...convertHtmlToTextRuns(
+                    opt,
+                    selectedBodyFontObj.name,
+                    bodyFontSize,
+                    isCorrect,
+                    false,
+                    isCorrect ? DOCX_CORRECT_ANSWER_TEXT_COLOR : undefined
+                  )
                 ]
               })
             );
@@ -3257,9 +3088,7 @@ export default function ExamsPanel({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      const safeSub = activeSubject.name.replace(/[/\\?%*:|"<>]/g, '_');
-      const safeTitle = activeExam.title.replace(/[/\\?%*:|"<>]/g, '_');
-      link.download = `ExamPaper_${safeSub}_${safeTitle}.docx`;
+      link.download = `${getExportFilenameBase()}.docx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -4017,7 +3846,7 @@ export default function ExamsPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => window.print()}
+                        onClick={triggerPrint}
                         className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 text-white text-[10px] font-black rounded-lg cursor-pointer hover:bg-emerald-700 transition-all border-none shadow-sm"
                       >
                         <Printer className="w-3.5 h-3.5" />
@@ -4164,7 +3993,7 @@ export default function ExamsPanel({
                                     return (
                                       <div key={q.id || globalIdx} className="space-y-1.5 avoid-break text-left">
                                         <div className="font-extrabold text-left text-slate-950 leading-relaxed">
-                                          <span>សំណួរទី {globalIdx}៖ {q.text}</span>
+                                          <span>សំណួរទី {globalIdx}៖ <FormulaRenderer text={q.text} /></span>
                                           <span className="text-[9px] text-slate-500 font-normal ml-1.5 font-sans">({q.points || 2} ពិន្ទុ)</span>
                                         </div>
                                         <div className={`mt-2 pl-4 grid gap-x-4 gap-y-1 text-left ${optionsLayout === 'inline' ? 'grid-cols-2' : 'grid-cols-1'}`}>
@@ -4173,14 +4002,14 @@ export default function ExamsPanel({
                                             return (
                                               <div 
                                                 key={oIdx} 
-                                                className={`flex items-start gap-1.5 py-0.5 px-1.5 rounded-md ${
+                                                className={`flex items-start gap-1.5 py-1 px-2.5 rounded-lg ${
                                                   highlightKey && isCorrectIdx 
-                                                    ? 'bg-emerald-50 text-emerald-850 font-bold border border-emerald-250/30' 
+                                                    ? 'answer-key-correct-box bg-[#F0FDF4] text-[#14532D] font-bold border-2 border-[#15803D]' 
                                                     : 'text-slate-800'
                                                 }`}
                                               >
                                                 <span className="font-black shrink-0">{getOptionPrefix(oIdx)}.</span>
-                                                <span>{opt}</span>
+                                                <span><FormulaRenderer text={opt} /></span>
                                               </div>
                                             );
                                           })}
@@ -6135,31 +5964,56 @@ export default function ExamsPanel({
                     {t('cancel') || (language === 'km' ? 'បោះបង់' : 'Cancel')}
                   </button>
 
-                  {isExpertGenerating ? (
-                    <>
-                      <div className="flex-1 sm:flex-none px-5 py-2.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 opacity-90 select-none">
-                        <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin shrink-0"></span>
-                        <span className="inline-flex items-center">
-                          <span>{language === 'km' ? 'កំពុងវិភាគ & បង្កើតសំណួរវិញ្ញាសារ' : 'Analyzing & Generating Exam Questions'}</span>
-                          <span className="inline-flex items-center ml-0.5 tracking-widest">
-                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0 }}>.</motion.span>
-                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.45 }}>.</motion.span>
-                            <motion.span animate={{ opacity: [0.15, 1, 0.15] }} transition={{ duration: 1.8, repeat: Infinity, delay: 0.9 }}>.</motion.span>
-                          </span>
-                        </span>
-                      </div>
+                  {isExpertGenerating ? (() => {
+                    const totalTarget = Math.max(1, expertGenProgress.total || expertAiCount);
+                    const safePct = Math.min(100, Math.max(1, expertDisplayPercent));
+                    const liveCount =
+                      safePct >= 100
+                        ? totalTarget
+                        : Math.max(
+                            expertGenProgress.generated,
+                            Math.min(Math.max(0, totalTarget - 1), Math.floor((safePct / 100) * totalTarget))
+                          );
 
-                      <button
-                        type="button"
-                        onClick={handleStopExpertGenerate}
-                        className="px-5 py-2.5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-rose-500/25 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all outline-none border-none shrink-0"
-                        title={language === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
-                      >
-                        <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-                        <span>{language === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
-                      </button>
-                    </>
-                  ) : (
+                    return (
+                      <>
+                        <div
+                          className="relative flex-1 sm:flex-none px-5 pt-2.5 pb-3.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 overflow-hidden isolate select-none"
+                          role="progressbar"
+                          aria-valuenow={safePct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className="absolute inset-y-0 left-0 bg-white/12 transition-[width] duration-300 ease-out pointer-events-none"
+                            style={{ width: `${safePct}%` }}
+                          />
+                          <span className="relative z-10 w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin shrink-0"></span>
+                          <span className="relative z-10 inline-flex items-center text-center">
+                            {language === 'km'
+                              ? `កំពុងវិភាគ និងបង្កើតសំណួរ... ${safePct}% (${liveCount}/${totalTarget} សំណួរ)`
+                              : `Analyzing & generating questions... ${safePct}% (${liveCount}/${totalTarget} questions)`}
+                          </span>
+                          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/25 pointer-events-none">
+                            <div
+                              className="h-full bg-gradient-to-r from-cyan-300 via-white to-amber-200 transition-[width] duration-300 ease-out shadow-[0_0_8px_rgba(255,255,255,0.75)]"
+                              style={{ width: `${safePct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleStopExpertGenerate}
+                          className="px-5 py-2.5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white rounded-2xl text-xs font-extrabold shadow-lg shadow-rose-500/25 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all outline-none border-none shrink-0"
+                          title={language === 'km' ? 'ឈប់បង្កើតសំណួរ (Stop Generate)' : 'Stop Generate'}
+                        >
+                          <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                          <span>{language === 'km' ? 'ឈប់បង្កើត (Stop)' : 'Stop Generate'}</span>
+                        </button>
+                      </>
+                    );
+                  })() : (
                     <button
                       type="button"
                       onClick={handleExpertAiGenerate}
@@ -6665,7 +6519,7 @@ export default function ExamsPanel({
 
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={triggerPrint}
                     disabled={!activeSubject || activeSubject.questions.length === 0}
                     className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs shadow-md shadow-emerald-500/10 cursor-pointer active:scale-95 transition-all"
                   >

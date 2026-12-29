@@ -82,9 +82,19 @@
         "pickedIds": { "type": "array" },
         "cards": { "type": "array" },
         "subjects": { "type": "array" },
+        "chapters": { "type": "array" },
         "activeSubjectId": { "type": "string", "maxLength": 128 },
         "activeRoomId": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "activeCardId": { "type": "string", "maxLength": 128 },
+        "activeTab": { "type": "string", "maxLength": 64 },
+        "activeCardState": { "type": "string", "enum": ["answering", "revealed"] },
+        "activeCard": { "type": "object" },
+        "autoApproveStudents": { "type": "boolean" },
+        "exams": { "type": "array" },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "isDeleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name"]
     },

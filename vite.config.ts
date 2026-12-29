@@ -213,7 +213,16 @@ export default defineConfig(() => {
       },
     },
     optimizeDeps: {
-      include: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+      include: [
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'lucide-react',
+        'motion/react',
+        'canvas-confetti',
+        'docx',
+        'katex',
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
