@@ -17,9 +17,8 @@
   html, body {
     width: 100%;
     max-width: 100%;
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-text-size-adjust: 100%;
-    touch-action: manipulation;
   }
   html, body, button, input, select, textarea, optgroup, option {
     font-family: var(--app-font-family, 'Times New Roman', 'Time New Romand', Times, 'Tinos', 'Battambang', 'Khmer OS Battambang', 'Khmer Battambang', serif);

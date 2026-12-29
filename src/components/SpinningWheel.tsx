@@ -304,7 +304,7 @@ export default function SpinningWheel({
     const drawWheel = () => {
       // clientWidth/clientHeight are invariant to CSS rotate transforms and match the inner canvas box exactly
       const measured = Math.min(wheelEl.clientWidth, wheelEl.clientHeight);
-      const cssSize = Math.max(260, Math.round(measured || 560));
+      const cssSize = Math.max(200, Math.round(measured || 340));
       const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
 
       const targetW = Math.round(cssSize * dpr);
@@ -489,14 +489,26 @@ export default function SpinningWheel({
     };
   }, [students, pickedIds, manualCalledIds, isDarkMode]);
 
+  // Allow pressing Escape to close the winner popup modal
+  useEffect(() => {
+    if (!showWinnerModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWinnerModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showWinnerModal]);
+
   const wheelSizeClass = compact
-    ? 'w-[min(88vw,350px)] sm:w-[385px] md:w-[min(36vw,440px)] lg:w-[min(38vw,470px)] aspect-square'
-    : 'w-[min(94vw,395px)] sm:w-[min(86vw,510px)] md:w-[min(56vw,calc(100dvh-185px),580px)] lg:w-[min(58vw,calc(100dvh-170px),670px)] xl:w-[min(60vw,calc(100dvh-165px),730px)] 2xl:w-[min(62vw,calc(100dvh-160px),780px)] aspect-square';
+    ? 'w-full max-w-[min(100%,calc(100vw-32px),calc(100vh-220px),440px)] aspect-square'
+    : 'w-full max-w-[min(100%,calc(100vw-32px),calc(100vh-195px),660px)] xl:max-w-[min(100%,calc(100vw-32px),calc(100vh-180px),740px)] aspect-square';
 
   return (
-    <div className="flex flex-col items-center justify-center p-1.5 sm:p-3 my-auto w-full">
+    <div className="flex flex-col items-center justify-center px-3 sm:px-5 pt-4 pb-3 my-auto w-full min-w-0">
       {/* Visual Canvas Wheel Area */}
-      <div ref={wheelContainerRef} className={`relative ${wheelSizeClass} flex items-center justify-center mb-3 sm:mb-4`}>
+      <div ref={wheelContainerRef} className={`relative ${wheelSizeClass} flex items-center justify-center mb-3 sm:mb-4 shrink-0`}>
         {/* Pointer (Static at 12 o'clock) with dynamic matched needle color */}
         <div className="absolute -top-2.5 scale-125 z-20 pointer-events-none transition-transform duration-75">
           <svg width="26" height="30" viewBox="0 0 24 28" fill="none">
@@ -653,179 +665,195 @@ export default function SpinningWheel({
         )}
       </div>
 
-      {/* Animated Winner Popup Modal */}
+      {/* Animated Winner Popup Modal (Mobile-safe scrollable + sticky close button + backdrop tap-to-close) */}
       <AnimatePresence>
         {showWinnerModal && winnerStudent && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+          <div
+            onClick={() => setShowWinnerModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
+            role="dialog"
+            aria-modal="true"
+          >
             <motion.div
-              initial={{ scale: 0.6, opacity: 0, y: 30 }}
+              initial={{ scale: 0.88, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.7, opacity: 0, y: 20 }}
-              transition={{ type: 'spring', damping: 22, stiffness: 300 }}
-              className="relative w-full max-w-sm sm:max-w-md bg-white dark:bg-slate-900 border border-indigo-500/30 dark:border-indigo-500/40 rounded-3xl p-6 sm:p-7 shadow-2xl overflow-hidden flex flex-col items-center text-center"
+              exit={{ scale: 0.9, opacity: 0, y: 16 }}
+              transition={{ type: 'spring', damping: 24, stiffness: 320 }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-sm sm:max-w-md max-h-[85dvh] bg-white dark:bg-slate-900 border border-indigo-500/30 dark:border-indigo-500/40 rounded-3xl shadow-2xl overflow-hidden flex flex-col"
             >
               {/* Background ambient glows */}
-              <div className="absolute -top-14 -left-14 w-40 h-40 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
-              <div className="absolute -bottom-14 -right-14 w-40 h-40 bg-pink-500/20 rounded-full blur-3xl pointer-events-none" />
+              <div className="absolute -top-14 -left-14 w-36 h-36 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
+              <div className="absolute -bottom-14 -right-14 w-36 h-36 bg-pink-500/15 rounded-full blur-3xl pointer-events-none" />
 
-              {/* Close Button */}
-              <button
-                onClick={() => setShowWinnerModal(false)}
-                className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer z-10"
-                title="បិទ"
+              {/* Pinned Top Header with Always-Visible Close (X) Button */}
+              <div className="sticky top-0 z-20 shrink-0 flex items-center justify-between gap-2 px-4 pt-3.5 pb-2 sm:px-6 sm:pt-4 bg-white/95 dark:bg-slate-900/95 border-b border-slate-100/80 dark:border-slate-800/80">
+                <div className="w-9 shrink-0" aria-hidden="true" />
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-[11px] sm:text-xs font-black uppercase tracking-wider border border-indigo-500/20">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+                  <span className="truncate">{t('selectedStudent')}</span>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWinnerModal(false)}
+                  className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 transition-colors cursor-pointer active:scale-95"
+                  title="បិទ"
+                  aria-label="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Smoothly Scrollable Modal Content Body */}
+              <div
+                className="flex-1 min-h-0 overflow-y-auto px-4 py-3 sm:px-6 sm:py-4 flex flex-col items-center text-center relative z-10"
+                style={{ WebkitOverflowScrolling: 'touch' }}
               >
-                <X className="w-5 h-5" />
-              </button>
-
-              {/* Header Badge */}
-              <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-xs font-black uppercase tracking-wider mb-4 border border-indigo-500/20">
-                <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                <span>{t('selectedStudent')}</span>
-                <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-              </div>
-
-              {/* Profile / Emoji Toggle Tap */}
-              <div className="flex items-center justify-center gap-1.5 mb-2 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-full border border-slate-200 dark:border-slate-700 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setDisplayMode('profile')}
-                  className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
-                    displayMode === 'profile'
-                      ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
-                  }`}
-                >
-                  Profile
-                </button>
-                <span className="text-slate-400 font-bold">/</span>
-                <button
-                  type="button"
-                  onClick={() => setDisplayMode('emoji')}
-                  className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
-                    displayMode === 'emoji'
-                      ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
-                  }`}
-                >
-                  Emoji
-                </button>
-              </div>
-
-              {/* Profile Photo OR Animated Emoji */}
-              <div className="relative my-2">
-                {displayMode === 'profile' && winnerStudent.avatarUrl ? (
-                  <div className="relative">
-                    <img
-                      src={winnerStudent.avatarUrl}
-                      alt={winnerStudent.name}
-                      className="w-28 h-28 sm:w-32 sm:h-32 rounded-3xl object-cover ring-4 ring-indigo-500 shadow-2xl mx-auto"
-                    />
-                    <div className="absolute -bottom-2 -right-2 bg-amber-400 text-slate-950 p-1.5 rounded-xl shadow-lg">
-                      <Sparkles className="w-4 h-4 fill-slate-950" />
-                    </div>
-                  </div>
-                ) : (
-                  <motion.div
-                    animate={{ scale: [1, 1.12, 1], rotate: [0, -6, 6, 0] }}
-                    transition={{ repeat: Infinity, duration: 2.5, ease: "easeInOut" }}
-                    className="w-28 h-28 sm:w-32 sm:h-32 rounded-3xl bg-linear-to-tr from-indigo-500/15 via-purple-500/20 to-pink-500/15 dark:from-indigo-500/25 dark:to-purple-500/25 ring-4 ring-indigo-500/30 flex items-center justify-center text-6xl sm:text-7xl shadow-2xl select-none mx-auto"
+                {/* Profile / Emoji Toggle Tap */}
+                <div className="flex items-center justify-center gap-1.5 mb-2.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-full border border-slate-200 dark:border-slate-700 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setDisplayMode('profile')}
+                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                      displayMode === 'profile'
+                        ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
+                    }`}
                   >
-                    {winnerStudent.emoji || randomEmoji}
-                  </motion.div>
-                )}
-              </div>
+                    Profile
+                  </button>
+                  <span className="text-slate-400 font-bold">/</span>
+                  <button
+                    type="button"
+                    onClick={() => setDisplayMode('emoji')}
+                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                      displayMode === 'emoji'
+                        ? 'text-rose-600 dark:text-rose-400 font-black bg-white dark:bg-slate-900 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800'
+                    }`}
+                  >
+                    Emoji
+                  </button>
+                </div>
 
-              {/* Student Name */}
-              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-4">
-                {cleanDisplayStudentName(winnerStudent.name).name || winnerStudent.name}
-              </h2>
-
-              {/* Badges / Sub info */}
-              <div className="flex items-center gap-2 mt-2">
-                {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) && (
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                    (cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី'
-                      ? 'bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-500/20'
-                      : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                  }`}>
-                    {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី' ? t('female') : t('male')}
-                  </span>
-                )}
-                {winnerStudent.studentId && (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    ID: {winnerStudent.studentId}
-                  </span>
-                )}
-              </div>
-
-              <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-2">
-                🎉 {language === 'km' ? 'បានជ្រើសរើសជាសិស្សឡើងឆ្លើយសំណួរ' : 'Chosen to answer the question'} 🎉
-              </p>
-
-              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold mt-2.5 shadow-2xs">
-                <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                <span>{language === 'km' ? 'សិស្សនឹងទទួលបាន 5 ពិន្ទុសកម្មភាព នៅពេលឆ្លើយសំណួរត្រូវ' : 'Student will receive 5 activity points for answering correctly'}</span>
-              </div>
-
-              {/* Quick Score Adjustment Bar in Winner Card */}
-              {(() => {
-                const dateSlot = getCurrentDateScoreSlot();
-                const latestStudent = students.find(s => s.id === winnerStudent.id) || winnerStudent;
-                const { activityScore } = getStudentCurrentWeekActivityScore(latestStudent);
-
-                return (
-                  <div className="w-full mt-3 p-2.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-col items-center gap-1.5">
-                    <div className="flex items-center justify-between w-full text-xs font-bold text-slate-700 dark:text-slate-300 px-1">
-                      <span className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1">
-                        <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                        <span>{language === 'km' ? `សកម្មភាព ${dateSlot.weekLabel} (ខែ${dateSlot.month})` : `Activity ${dateSlot.weekLabel} (M${dateSlot.month})`}</span>
-                      </span>
-                      <span className="text-xs font-black text-amber-900 dark:text-amber-200">
-                        {activityScore} {t('points')}
-                      </span>
+                {/* Profile Photo OR Animated Emoji */}
+                <div className="relative my-1.5">
+                  {displayMode === 'profile' && winnerStudent.avatarUrl ? (
+                    <div className="relative">
+                      <img
+                        src={winnerStudent.avatarUrl}
+                        alt={winnerStudent.name}
+                        className="w-20 h-20 sm:w-28 sm:h-28 rounded-3xl object-cover ring-4 ring-indigo-500 shadow-xl mx-auto"
+                      />
+                      <div className="absolute -bottom-1.5 -right-1.5 bg-amber-400 text-slate-950 p-1.5 rounded-xl shadow-md">
+                        <Sparkles className="w-3.5 h-3.5 fill-slate-950" />
+                      </div>
                     </div>
+                  ) : (
+                    <motion.div
+                      animate={{ scale: [1, 1.08, 1], rotate: [0, -5, 5, 0] }}
+                      transition={{ repeat: Infinity, duration: 2.5, ease: "easeInOut" }}
+                      className="w-20 h-20 sm:w-28 sm:h-28 rounded-3xl bg-linear-to-tr from-indigo-500/15 via-purple-500/20 to-pink-500/15 dark:from-indigo-500/25 dark:to-purple-500/25 ring-4 ring-indigo-500/30 flex items-center justify-center text-5xl sm:text-6xl shadow-xl select-none mx-auto"
+                    >
+                      {winnerStudent.emoji || randomEmoji}
+                    </motion.div>
+                  )}
+                </div>
 
-                    <div className="flex items-center gap-1.5 w-full justify-center flex-wrap">
-                      <span className="text-[10px] font-bold text-slate-400">{language === 'km' ? 'កែពិន្ទុ៖' : 'Score:'}</span>
-                      {[1, 2, 3, 5].map((pts) => (
+                {/* Student Name */}
+                <h2 className="text-xl sm:text-3xl font-black text-slate-900 dark:text-white mt-2.5 sm:mt-3.5 leading-snug">
+                  {cleanDisplayStudentName(winnerStudent.name).name || winnerStudent.name}
+                </h2>
+
+                {/* Badges / Sub info */}
+                <div className="flex items-center justify-center flex-wrap gap-2 mt-1.5">
+                  {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) && (
+                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                      (cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី'
+                        ? 'bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-500/20'
+                        : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
+                    }`}>
+                      {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី' ? t('female') : t('male')}
+                    </span>
+                  )}
+                  {winnerStudent.studentId && (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                      ID: {winnerStudent.studentId}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-xs sm:text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-2">
+                  🎉 {language === 'km' ? 'បានជ្រើសរើសជាសិស្សឡើងឆ្លើយសំណួរ' : 'Chosen to answer the question'} 🎉
+                </p>
+
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] sm:text-xs font-semibold mt-2 shadow-2xs leading-relaxed">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+                  <span>{language === 'km' ? 'សិស្សនឹងទទួលបាន 5 ពិន្ទុសកម្មភាព នៅពេលឆ្លើយសំណួរត្រូវ' : 'Student will receive 5 activity points for answering correctly'}</span>
+                </div>
+
+                {/* Quick Score Adjustment Bar in Winner Card */}
+                {(() => {
+                  const dateSlot = getCurrentDateScoreSlot();
+                  const latestStudent = students.find(s => s.id === winnerStudent.id) || winnerStudent;
+                  const { activityScore } = getStudentCurrentWeekActivityScore(latestStudent);
+
+                  return (
+                    <div className="w-full mt-3 p-2.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-col items-center gap-1.5">
+                      <div className="flex items-center justify-between w-full text-xs font-bold text-slate-700 dark:text-slate-300 px-1">
+                        <span className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                          <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
+                          <span>{language === 'km' ? `សកម្មភាព ${dateSlot.weekLabel} (ខែ${dateSlot.month})` : `Activity ${dateSlot.weekLabel} (M${dateSlot.month})`}</span>
+                        </span>
+                        <span className="text-xs font-black text-amber-900 dark:text-amber-200">
+                          {activityScore} {t('points')}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 w-full justify-center flex-wrap">
+                        <span className="text-[10px] font-bold text-slate-400">{language === 'km' ? 'កែពិន្ទុ៖' : 'Score:'}</span>
+                        {[1, 2, 3, 5].map((pts) => (
+                          <button
+                            key={pts}
+                            type="button"
+                            onClick={() => {
+                              if (onAwardActivityPoints) {
+                                onAwardActivityPoints(winnerStudent.id, pts);
+                              }
+                            }}
+                            className="min-w-[34px] min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-black bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 transition-all cursor-pointer active:scale-95 shadow-2xs"
+                            title={`+${pts} ${t('points')}`}
+                          >
+                            +{pts}
+                          </button>
+                        ))}
                         <button
-                          key={pts}
                           type="button"
                           onClick={() => {
-                            if (onAwardActivityPoints) {
-                              onAwardActivityPoints(winnerStudent.id, pts);
+                            if (onAwardActivityPoints && activityScore > 0) {
+                              onAwardActivityPoints(winnerStudent.id, -1);
                             }
                           }}
-                          className="px-2 py-0.5 rounded-lg text-xs font-black bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 transition-all cursor-pointer active:scale-95 shadow-2xs"
-                          title={`+${pts} ${t('points')}`}
+                          disabled={activityScore <= 0}
+                          className="min-w-[34px] min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-black bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 disabled:opacity-40 transition-all cursor-pointer active:scale-95 shadow-2xs"
+                          title={`-1 ${t('points')}`}
                         >
-                          +{pts}
+                          -1
                         </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onAwardActivityPoints && activityScore > 0) {
-                            onAwardActivityPoints(winnerStudent.id, -1);
-                          }
-                        }}
-                        disabled={activityScore <= 0}
-                        className="px-2 py-0.5 rounded-lg text-xs font-black bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 disabled:opacity-40 transition-all cursor-pointer active:scale-95 shadow-2xs"
-                        title={`-1 ${t('points')}`}
-                      >
-                        -1
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })()}
+                  );
+                })()}
+              </div>
 
-              {/* Popup Bottom Control Bar */}
-              <div className="flex items-center gap-2 sm:gap-3 w-full mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+              {/* Pinned Bottom Action Control Bar (Always accessible on mobile) */}
+              <div className="shrink-0 flex items-center gap-2 sm:gap-3 w-full px-4 py-3 sm:px-6 sm:py-3.5 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 relative z-10">
                 {/* Reset */}
                 <button
+                  type="button"
                   onClick={handleResetPicked}
-                  className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-2xl font-bold text-xs hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer active:scale-95"
+                  className="flex-1 min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-2xl font-bold text-xs hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer active:scale-95"
                   title="Reset"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
@@ -834,8 +862,9 @@ export default function SpinningWheel({
 
                 {/* Re-pick */}
                 <button
+                  type="button"
                   onClick={handleRepick}
-                  className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-2xl font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-all cursor-pointer shadow-2xs active:scale-95"
+                  className="flex-1 min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-2xl font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-all cursor-pointer shadow-2xs active:scale-95"
                   title="Re-pick"
                 >
                   <Shuffle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -844,8 +873,9 @@ export default function SpinningWheel({
 
                 {/* Call Next */}
                 <button
+                  type="button"
                   onClick={handleCallNext}
-                  className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-xs transition-all cursor-pointer shadow-md shadow-indigo-500/25 active:scale-95 whitespace-nowrap"
+                  className="flex-1 min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-xs transition-all cursor-pointer shadow-md shadow-indigo-500/25 active:scale-95 whitespace-nowrap"
                   title={t('callNext')}
                 >
                   <Play className="w-3.5 h-3.5 fill-white shrink-0" />

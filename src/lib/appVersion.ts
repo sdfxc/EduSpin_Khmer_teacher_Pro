@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.1.3';
+export const APP_VERSION = '3.1.4';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-28';
 
@@ -12,6 +12,22 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.1.4',
+    date: '2026-12-28',
+    titleKm: 'កែសម្រួលការពង្រីក-បង្រួម (Pinch-to-Zoom) កងបង្វិលលើ iPad និងផ្ទាំងលទ្ធផលលើទូរស័ព្ទ',
+    titleEn: 'Pinch-to-Zoom, Responsive iPad Wheel Fit & Scrollable Mobile Winner Modal',
+    changesKm: [
+      'បើកដំណើរការការពង្រីក-បង្រួមដោយម្រាមដៃពីរ (Pinch-to-Zoom) លើគ្រប់ឧបករណ៍ iPhone, Android, iPad និងកុំព្យូទ័រ',
+      'កែសម្រួលទំហំកងបង្វិលឱ្យសមស្របពេញលេញលើអេក្រង់ iPad ដោយមិនដាច់គែមឈ្មោះសិស្សខាងក្រៅ',
+      'បន្ថែមការអូសចុះឡើង (max-height 85dvh) ប៊ូតុងបិទ (X) ជាប់ផ្នែកខាងលើ និងចុចផ្ទៃខាងក្រៅដើម្បីបិទផ្ទាំងលទ្ធផលលើទូរស័ព្ទ',
+    ],
+    changesEn: [
+      'Enabled native two-finger pinch-to-zoom across iPhone, Android, iPad, and laptops',
+      'Constrained the spinning wheel strictly to its parent flex column and viewport height so outer student names never clip on iPad',
+      'Made the winner popup modal scrollable (85dvh max-height) with a pinned top-right Close (X) button, pinned footer actions, and tap-outside-to-close on mobile',
+    ],
+  },
   {
     version: '3.1.3',
     date: '2026-12-28',
