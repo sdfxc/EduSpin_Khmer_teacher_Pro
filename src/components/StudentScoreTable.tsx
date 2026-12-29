@@ -7,10 +7,10 @@ import {
 } from 'lucide-react';
 import { Student, ClassInfo, MonthlyDetailedScore, WeeklyScoreBreakdown, QuizSubject } from '../types';
 import { getStudentMonthlyScoresForSubject, getStudentTotalScoreForSubject } from '../lib/scoreUtils';
-import * as XLSX from 'xlsx';
 import SovannaphumiLogo from './SovannaphumiLogo';
 import { GenderBadgePicker } from './GenderBadgePicker';
 import { StudentProfileModal } from './StudentProfileModal';
+import ListPaginationBar from './ListPaginationBar';
 import { useConfirm } from '../context/ConfirmContext';
 import { 
   getGoogleSheetsAccessToken,
@@ -93,6 +93,13 @@ export function StudentScoreTable({
   const [activeViewMode, setActiveViewMode] = useState<'table' | 'cards'>('table');
   const [scoreSearchQuery, setScoreSearchQuery] = useState('');
   const [selectedProfileStudent, setSelectedProfileStudent] = useState<Student | null>(null);
+  const [tablePage, setTablePage] = useState(1);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const SCORE_PAGE_SIZE = 40;
+
+  useEffect(() => {
+    setTablePage(1);
+  }, [scoreSearchQuery, activeClassId, selectedMonth, activeViewMode]);
   
   // Persistent sort mode (shared with Attendance and saved to localStorage)
   const [internalSortMode, setInternalSortMode] = useState<SortMode>(() => {
@@ -537,8 +544,9 @@ export function StudentScoreTable({
   const topStudent = processedStudents.find(s => calculateStudentMonthTotal(s, selectedMonth) === highestScore && highestScore > 0);
 
   // Export Official Excel matching the revised format with ID, 2 Total columns, Average, and Ranking
-  const handleExportOfficialExcel = () => {
+  const handleExportOfficialExcel = async () => {
     if (students.length === 0) return;
+    const XLSX = await import('xlsx');
 
     // Header rows matching the official Khmer layout
     const wsData: any[][] = [
@@ -1279,7 +1287,15 @@ export function StudentScoreTable({
 
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {processedStudents.length > 0 ? (
-                  processedStudents.map((student, idx) => {
+                  (() => {
+                    const totalScorePages = Math.max(1, Math.ceil(processedStudents.length / SCORE_PAGE_SIZE));
+                    const safeScorePage = Math.min(tablePage, totalScorePages);
+                    const scoreOffset = showAllRows ? 0 : (safeScorePage - 1) * SCORE_PAGE_SIZE;
+                    const visibleScoreStudents = showAllRows
+                      ? processedStudents
+                      : processedStudents.slice(scoreOffset, scoreOffset + SCORE_PAGE_SIZE);
+                    return visibleScoreStudents.map((student, localIdx) => {
+                    const idx = scoreOffset + localIdx;
                     const monthScores = getStudentMonthlyScoresForSubject(student, activeSubjectId || undefined);
                     const monthData = monthScores?.[selectedMonth] || {};
                     const subTotalNoExam = calculateSubTotalNoExam(student, selectedMonth);
@@ -1677,7 +1693,8 @@ export function StudentScoreTable({
                         </td>
                       </tr>
                     );
-                  })
+                  });
+                  })()
                 ) : (
                   <tr>
                     <td colSpan={24} className="p-8 text-center text-slate-400">
@@ -1688,15 +1705,36 @@ export function StudentScoreTable({
               </tbody>
             </table>
           </div>
+          <div className="px-3 pb-3">
+            <ListPaginationBar
+              totalItems={processedStudents.length}
+              page={Math.min(tablePage, Math.max(1, Math.ceil(processedStudents.length / SCORE_PAGE_SIZE)))}
+              pageSize={SCORE_PAGE_SIZE}
+              showAll={showAllRows}
+              onPageChange={setTablePage}
+              onToggleShowAll={() => setShowAllRows((prev) => !prev)}
+              isDarkMode={isDarkMode}
+            />
+          </div>
         </div>
       )}
 
       {/* ===================== VIEW 2: CARDS & RANKING VIEW ===================== */}
       {activeViewMode === 'cards' && (
+        <div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[...processedStudents]
-            .sort((a, b) => calculateStudentMonthTotal(b, selectedMonth) - calculateStudentMonthTotal(a, selectedMonth))
-            .map((student, idx) => {
+          {(() => {
+            const rankedList = [...processedStudents].sort(
+              (a, b) => calculateStudentMonthTotal(b, selectedMonth) - calculateStudentMonthTotal(a, selectedMonth)
+            );
+            const totalCardPages = Math.max(1, Math.ceil(rankedList.length / SCORE_PAGE_SIZE));
+            const safeCardPage = Math.min(tablePage, totalCardPages);
+            const cardOffset = showAllRows ? 0 : (safeCardPage - 1) * SCORE_PAGE_SIZE;
+            const visibleCards = showAllRows
+              ? rankedList
+              : rankedList.slice(cardOffset, cardOffset + SCORE_PAGE_SIZE);
+            return visibleCards.map((student, localIdx) => {
+              const idx = cardOffset + localIdx;
               const currentScore = calculateStudentMonthTotal(student, selectedMonth);
               const subTotalNoExam = calculateSubTotalNoExam(student, selectedMonth);
               const averageScore = calculateStudentMonthAverage(student, selectedMonth);
@@ -1887,7 +1925,18 @@ export function StudentScoreTable({
                   </div>
                 </div>
               );
-            })}
+            });
+          })()}
+        </div>
+        <ListPaginationBar
+          totalItems={processedStudents.length}
+          page={Math.min(tablePage, Math.max(1, Math.ceil(processedStudents.length / SCORE_PAGE_SIZE)))}
+          pageSize={SCORE_PAGE_SIZE}
+          showAll={showAllRows}
+          onPageChange={setTablePage}
+          onToggleShowAll={() => setShowAllRows((prev) => !prev)}
+          isDarkMode={isDarkMode}
+        />
         </div>
       )}
 

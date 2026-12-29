@@ -3,24 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, LayoutGrid, RotateCcw, RefreshCw, User, LogIn, LogOut, Plus, Moon, Sun, Trash2, GraduationCap, Compass, Users as UsersIcon, UserCog, Check, Cloud, Loader2, Pencil, ChevronLeft, ChevronRight, ChevronDown, GripVertical, Camera, Pin, PinOff, Maximize, Minimize, Volume2, VolumeX, Database, Keyboard, HelpCircle, Settings, Dices, Flag, Menu } from 'lucide-react';
-import StudentPanel from './components/StudentPanel';
-import QuizPanel from './components/QuizPanel';
-import LessonModal from './components/LessonModal';
-import TeacherAuthModal from './components/TeacherAuthModal';
-import { TeacherProfileModal } from './components/TeacherProfileModal';
-import { BackupRestoreModal } from './components/BackupRestoreModal';
-import { SettingsMenuDrawer } from './components/SettingsMenuDrawer';
-import { GlassLiquidOverlay } from './components/GlassLiquidCapsule';
-import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { AppLanguage, getSavedLanguage, saveLanguage, t } from './lib/translations';
 import { isSoundEnabled, setSoundEnabled, playChimeSound } from './lib/soundUtils';
-import SpinningWheel from './components/SpinningWheel';
-import GroupDivider from './components/GroupDivider';
-import StopwatchPanel from './components/StopwatchPanel';
-import StudentManager from './components/StudentManager';
 import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass } from './types';
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -54,23 +41,50 @@ import {
   RealtimeAccountSyncHandle,
 } from './lib/realtimeAccountSync';
 import { getDeletedClassIds, markClassAsDeleted, unmarkClassAsDeleted, getDeletedStudentIds, markStudentAsDeleted } from './lib/deletionRegistry';
-import StudentPlayView from './components/StudentPlayView';
-import StudentLobby from './components/StudentLobby';
-import DuckRaceGame from './components/DuckRaceGame';
-import RandomNamePickers from './components/RandomNamePickers';
-import RaceTimersGame from './components/RaceTimersGame';
-import ExamsPanel from './components/ExamsPanel';
 import SovannaphumiLogo from './components/SovannaphumiLogo';
 import { useConfirm } from './context/ConfirmContext.tsx';
 import { appToast } from './lib/toast';
-import { ClassModal } from './components/ClassModal';
-import SmartNotesApp from './components/smart-notes/SmartNotesApp';
-import LessonsPanel from './components/lessons/LessonsPanel';
-import GoogleSheetsSyncModal from './components/GoogleSheetsSyncModal';
 import SidebarNavigation from './components/SidebarNavigation';
-import AdminAccountsModal from './components/AdminAccountsModal';
 import { BookOpen, FileSpreadsheet } from 'lucide-react';
 import { addActivityPointsToStudent, setActivityScoreForStudent, addGroupWorkPointsToStudent, getCurrentDateScoreSlot } from './lib/scoreUtils';
+
+// Lazy-loaded tabs, games, and modals for fast startup on older/low-RAM phones
+const StudentPanel = lazy(() => import('./components/StudentPanel'));
+const QuizPanel = lazy(() => import('./components/QuizPanel'));
+const LessonModal = lazy(() => import('./components/LessonModal'));
+const TeacherAuthModal = lazy(() => import('./components/TeacherAuthModal'));
+const TeacherProfileModal = lazy(() => import('./components/TeacherProfileModal').then((m) => ({ default: m.TeacherProfileModal })));
+const BackupRestoreModal = lazy(() => import('./components/BackupRestoreModal').then((m) => ({ default: m.BackupRestoreModal })));
+const SettingsMenuDrawer = lazy(() => import('./components/SettingsMenuDrawer').then((m) => ({ default: m.SettingsMenuDrawer })));
+const ShortcutsHelpModal = lazy(() => import('./components/ShortcutsHelpModal').then((m) => ({ default: m.ShortcutsHelpModal })));
+const SpinningWheel = lazy(() => import('./components/SpinningWheel'));
+const GroupDivider = lazy(() => import('./components/GroupDivider'));
+const StopwatchPanel = lazy(() => import('./components/StopwatchPanel'));
+const StudentManager = lazy(() => import('./components/StudentManager'));
+const StudentPlayView = lazy(() => import('./components/StudentPlayView'));
+const StudentLobby = lazy(() => import('./components/StudentLobby'));
+const DuckRaceGame = lazy(() => import('./components/DuckRaceGame'));
+const RandomNamePickers = lazy(() => import('./components/RandomNamePickers'));
+const RaceTimersGame = lazy(() => import('./components/RaceTimersGame'));
+const ExamsPanel = lazy(() => import('./components/ExamsPanel'));
+const ClassModal = lazy(() => import('./components/ClassModal').then((m) => ({ default: m.ClassModal })));
+const SmartNotesApp = lazy(() => import('./components/smart-notes/SmartNotesApp'));
+const LessonsPanel = lazy(() => import('./components/lessons/LessonsPanel'));
+const GoogleSheetsSyncModal = lazy(() => import('./components/GoogleSheetsSyncModal'));
+const AdminAccountsModal = lazy(() => import('./components/AdminAccountsModal'));
+
+const LazyViewFallback: React.FC<{ isDarkMode?: boolean; fullScreen?: boolean }> = ({ isDarkMode = false, fullScreen = false }) => (
+  <div
+    className={`flex items-center justify-center w-full ${fullScreen ? 'min-h-screen min-h-[100dvh]' : 'flex-1 h-full min-h-[240px]'} ${
+      isDarkMode ? 'bg-[#1f1e22] text-slate-300' : 'bg-[#f4f7fb] text-slate-600'
+    }`}
+  >
+    <div className="flex flex-col items-center gap-2.5">
+      <Loader2 className="w-7 h-7 animate-spin text-[#255484] dark:text-sky-400" />
+      <span className="text-xs font-bold opacity-80">កំពុងដំណើរការ...</span>
+    </div>
+  </div>
+);
 const LEGACY_DEMO_CLASS_ID = 'class-grade-8k1';
 
 // Globally patch localStorage.setItem to gracefully handle QuotaExceededError and auto-sanitize
@@ -443,7 +457,11 @@ export default function App() {
   }, []);
 
   if (studentMode) {
-    return <StudentPlayView />;
+    return (
+      <Suspense fallback={<LazyViewFallback fullScreen />}>
+        <StudentPlayView />
+      </Suspense>
+    );
   }
 
   const { confirmAction } = useConfirm();
@@ -5019,11 +5037,6 @@ export default function App() {
     suppressNextAutoSaveRef.current = true;
 
     const safeAcc = stripSensitiveAccountFields(acc);
-    if (safeAcc.authProvider !== 'google' && safeAcc.authProvider !== 'facebook') {
-      // Ensure a stale Firebase OAuth session from an earlier visit cannot hijack this Cloud account
-      auth.signOut().catch(() => {});
-    }
-
     setCloudSessionNeedsReauth(false);
     setActiveCachedUserId(safeAcc.id);
     activeUserIdRef.current = safeAcc.id;
@@ -5065,13 +5078,15 @@ export default function App() {
 
   if (!teacher) {
     return (
-      <TeacherAuthModal
-        isOpen={true}
-        fullScreen={true}
-        onClose={() => {}}
-        onLoginSuccess={handleAuthLoginSuccess}
-        initialMode={authModalMode}
-      />
+      <Suspense fallback={<LazyViewFallback fullScreen />}>
+        <TeacherAuthModal
+          isOpen={true}
+          fullScreen={true}
+          onClose={() => {}}
+          onLoginSuccess={handleAuthLoginSuccess}
+          initialMode={authModalMode}
+        />
+      </Suspense>
     );
   }
 
@@ -5133,17 +5148,17 @@ export default function App() {
       {/* Right Main Content Column (independent scroll viewport) */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         {/* Minimal Top Header Bar */}
-        <header className={`min-h-[3.75rem] sm:min-h-[4rem] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-3 px-3 sm:px-5 lg:px-6 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
+        <header className={`min-h-[3.75rem] sm:min-h-[4rem] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-5 lg:px-6 shrink-0 z-20 border-b transition-colors w-full max-w-full ${
           isDarkMode
             ? 'bg-[#232227]/95 border-white/10'
             : 'bg-white/95 border-slate-200/90 shadow-[0_1px_4px_rgba(15,23,42,0.03)]'
         }`}>
           {/* Left Side: Mobile Hamburger + Active Page Title / Class + Quick Stats Pills */}
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setIsMobileNavOpen(true)}
-              className={`lg:hidden p-2 rounded-xl border transition-colors cursor-pointer shrink-0 ${
+              className={`lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
                 isDarkMode
                   ? 'bg-slate-800/80 border-slate-700 text-slate-100 hover:bg-slate-700'
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -5225,7 +5240,7 @@ export default function App() {
             <button
               type="button"
               onClick={toggleSound}
-              className={`p-2 rounded-xl transition-all cursor-pointer ${
+              className={`min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-2 flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 !soundOn
                   ? 'text-red-500 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50'
                   : (isDarkMode ? 'text-emerald-400 hover:bg-slate-800' : 'text-emerald-600 hover:bg-slate-100')
@@ -5233,7 +5248,7 @@ export default function App() {
               title={soundOn ? (language === 'km' ? 'បិទសំឡេងហ្គេម (គ្រាប់ចុច M)' : 'Mute Game Sound (Key M)') : (language === 'km' ? 'បើកសំឡេងហ្គេម (គ្រាប់ចុច M)' : 'Turn On Sound (Key M)')}
               aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
             >
-              {soundOn ? <Volume2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" /> : <VolumeX className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
+              {soundOn ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
             </button>
 
             <button
@@ -5381,15 +5396,12 @@ export default function App() {
               return (
                 <div
                   title={badgeConfig.tooltip}
-                  className={`inline-flex items-center gap-1.5 font-bold text-[10px] pl-2.5 pr-1.5 py-1 rounded-xl border select-none leading-none shrink-0 transition-colors ${badgeConfig.classes}`}
+                  className={`inline-flex items-center gap-1.5 font-bold text-[10px] pl-2.5 pr-1.5 py-1.5 sm:py-1 rounded-xl border select-none leading-none shrink-0 transition-colors ${badgeConfig.classes}`}
                 >
                   {effectiveSyncState === 'syncing' ? (
                     <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                   ) : effectiveSyncState === 'synced' ? (
-                    <span className="relative flex h-2 w-2 shrink-0">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                    </span>
+                    <span className="inline-flex rounded-full h-2 w-2 bg-emerald-500 shrink-0" />
                   ) : effectiveSyncState === 'offline' ? (
                     <span className="inline-flex rounded-full h-2 w-2 bg-amber-500 shrink-0" />
                   ) : (
@@ -5463,6 +5475,7 @@ export default function App() {
 
         {/* Main Workspace Viewport (scrolls independently from sidebar) */}
         <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <Suspense fallback={<LazyViewFallback isDarkMode={isDarkMode} />}>
           {activeTab === 'wheel' && (
             <div className="flex-1 flex flex-col h-full overflow-hidden">
               {/* Games Sub-Selector Bar (shown only inside Fun Games mode) */}
@@ -5887,73 +5900,90 @@ export default function App() {
             <SmartNotesApp isDarkMode={isDarkMode} />
           </div>
         )}
+          </Suspense>
       </main>
       </div>
 
-      <LessonModal
-        isOpen={isLessonModalOpen}
-        onClose={() => setIsLessonModalOpen(false)}
-        onQuestionsGenerated={handleQuestionsGenerated}
-        activeClassName={activeClass?.name}
-        activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name}
-      />
-
-      <TeacherAuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        onLoginSuccess={handleAuthLoginSuccess}
-        initialMode={authModalMode}
-      />
-
-      {teacher && (
-        <TeacherProfileModal
-          isOpen={isProfileModalOpen}
-          onClose={() => setIsProfileModalOpen(false)}
-          teacher={teacher}
-          onUpdateTeacher={(updated) => {
-            const safeUpdated = stripSensitiveAccountFields(updated);
-            setTeacher(safeUpdated);
-            saveAccountLocalSnapshot(safeUpdated.id, safeUpdated.username, safeUpdated.email);
-          }}
-          onLogout={() => {
-            setIsProfileModalOpen(false);
-            setIsLogoutModalOpen(true);
-          }}
-        />
+      {isLessonModalOpen && (
+        <Suspense fallback={null}>
+          <LessonModal
+            isOpen={isLessonModalOpen}
+            onClose={() => setIsLessonModalOpen(false)}
+            onQuestionsGenerated={handleQuestionsGenerated}
+            activeClassName={activeClass?.name}
+            activeSubjectName={subjects.find(s => s.id === activeSubjectId)?.name}
+          />
+        </Suspense>
       )}
 
-      {teacher && (
-        <AdminAccountsModal
-          isOpen={isAdminModalOpen}
-          onClose={() => setIsAdminModalOpen(false)}
-          teacher={teacher}
-          language={language}
-          isDarkMode={isDarkMode}
-          onAdminClaimed={(updated) => {
-            const safeUpdated = stripSensitiveAccountFields(updated);
-            setTeacher(safeUpdated);
-            setShowAdminButton(true);
-          }}
-          onShowToast={showToast}
-        />
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <TeacherAuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            onLoginSuccess={handleAuthLoginSuccess}
+            initialMode={authModalMode}
+          />
+        </Suspense>
       )}
 
-      <ClassModal
-        isOpen={classModalState.isOpen}
-        mode={classModalState.mode}
-        currentName={classModalState.currentName}
-        onClose={() => setClassModalState(prev => ({ ...prev, isOpen: false }))}
-        onSave={handleSaveClassModal}
-        onDelete={() => {
-          if (classModalState.classId) {
-            const cls = classes.find(c => c.id === classModalState.classId);
-            setClassModalState(prev => ({ ...prev, isOpen: false }));
-            if (cls) {
-              handleRemoveClass({ stopPropagation: () => {} } as any, cls.id, cls.name);
-            }
-          }
-        }}
-      />
+      {teacher && isProfileModalOpen && (
+        <Suspense fallback={null}>
+          <TeacherProfileModal
+            isOpen={isProfileModalOpen}
+            onClose={() => setIsProfileModalOpen(false)}
+            teacher={teacher}
+            onUpdateTeacher={(updated) => {
+              const safeUpdated = stripSensitiveAccountFields(updated);
+              setTeacher(safeUpdated);
+              saveAccountLocalSnapshot(safeUpdated.id, safeUpdated.username, safeUpdated.email);
+            }}
+            onLogout={() => {
+              setIsProfileModalOpen(false);
+              setIsLogoutModalOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {teacher && isAdminModalOpen && (
+        <Suspense fallback={null}>
+          <AdminAccountsModal
+            isOpen={isAdminModalOpen}
+            onClose={() => setIsAdminModalOpen(false)}
+            teacher={teacher}
+            language={language}
+            isDarkMode={isDarkMode}
+            onAdminClaimed={(updated) => {
+              const safeUpdated = stripSensitiveAccountFields(updated);
+              setTeacher(safeUpdated);
+              setShowAdminButton(true);
+            }}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {classModalState.isOpen && (
+        <Suspense fallback={null}>
+          <ClassModal
+            isOpen={classModalState.isOpen}
+            mode={classModalState.mode}
+            currentName={classModalState.currentName}
+            onClose={() => setClassModalState(prev => ({ ...prev, isOpen: false }))}
+            onSave={handleSaveClassModal}
+            onDelete={() => {
+              if (classModalState.classId) {
+                const cls = classes.find(c => c.id === classModalState.classId);
+                setClassModalState(prev => ({ ...prev, isOpen: false }));
+                if (cls) {
+                  handleRemoveClass({ stopPropagation: () => {} } as any, cls.id, cls.name);
+                }
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Logout Confirmation Modal */}
       <AnimatePresence>
@@ -6000,82 +6030,98 @@ export default function App() {
       </AnimatePresence>
 
       {/* iOS Settings & Menu Drawer (Slide Right-to-Left Blue Glass) */}
-      <SettingsMenuDrawer
-        isOpen={isSettingsDrawerOpen}
-        onClose={() => setIsSettingsDrawerOpen(false)}
-        isDarkMode={isDarkMode}
-        onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
-        soundOn={soundOn}
-        onToggleSound={toggleSound}
-        isFullscreen={isFullscreen}
-        onToggleFullscreen={toggleFullscreen}
-        onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
-        onOpenLessonModal={() => setIsLessonModalOpen(true)}
-        onResetAll={resetAll}
-        teacher={teacher}
-        onOpenAuth={(mode) => {
-          setAuthModalMode(mode);
-          setIsAuthModalOpen(true);
-        }}
-        onLogout={() => setIsLogoutModalOpen(true)}
-        onOpenProfile={() => setIsProfileModalOpen(true)}
-        language={language}
-        onLanguageChange={setLanguage}
-        classes={classes}
-        students={students}
-        subjects={subjects}
-        cards={cards}
-        chapters={chapters}
-        activeClassId={activeClassId}
-        onRestoreFullData={handleRestoreFullData}
-        onShowToast={showToast}
-      />
+      {isSettingsDrawerOpen && (
+        <Suspense fallback={null}>
+          <SettingsMenuDrawer
+            isOpen={isSettingsDrawerOpen}
+            onClose={() => setIsSettingsDrawerOpen(false)}
+            isDarkMode={isDarkMode}
+            onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
+            soundOn={soundOn}
+            onToggleSound={toggleSound}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
+            onOpenLessonModal={() => setIsLessonModalOpen(true)}
+            onResetAll={resetAll}
+            teacher={teacher}
+            onOpenAuth={(mode) => {
+              setAuthModalMode(mode);
+              setIsAuthModalOpen(true);
+            }}
+            onLogout={() => setIsLogoutModalOpen(true)}
+            onOpenProfile={() => setIsProfileModalOpen(true)}
+            language={language}
+            onLanguageChange={setLanguage}
+            classes={classes}
+            students={students}
+            subjects={subjects}
+            cards={cards}
+            chapters={chapters}
+            activeClassId={activeClassId}
+            onRestoreFullData={handleRestoreFullData}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
 
       {/* Backup & Restore Modal */}
-      <BackupRestoreModal
-        isOpen={isBackupModalOpen}
-        onClose={() => setIsBackupModalOpen(false)}
-        classes={classes}
-        students={students}
-        subjects={subjects}
-        cards={cards}
-        chapters={chapters}
-        activeClassId={activeClassId}
-        teacher={teacher}
-        onRestoreData={handleRestoreFullData}
-        onShowToast={showToast}
-        isDarkMode={isDarkMode}
-      />
+      {isBackupModalOpen && (
+        <Suspense fallback={null}>
+          <BackupRestoreModal
+            isOpen={isBackupModalOpen}
+            onClose={() => setIsBackupModalOpen(false)}
+            classes={classes}
+            students={students}
+            subjects={subjects}
+            cards={cards}
+            chapters={chapters}
+            activeClassId={activeClassId}
+            teacher={teacher}
+            onRestoreData={handleRestoreFullData}
+            onShowToast={showToast}
+            isDarkMode={isDarkMode}
+          />
+        </Suspense>
+      )}
 
       {/* Google Sheets Synchronization & Auto-Backup Modal */}
-      <GoogleSheetsSyncModal
-        isOpen={isGoogleSheetsModalOpen}
-        onClose={() => {
-          setIsGoogleSheetsModalOpen(false);
-          setGoogleSheetsCustomPayload(null);
-        }}
-        className={googleSheetsCustomPayload?.className || classes.find(c => c.id === activeClassId)?.name || 'ថ្នាក់រៀន'}
-        classId={googleSheetsCustomPayload?.classId || activeClassId}
-        students={googleSheetsCustomPayload?.students || currentClassStudents}
-        selectedMonth={googleSheetsCustomPayload?.selectedMonth || 'តុលា'}
-        activeSubjectName={googleSheetsCustomPayload?.subjectName || subjects.find(s => s.id === activeSubjectId)?.name || 'រូបវិទ្យា'}
-        activeSubjectId={googleSheetsCustomPayload?.subjectId || activeSubjectId}
-        attendanceMap={googleSheetsCustomPayload?.attendanceMap}
-        attendanceReasons={googleSheetsCustomPayload?.attendanceReasons}
-        attendanceDate={googleSheetsCustomPayload?.attendanceDate}
-        initialSyncScores={googleSheetsCustomPayload?.syncScores}
-        initialSyncAttendance={googleSheetsCustomPayload?.syncAttendance}
-        initialSyncStatus={googleSheetsCustomPayload?.syncStatus}
-        allClasses={classes}
-        allSubjects={subjects}
-      />
+      {isGoogleSheetsModalOpen && (
+        <Suspense fallback={null}>
+          <GoogleSheetsSyncModal
+            isOpen={isGoogleSheetsModalOpen}
+            onClose={() => {
+              setIsGoogleSheetsModalOpen(false);
+              setGoogleSheetsCustomPayload(null);
+            }}
+            className={googleSheetsCustomPayload?.className || classes.find(c => c.id === activeClassId)?.name || 'ថ្នាក់រៀន'}
+            classId={googleSheetsCustomPayload?.classId || activeClassId}
+            students={googleSheetsCustomPayload?.students || currentClassStudents}
+            selectedMonth={googleSheetsCustomPayload?.selectedMonth || 'តុលា'}
+            activeSubjectName={googleSheetsCustomPayload?.subjectName || subjects.find(s => s.id === activeSubjectId)?.name || 'រូបវិទ្យា'}
+            activeSubjectId={googleSheetsCustomPayload?.subjectId || activeSubjectId}
+            attendanceMap={googleSheetsCustomPayload?.attendanceMap}
+            attendanceReasons={googleSheetsCustomPayload?.attendanceReasons}
+            attendanceDate={googleSheetsCustomPayload?.attendanceDate}
+            initialSyncScores={googleSheetsCustomPayload?.syncScores}
+            initialSyncAttendance={googleSheetsCustomPayload?.syncAttendance}
+            initialSyncStatus={googleSheetsCustomPayload?.syncStatus}
+            allClasses={classes}
+            allSubjects={subjects}
+          />
+        </Suspense>
+      )}
 
       {/* Keyboard Shortcuts Guide Modal */}
-      <ShortcutsHelpModal
-        isOpen={isShortcutsModalOpen}
-        onClose={() => setIsShortcutsModalOpen(false)}
-        isDarkMode={isDarkMode}
-      />
+      {isShortcutsModalOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsHelpModal
+            isOpen={isShortcutsModalOpen}
+            onClose={() => setIsShortcutsModalOpen(false)}
+            isDarkMode={isDarkMode}
+          />
+        </Suspense>
+      )}
 
       {/* Floating Toast Notification */}
       <AnimatePresence>

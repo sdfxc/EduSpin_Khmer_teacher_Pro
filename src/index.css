@@ -1,16 +1,15 @@
-@import url('https://fonts.googleapis.com/css2?family=Angkor&family=Battambang:wght@400;700;900&family=Bokor&family=Content:wght@400;700&family=Fasthand&family=Hanuman:wght@400;700;900&family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=Khmer&family=Koulen&family=Moul&family=Nokora:wght@400;700&family=Odor+Mean+Chey&family=Preahvihear&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap');
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --app-font-family: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif;
+  --app-font-family: "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Kantumruy Pro", "Khmer OS Battambang", "Khmer OS Siemreap", "Khmer Battambang", "Noto Sans Khmer", serif;
 }
 
 @theme {
-  --font-sans: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif);
+  --font-sans: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Kantumruy Pro", "Khmer OS Battambang", "Khmer OS Siemreap", "Noto Sans Khmer", serif);
   --font-serif: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Moul", serif);
-  --font-battambang: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Khmer OS Battambang", "Khmer Battambang", serif);
+  --font-battambang: var(--app-font-family, "Times New Roman", "Time New Romand", Times, "Tinos", "Battambang", "Kantumruy Pro", "Khmer OS Battambang", "Khmer OS Siemreap", serif);
   --font-mono: "Times New Roman", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -27,11 +26,19 @@
   }
   body {
     @apply font-sans text-slate-900 antialiased bg-white selection:bg-indigo-500/20 selection:text-indigo-900 dark:selection:bg-indigo-500/30 dark:selection:text-indigo-200;
+    line-height: 1.55;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: none;
+  }
+
+  /* Smooth momentum touch scrolling on older iOS Safari & Android WebViews */
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
   }
 
   /* Prevent iOS Safari & Android Chrome auto-zoom when tapping form fields */
@@ -626,6 +633,41 @@ sup {
   min-height: 24px;
   width: 100%;
 }
+
+/* ============================================================
+   MOBILE / LOW-END PHONE GPU PROTECTION & ACCESSIBILITY
+   ============================================================ */
+
+/* Disable expensive GPU backdrop-filter blurs and heavy shadows on small/touch devices so older phones stay 60fps */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .backdrop-blur-2xl,
+  .backdrop-blur-xl,
+  .backdrop-blur-lg,
+  .backdrop-blur-md,
+  .backdrop-blur-sm,
+  .backdrop-blur-xs,
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .shadow-2xl {
+    box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.22) !important;
+  }
+}
+
+/* Respect user Reduced Motion preference and prevent battery drain on older devices */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 
 
 

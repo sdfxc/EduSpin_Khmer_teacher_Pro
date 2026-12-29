@@ -68,24 +68,24 @@ export const ClassModal: React.FC<ClassModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
       <div 
-        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden"
+        className="w-full max-w-md max-h-[90vh] max-h-[90dvh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500/10 dark:bg-indigo-400/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/10 dark:bg-indigo-400/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
               <GraduationCap className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 truncate">
                 {mode === 'rename' 
                   ? (language === 'km' ? 'កែប្រែ ឬលុបថ្នាក់រៀន' : 'Edit or Delete Class')
                   : (language === 'km' ? 'បង្កើតថ្នាក់រៀនថ្មី' : 'Create New Class')}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {mode === 'rename' 
                   ? (language === 'km' ? 'ផ្លាស់ប្ដូរឈ្មោះ ឬលុបថ្នាក់នេះចេញពីប្រព័ន្ធ' : 'Rename or delete this classroom')
                   : (language === 'km' ? 'បញ្ចូលឈ្មោះថ្នាក់រៀនដើម្បីចាប់ផ្ដើម' : 'Enter class name to get started')}
@@ -96,14 +96,15 @@ export const ClassModal: React.FC<ClassModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 shrink-0"
+            aria-label="Close"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4">
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
               {language === 'km' ? 'ឈ្មោះថ្នាក់រៀន' : 'Class Name'} <span className="text-red-500">*</span>

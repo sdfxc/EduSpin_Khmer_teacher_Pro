@@ -1029,12 +1029,17 @@ export default function TeacherAuthModal({
           {/* School Campus Background Photograph with Fallback Gradient */}
           <div className="absolute inset-0 bg-gradient-to-br from-[#0B1220] via-[#111C31] to-[#090F1C]" />
           {!heroImgFailed && (
-            <img
-              src="/assets/aistudio/IMG_1047_5d263395.JPG"
-              alt="School campus courtyard"
-              onError={() => setHeroImgFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
-            />
+            <picture>
+              <source srcSet="/assets/aistudio/campus_hero_opt.webp" type="image/webp" />
+              <img
+                src="/assets/aistudio/campus_hero_opt.jpg"
+                alt="School campus courtyard"
+                loading="lazy"
+                decoding="async"
+                onError={() => setHeroImgFailed(true)}
+                className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
+              />
+            </picture>
           )}
           {/* Balanced Contrast Scrim (preserves vibrant campus photo while keeping text legible) */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#080D18]/90 via-[#0B1220]/60 to-[#0B1220]/45" />

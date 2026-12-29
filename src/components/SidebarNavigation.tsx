@@ -228,7 +228,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="ml-2 p-2 rounded-xl text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+            className="ml-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0"
             aria-label="Close navigation menu"
           >
             <X className="w-5 h-5" />
@@ -511,8 +511,8 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                 }
                 if (isMobileDrawer && collapsedMode) onCloseMobile();
               }}
-              className={`w-full rounded-xl flex items-center transition-all duration-150 cursor-pointer border ${
-                collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 justify-between gap-2.5'
+              className={`w-full rounded-xl flex items-center transition-colors duration-150 cursor-pointer border ${
+                collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 min-h-[44px] justify-between gap-2.5'
               } ${
                 activeTab === 'wheel'
                   ? 'bg-white/20 border-white/30 text-white shadow-sm font-bold'
@@ -560,7 +560,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                         onSelectWheelSubTab(sub.id);
                         if (isMobileDrawer) onCloseMobile();
                       }}
-                      className={`w-full px-2.5 py-2 rounded-lg text-left flex items-center justify-between gap-2 text-[12px] transition-all cursor-pointer border ${
+                      className={`w-full px-2.5 py-2 min-h-[40px] rounded-lg text-left flex items-center justify-between gap-2 text-[12px] transition-colors cursor-pointer border ${
                         isSubActive
                           ? 'bg-white/20 border-white/25 text-white font-bold'
                           : 'border-transparent text-white/80 hover:bg-white/10 hover:text-white font-medium'
@@ -594,8 +594,8 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                   onSelectTab(item.id);
                   if (isMobileDrawer) onCloseMobile();
                 }}
-                className={`w-full rounded-xl flex items-center transition-all duration-150 cursor-pointer border ${
-                  collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+                className={`w-full rounded-xl flex items-center transition-colors duration-150 cursor-pointer border ${
+                  collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 min-h-[44px] gap-3'
                 } ${
                   isActive
                     ? 'bg-white/20 border-white/30 text-white shadow-sm font-bold'
@@ -617,7 +617,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
       <div
         className={`border-t border-white/15 shrink-0 flex flex-col gap-1 ${
           collapsedMode ? 'px-2.5 py-3' : 'px-3.5 py-3'
-        }`}
+        } ${isMobileDrawer ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}
       >
         {teacher && showAdminButton && onOpenAdmin && (
           <button
@@ -668,7 +668,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
             if (isMobileDrawer) onCloseMobile();
           }}
           className={`w-full rounded-xl flex items-center text-white/85 hover:text-white hover:bg-white/10 transition-colors cursor-pointer font-medium ${
-            collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+            collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 min-h-[44px] gap-3'
           }`}
           title={language === 'km' ? 'ការកំណត់' : 'Settings'}
         >
@@ -688,7 +688,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
               if (isMobileDrawer) onCloseMobile();
             }}
             className={`w-full rounded-xl flex items-center text-white/85 hover:text-white hover:bg-red-500/25 transition-colors cursor-pointer font-medium ${
-              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 min-h-[44px] gap-3'
             }`}
             title={language === 'km' ? 'ចាកចេញ' : 'Logout'}
           >
@@ -748,11 +748,11 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
       >
         <div
           onClick={onCloseMobile}
-          className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+          className="absolute inset-0 bg-slate-950/55"
         />
         <aside
           style={sidebarGradientStyle}
-          className={`absolute inset-y-0 left-0 w-[272px] max-w-[85vw] h-full shadow-2xl transform transition-transform duration-200 ease-out ${
+          className={`absolute inset-y-0 left-0 w-[276px] max-w-[85vw] h-full shadow-xl will-change-transform transition-transform duration-200 ease-out ${
             isMobileOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >

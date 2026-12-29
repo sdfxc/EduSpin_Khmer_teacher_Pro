@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Check, Sparkles, Sigma, HelpCircle, Copy } from 'lucide-react';
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
 
 interface EquationEditorModalProps {
   isOpen: boolean;

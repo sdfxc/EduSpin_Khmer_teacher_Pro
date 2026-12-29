@@ -184,9 +184,28 @@ async function startServer() {
       distPath = localDist;
     }
 
-    app.use(express.static(distPath));
+    app.use(
+      "/assets",
+      express.static(path.join(distPath, "assets"), {
+        maxAge: "1y",
+        immutable: true,
+        etag: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: "1d",
+        etag: true,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(".html")) {
+            res.setHeader("Cache-Control", "no-cache, must-revalidate");
+          }
+        },
+      })
+    );
     app.get("*", (_req, res) => {
       const indexPath = path.join(distPath, "index.html");
+      res.setHeader("Cache-Control", "no-cache, must-revalidate");
       res.sendFile(indexPath, (err) => {
         if (err) {
           console.error("Error serving index.html:", err);

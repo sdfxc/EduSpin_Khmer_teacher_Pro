@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { ensureExtraKhmerFontsLoaded } from '../lib/extraFonts';
+ensureExtraKhmerFontsLoaded();
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Printer, 

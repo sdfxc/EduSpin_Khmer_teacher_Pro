@@ -201,8 +201,16 @@ export function connectRealtimeAccountSync(
     }
   }
 
-  const handleWakeUp = () => {
+  let lastWakeSyncAt = 0;
+  const WAKE_SYNC_COOLDOWN_MS = 15_000;
+
+  const triggerWakeSync = (bypassCooldown = false) => {
     if (disposed || document.visibilityState === "hidden") return;
+    const now = Date.now();
+    if (!bypassCooldown && now - lastWakeSyncAt < WAKE_SYNC_COOLDOWN_MS) {
+      return;
+    }
+    lastWakeSyncAt = now;
     Promise.resolve(callbacks.onReconnectOrFocus?.())
       .catch(() => {})
       .finally(() => {
@@ -210,9 +218,12 @@ export function connectRealtimeAccountSync(
       });
   };
 
-  document.addEventListener("visibilitychange", handleWakeUp);
-  window.addEventListener("focus", handleWakeUp);
-  window.addEventListener("online", handleWakeUp);
+  const handleVisibilityOrFocus = () => triggerWakeSync(false);
+  const handleOnline = () => triggerWakeSync(true);
+
+  document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+  window.addEventListener("focus", handleVisibilityOrFocus);
+  window.addEventListener("online", handleOnline);
 
   return {
     requestLatestNow: (force = false, showIndicator = false) => fetchLatest(force, showIndicator),
@@ -230,9 +241,9 @@ export function connectRealtimeAccountSync(
     disconnect: () => {
       disposed = true;
       storageMutationListeners.delete(onStorageMutated);
-      document.removeEventListener("visibilitychange", handleWakeUp);
-      window.removeEventListener("focus", handleWakeUp);
-      window.removeEventListener("online", handleWakeUp);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      window.removeEventListener("online", handleOnline);
       if (unsubMeta) {
         try {
           unsubMeta();

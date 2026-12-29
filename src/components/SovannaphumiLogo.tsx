@@ -59,6 +59,7 @@ export const SovannaphumiLogo: React.FC<SovannaphumiLogoProps> = ({
       onError={handleImgError}
       referrerPolicy="no-referrer"
       loading="eager"
+      decoding="async"
     />
   );
 };

@@ -424,7 +424,7 @@ export const SettingsMenuDrawer: React.FC<SettingsMenuDrawerProps> = ({
                                 : 'bg-gradient-to-tr from-indigo-500/15 via-sky-500/15 to-blue-500/20 text-indigo-600 border border-indigo-200/80'
                           }`}>
                             {teacher?.avatarUrl ? (
-                              <img src={teacher.avatarUrl} alt={teacher.name} className="w-full h-full object-cover" />
+                              <img src={teacher.avatarUrl} alt={teacher.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                             ) : (
                               <User className="w-5 h-5" />
                             )}

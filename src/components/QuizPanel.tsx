@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { ensureExtraKhmerFontsLoaded } from '../lib/extraFonts';
+ensureExtraKhmerFontsLoaded();
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { HelpCircle, Timer, CheckCircle, XCircle, Info, Trophy, AlertCircle, RotateCcw, BookOpen, Plus, Trash2, Layers, Folder, Edit3, Check, X, ChevronDown, Printer, Download, Sparkles, Settings, Eye, Pencil, Link as LinkIcon, Volume2, VolumeX, ArrowRight, Type } from 'lucide-react';

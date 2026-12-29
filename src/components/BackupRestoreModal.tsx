@@ -266,45 +266,47 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/65 backdrop-blur-md">
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 10 }}
+        initial={{ opacity: 0, scale: 0.96, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95 }}
-        className={`w-full max-w-lg rounded-3xl border shadow-2xl overflow-hidden flex flex-col ${
+        exit={{ opacity: 0, scale: 0.96 }}
+        className={`w-full max-w-lg max-h-[92vh] max-h-[92dvh] rounded-3xl border shadow-2xl overflow-hidden flex flex-col ${
           isDarkMode ? 'bg-[#151824] border-blue-500/30 text-white' : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
         {/* iOS Style Header */}
-        <div className={`px-6 py-4.5 border-b flex items-center justify-between ${
+        <div className={`px-4 sm:px-6 py-4 border-b flex items-center justify-between gap-2 shrink-0 ${
           isDarkMode ? 'border-blue-500/20 bg-blue-950/40' : 'border-slate-100 bg-blue-50/60'
         }`}>
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20 border border-blue-400/30">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20 border border-blue-400/30 shrink-0">
               <Database className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-base font-black flex items-center gap-2">
-                <span>{language === 'km' ? 'បម្រុងទុក និងស្ដារទិន្នន័យ ១០០%' : 'Backup & Restore Vault'}</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-black flex items-center gap-2 flex-wrap">
+                <span className="truncate">{language === 'km' ? 'បម្រុងទុក និងស្ដារទិន្នន័យ ១០០%' : 'Backup & Restore Vault'}</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 shrink-0">
                   Full Vault
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 dark:text-blue-200/70 font-medium">
+              <p className="text-xs text-slate-500 dark:text-blue-200/70 font-medium truncate">
                 {language === 'km' ? 'ប្រព័ន្ធបម្រុងទុក & ស្ដារទិន្នន័យគ្រប់គម្លៀត ១០០%' : '100% Comprehensive Backup & Restore Engine'}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            aria-label="Close"
           >
-            <X className="w-4.5 h-4.5" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6 overflow-y-auto max-h-[80vh]">
+        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-1">
           {/* Quick Metrics */}
           <div className={`p-4 rounded-2xl border ${
             isDarkMode ? 'bg-blue-950/30 border-blue-500/20' : 'bg-slate-50 border-slate-200/80'

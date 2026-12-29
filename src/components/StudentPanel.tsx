@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserPlus, RotateCw, Trophy, Trash2, Users, FileSpreadsheet, ClipboardList, Star, Camera, User, Sparkles } from 'lucide-react';
-import * as XLSX from 'xlsx';
 import confetti from 'canvas-confetti';
 import { Student, ClassInfo } from '../types';
 import { StudentQuickEditModal } from './StudentQuickEditModal';
@@ -11,6 +10,7 @@ import { recordStudentProfileInRegistry } from '../lib/studentProfileService';
 import { getCurrentDateScoreSlot, getStudentCurrentWeekActivityScore } from '../lib/scoreUtils';
 import { playTickSound, playWinnerSound } from '../lib/soundUtils';
 import { useLanguage } from '../context/LanguageContext';
+import ListPaginationBar from './ListPaginationBar';
 
 interface StudentPanelProps {
   students: Student[];
@@ -65,6 +65,19 @@ export default function StudentPanel({
   const [showQuickEditModal, setShowQuickEditModal] = useState(false);
   const [showStudentListModal, setShowStudentListModal] = useState(false);
   const [editingProfileStudent, setEditingProfileStudent] = useState<Student | null>(null);
+  const [rosterPage, setRosterPage] = useState(1);
+  const [showAllRoster, setShowAllRoster] = useState(false);
+  const ROSTER_PAGE_SIZE = 40;
+
+  useEffect(() => {
+    setRosterPage(1);
+  }, [activeClassId]);
+
+  const totalRosterPages = Math.max(1, Math.ceil(students.length / ROSTER_PAGE_SIZE));
+  const safeRosterPage = Math.min(rosterPage, totalRosterPages);
+  const visibleStudents = showAllRoster
+    ? students
+    : students.slice((safeRosterPage - 1) * ROSTER_PAGE_SIZE, safeRosterPage * ROSTER_PAGE_SIZE);
 
   // Reset picked list if students are cleared from external source
   useEffect(() => {
@@ -88,8 +101,9 @@ export default function StudentPanel({
     setShowBulkInput(false);
   };
 
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     if (students.length === 0) return;
+    const XLSX = await import('xlsx');
     
     // Prepare data
     const data = students.map(s => ({
@@ -420,11 +434,10 @@ export default function StudentPanel({
             </button>
           </div>
         ) : (
-          students.map((student) => (
-            <motion.div
-              layout
+          visibleStudents.map((student) => (
+            <div
               key={student.id}
-              className={`group flex items-center justify-between p-3 rounded-xl border transition-all ${
+              className={`group flex items-center justify-between p-3 rounded-xl border transition-colors ${
                 selectedStudent?.id === student.id 
                   ? 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 shadow-sm ring-2 ring-indigo-200 dark:ring-indigo-900' 
                   : manualCalledIds.includes(student.id)
@@ -449,6 +462,8 @@ export default function StudentPanel({
                       <img
                         src={student.avatarUrl}
                         alt={student.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover select-none transition-transform duration-200 ease-out group-hover:scale-110"
                       />
                     ) : (
@@ -539,9 +554,19 @@ export default function StudentPanel({
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-            </motion.div>
+            </div>
           ))
         )}
+        <ListPaginationBar
+          totalItems={students.length}
+          page={safeRosterPage}
+          pageSize={ROSTER_PAGE_SIZE}
+          showAll={showAllRoster}
+          onPageChange={setRosterPage}
+          onToggleShowAll={() => setShowAllRoster((prev) => !prev)}
+          isDarkMode={isDarkMode}
+          language={language}
+        />
       </div>
 
       <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">

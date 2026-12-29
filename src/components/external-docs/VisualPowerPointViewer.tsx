@@ -31,6 +31,8 @@ import { ExternalPowerPointDoc } from '../../types/externalDocs';
 import { VisualSlide } from '../../lib/pptxParser';
 import { getFileFromStorage } from '../../lib/fileStorage';
 import FormulaRenderer from '../FormulaRenderer';
+import { ensureExtraKhmerFontsLoaded } from '../../lib/extraFonts';
+ensureExtraKhmerFontsLoaded();
 
 interface VisualPowerPointViewerProps {
   doc: ExternalPowerPointDoc;

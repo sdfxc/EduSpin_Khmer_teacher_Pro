@@ -168,6 +168,44 @@ export default defineConfig(() => {
     build: {
       target: ['es2017', 'safari11'],
       cssTarget: 'safari11',
+      chunkSizeWarningLimit: 900,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/scheduler/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('node_modules/motion/') || id.includes('node_modules/framer-motion/')) {
+              return 'vendor-motion';
+            }
+            if (id.includes('node_modules/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('node_modules/xlsx/')) {
+              return 'vendor-xlsx';
+            }
+            if (id.includes('node_modules/docx/')) {
+              return 'vendor-docx';
+            }
+            if (id.includes('node_modules/pdfjs-dist/')) {
+              return 'vendor-pdf';
+            }
+            if (id.includes('node_modules/@aiden0z/pptx-renderer/')) {
+              return 'vendor-pptx';
+            }
+            if (id.includes('node_modules/jszip/')) {
+              return 'vendor-jszip';
+            }
+            if (id.includes('node_modules/katex/')) {
+              return 'vendor-katex';
+            }
+          },
+        },
+      },
     },
     resolve: {
       alias: {

@@ -552,7 +552,7 @@ export const AttendanceCategoryViews: React.FC<AttendanceCategoryViewsProps> = (
             {/* Avatar */}
             <div className="w-10 h-10 rounded-xl bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 font-black flex items-center justify-center text-sm shrink-0">
               {student.avatarUrl ? (
-                <img src={student.avatarUrl} alt="" className="w-full h-full object-cover rounded-xl" />
+                <img src={student.avatarUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover rounded-xl" />
               ) : student.emoji ? (
                 <span>{student.emoji}</span>
               ) : (

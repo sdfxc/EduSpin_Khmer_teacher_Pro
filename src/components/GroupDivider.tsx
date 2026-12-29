@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Users, Plus, Minus, Shuffle, Download, FileSpreadsheet, Award, Check, TrendingUp, Trophy, Loader2, Cloud, ClipboardList, Timer, Table, ChevronLeft, RotateCcw, Sparkles, GraduationCap } from 'lucide-react';
 import { Student, TeacherAccount, ClassInfo } from '../types';
-import * as XLSX from 'xlsx';
 import { db, handleFirestoreError, OperationType, safeSetDoc, safeGetDoc, safeOnSnapshot } from '../lib/firebase';
 import { doc } from 'firebase/firestore';
 import { StudentQuickEditModal } from './StudentQuickEditModal';
@@ -596,8 +595,9 @@ export default function GroupDivider({
   };
 
   // Export current groups and their points to styled Excel sheets
-  const exportGroupsToExcel = () => {
+  const exportGroupsToExcel = async () => {
     if (groups.length === 0) return;
+    const XLSX = await import('xlsx');
 
     // Prepared group scores rows
     const rows: any[] = [];
@@ -672,7 +672,7 @@ export default function GroupDivider({
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6">
       {/* Sub-Tabs Switcher */}
       <div className={`p-1.5 rounded-2xl border flex items-center gap-2 max-w-full overflow-x-auto no-scrollbar shadow-xs ${
         isDarkMode ? 'bg-[#272525] border-slate-800/80 shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]' : 'bg-slate-100/90 border-slate-200'

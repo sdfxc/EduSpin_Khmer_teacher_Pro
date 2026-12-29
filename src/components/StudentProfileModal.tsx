@@ -287,6 +287,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                     <img 
                       src={avatarUrl} 
                       alt={name || "Student Avatar Preview"} 
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover select-none"
                     />
                   ) : (

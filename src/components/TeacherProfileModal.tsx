@@ -557,6 +557,8 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       <img 
                         src={avatarUrl} 
                         alt="Teacher Avatar Preview" 
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover select-none"
                       />
                     ) : (
@@ -585,6 +587,8 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                         <img 
                           src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} 
                           alt={hasCustomLogo ? 'School Logo Preview' : 'MoEYS Default Logo'} 
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain select-none"
                         />
                         {!hasCustomLogo && (
@@ -867,7 +871,7 @@ export const TeacherProfileModal: React.FC<TeacherProfileModalProps> = ({
                       {isLogoRemoved ? (
                         <School className="w-4 h-4 text-slate-400" />
                       ) : (
-                        <img src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} alt="School Logo" className="w-full h-full object-contain" />
+                        <img src={schoolLogoUrl || DEFAULT_MOEYS_LOGO_URL} alt="School Logo" loading="lazy" decoding="async" className="w-full h-full object-contain" />
                       )}
                     </div>
                     <input

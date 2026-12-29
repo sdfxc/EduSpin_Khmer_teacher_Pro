@@ -8,12 +8,12 @@ import {
 } from 'lucide-react';
 import { Student, ClassInfo, TeacherAccount, isStudentInClass, QuizSubject } from '../types';
 import { KHMER_MONTHS, getStudentTotalScoreForSubject } from '../lib/scoreUtils';
-import * as XLSX from 'xlsx';
 import { StudentQuickEditModal } from './StudentQuickEditModal';
 import { StudentScoreTable, SortMode } from './StudentScoreTable';
 import { StudentProfileModal } from './StudentProfileModal';
 import { GenderBadgePicker } from './GenderBadgePicker';
 import { AttendanceCategoryViews } from './AttendanceCategoryViews';
+import ListPaginationBar from './ListPaginationBar';
 import { useConfirm } from '../context/ConfirmContext';
 import { db, doc, collection, safeSetDoc, safeOnSnapshot } from '../lib/firebase';
 import { safeSetJSON, safeSetItem } from '../lib/storageUtils';
@@ -161,7 +161,8 @@ export default function StudentManager({
     return null;
   }, [teacher]);
 
-  const handleExportAttendanceExcel = () => {
+  const handleExportAttendanceExcel = async () => {
+    const XLSX = await import('xlsx');
     const classObj = classes.find(c => c.id === currentClassIdForAttendance);
     const className = classObj ? classObj.name : 'គ្រប់ថ្នាក់';
     const subName = effectiveSubName;
@@ -198,6 +199,13 @@ export default function StudentManager({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterClassId, setFilterClassId] = useState<string>(activeClassId || 'all');
+  const [listPage, setListPage] = useState(1);
+  const [showAllStudents, setShowAllStudents] = useState(false);
+  const LIST_PAGE_SIZE = 40;
+
+  useEffect(() => {
+    setListPage(1);
+  }, [searchQuery, filterClassId, activeClassId, activeSubTab]);
   const [showQuickEditModal, setShowQuickEditModal] = useState(false);
 
   // Persistent student sort mode shared across Attendance and Score tabs ('id' | 'name')
@@ -717,8 +725,9 @@ export default function StudentManager({
   };
 
   // Handle excel export
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     if (students.length === 0) return;
+    const XLSX = await import('xlsx');
     const exportData = students.map((s, idx) => {
       const clsName = classes.find(c => c.id === (s.classId || activeClassId))?.name || 'មិនស្គាល់';
       return {
@@ -1625,10 +1634,18 @@ export default function StudentManager({
               );
             }
 
+            // Paginate large classes (> 40 students) for smooth performance on older phones
+            const totalPages = Math.max(1, Math.ceil(sortedAlphabetical.length / LIST_PAGE_SIZE));
+            const safePage = Math.min(listPage, totalPages);
+            const pageOffset = showAllStudents ? 0 : (safePage - 1) * LIST_PAGE_SIZE;
+            const paginatedAlphabetical = showAllStudents
+              ? sortedAlphabetical
+              : sortedAlphabetical.slice(pageOffset, pageOffset + LIST_PAGE_SIZE);
+
             // Split into two balanced columns: ជួរខាងឆ្វេង (1 ដល់ ពាក់កណ្ដាល), ជួរខាងស្ដាំ (ពាក់កណ្ដាល+1 ដល់ ចប់)
-            const halfCount = Math.ceil(sortedAlphabetical.length / 2);
-            const leftColStudents = sortedAlphabetical.slice(0, halfCount);
-            const rightColStudents = sortedAlphabetical.slice(halfCount);
+            const halfCount = Math.ceil(paginatedAlphabetical.length / 2);
+            const leftColStudents = paginatedAlphabetical.slice(0, halfCount);
+            const rightColStudents = paginatedAlphabetical.slice(halfCount);
 
             const renderStudentCard = (student: Student, displayIdx: number) => {
               const studentClass = classes.find(c => c.id === (student.classId || activeClassId))?.name || 'ថ្នាក់ទី៧ក';
@@ -1664,6 +1681,8 @@ export default function StudentManager({
                           <img
                             src={student.avatarUrl}
                             alt={student.name}
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover select-none transition-transform duration-200 ease-out group-hover/avatar:scale-110"
                           />
                         </div>
@@ -1760,16 +1779,27 @@ export default function StudentManager({
             };
 
             return (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                {/* ជួរខាងឆ្វេង (Left column: 1 ដល់ halfCount) */}
-                <div className="flex flex-col gap-4">
-                  {leftColStudents.map((student, idx) => renderStudentCard(student, idx + 1))}
-                </div>
+              <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                  {/* ជួរខាងឆ្វេង (Left column: 1 ដល់ halfCount) */}
+                  <div className="flex flex-col gap-4">
+                    {leftColStudents.map((student, idx) => renderStudentCard(student, pageOffset + idx + 1))}
+                  </div>
 
-                {/* ជួរខាងស្ដាំ (Right column: halfCount+1 ដល់ ចប់) */}
-                <div className="flex flex-col gap-4">
-                  {rightColStudents.map((student, idx) => renderStudentCard(student, halfCount + idx + 1))}
+                  {/* ជួរខាងស្ដាំ (Right column: halfCount+1 ដល់ ចប់) */}
+                  <div className="flex flex-col gap-4">
+                    {rightColStudents.map((student, idx) => renderStudentCard(student, pageOffset + halfCount + idx + 1))}
+                  </div>
                 </div>
+                <ListPaginationBar
+                  totalItems={sortedAlphabetical.length}
+                  page={safePage}
+                  pageSize={LIST_PAGE_SIZE}
+                  showAll={showAllStudents}
+                  onPageChange={setListPage}
+                  onToggleShowAll={() => setShowAllStudents((prev) => !prev)}
+                  isDarkMode={isDarkMode}
+                />
               </div>
             );
           })()}
@@ -2390,7 +2420,15 @@ export default function StudentManager({
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((student, index) => {
+                    (() => {
+                      const totalAttPages = Math.max(1, Math.ceil(filteredStudents.length / LIST_PAGE_SIZE));
+                      const safeAttPage = Math.min(listPage, totalAttPages);
+                      const attOffset = showAllStudents ? 0 : (safeAttPage - 1) * LIST_PAGE_SIZE;
+                      const visibleAttStudents = showAllStudents
+                        ? filteredStudents
+                        : filteredStudents.slice(attOffset, attOffset + LIST_PAGE_SIZE);
+                      return visibleAttStudents.map((student, idx) => {
+                      const index = attOffset + idx;
                       const currentStatus = currentClassAttendance[student.id] || 'present';
                       const currentReason = currentClassReasons[student.id] || '';
                       return (
@@ -2411,7 +2449,7 @@ export default function StudentManager({
                             <div className="flex items-center gap-2.5">
                               <div className="w-8 h-8 rounded-xl bg-indigo-600/10 text-indigo-600 dark:text-indigo-400 font-black flex items-center justify-center text-xs shadow-xs shrink-0">
                                 {student.avatarUrl ? (
-                                  <img src={student.avatarUrl} alt="" className="w-full h-full object-cover rounded-xl" />
+                                  <img src={student.avatarUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover rounded-xl" />
                                 ) : student.emoji ? (
                                   <span>{student.emoji}</span>
                                 ) : (
@@ -2518,10 +2556,22 @@ export default function StudentManager({
                           </td>
                         </tr>
                       );
-                    })
+                    });
+                    })()
                   )}
                 </tbody>
               </table>
+            </div>
+            <div className="px-3 pb-3">
+              <ListPaginationBar
+                totalItems={filteredStudents.length}
+                page={Math.min(listPage, Math.max(1, Math.ceil(filteredStudents.length / LIST_PAGE_SIZE)))}
+                pageSize={LIST_PAGE_SIZE}
+                showAll={showAllStudents}
+                onPageChange={setListPage}
+                onToggleShowAll={() => setShowAllStudents((prev) => !prev)}
+                isDarkMode={isDarkMode}
+              />
             </div>
           </div>
         ) : (

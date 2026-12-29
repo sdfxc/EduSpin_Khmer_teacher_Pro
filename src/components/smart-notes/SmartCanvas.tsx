@@ -21,6 +21,7 @@ import {
   distance 
 } from './canvasMath';
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import { Move, Trash2, Copy, Palette, Type, Maximize2, RotateCw } from 'lucide-react';
 
 interface SmartCanvasProps {
