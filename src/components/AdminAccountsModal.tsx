@@ -16,18 +16,28 @@ import {
   Loader2,
   AlertCircle,
   Sparkles,
+  Bell,
+  CheckCircle2,
+  Clock,
+  Pencil,
+  Mail,
 } from 'lucide-react';
 import type { TeacherAccount } from '../types';
 import {
   AdminStatusResponse,
   AdminUserSummary,
+  PasswordResetRequestItem,
   cloudAdminCreateUser,
+  cloudAdminDeleteResetRequest,
   cloudAdminDeleteUser,
   cloudAdminListUsers,
+  cloudAdminMarkResetRequestResolved,
   cloudAdminResetUserPassword,
+  cloudAdminUpdateUserAccount,
   cloudAdminUpdateUserRole,
   cloudClaimAdmin,
   cloudGetAdminStatus,
+  subscribeAdminPasswordResetRequests,
 } from '../lib/cloudAccountClient';
 
 interface AdminAccountsModalProps {
@@ -38,6 +48,7 @@ interface AdminAccountsModalProps {
   isDarkMode: boolean;
   onAdminClaimed: (updatedTeacher: TeacherAccount) => void;
   onShowToast?: (msg: string) => void;
+  initialTab?: 'list' | 'create' | 'requests';
 }
 
 function generateStrongPassword(length = 10): string {
@@ -79,6 +90,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
   isDarkMode,
   onAdminClaimed,
   onShowToast,
+  initialTab,
 }) => {
   const isKm = language === 'km';
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
@@ -89,6 +101,12 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user'>('all');
+
+  // Real-time password reset requests inbox
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequestItem[]>([]);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [requestFilter, setRequestFilter] = useState<'pending' | 'all'>('pending');
+  const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
 
   // Create teacher form
   const [fullName, setFullName] = useState('');
@@ -102,24 +120,56 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
   const [makeAdmin, setMakeAdmin] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  const [activeView, setActiveView] = useState<'create' | 'list'>('list');
+  const [activeView, setActiveView] = useState<'create' | 'list' | 'requests'>(initialTab || 'list');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // One-time credential card shown after creating/resetting a password (never persisted)
   const [issuedCredentials, setIssuedCredentials] = useState<{
     name: string;
     username: string;
-    password: string;
+    password?: string;
     copied?: boolean;
   } | null>(null);
 
-  // Inline password reset & delete confirmation
-  const [resetTarget, setResetTarget] = useState<AdminUserSummary | null>(null);
-  const [resetBusy, setResetBusy] = useState(false);
+  // Direct Edit Account / Set New Temporary Password panel (used from BOTH User List & Reset Requests Inbox)
+  const [editTarget, setEditTarget] = useState<AdminUserSummary | null>(null);
+  const [linkedRequest, setLinkedRequest] = useState<PasswordResetRequestItem | null>(null);
+  const [editSelectedAccountId, setEditSelectedAccountId] = useState<string>('');
+  const [editName, setEditName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [showEditPassword, setShowEditPassword] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [emailResetBusy, setEmailResetBusy] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
+
+  const openEditAccountPanel = useCallback(
+    (target: AdminUserSummary | null, fromRequest?: PasswordResetRequestItem | null) => {
+      setFeedback(null);
+      setDeleteTarget(null);
+      setLinkedRequest(fromRequest || null);
+      setEditTarget(target);
+      setEditSelectedAccountId(target?.id || '');
+      setEditName(target?.name || '');
+      setEditUsername(target?.username || '');
+      setEditNewPassword('');
+      setShowEditPassword(false);
+    },
+    []
+  );
+
+  const closeEditAccountPanel = useCallback(() => {
+    setEditTarget(null);
+    setLinkedRequest(null);
+    setEditSelectedAccountId('');
+    setEditName('');
+    setEditUsername('');
+    setEditNewPassword('');
+    setShowEditPassword(false);
+  }, []);
 
   const loadAdminData = useCallback(async () => {
     setLoadingStatus(true);
@@ -132,7 +182,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
       setLoadingUsers(true);
       const res = await cloudAdminListUsers();
       setLoadingUsers(false);
-      if ("error" in res) {
+      if ('error' in res) {
         setFeedback({ type: 'error', text: res.error });
       } else {
         setAccounts(res.accounts);
@@ -144,15 +194,34 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
     if (!isOpen) {
       // Clear any issued plaintext password from memory whenever modal closes
       setIssuedCredentials(null);
-      setResetTarget(null);
+      closeEditAccountPanel();
       setDeleteTarget(null);
       setPassword('');
       setFeedback(null);
       return;
     }
+    if (initialTab) setActiveView(initialTab);
     setSchoolName((prev) => prev || teacher.schoolName || '');
     loadAdminData();
-  }, [isOpen, teacher.schoolName, loadAdminData]);
+  }, [isOpen, teacher.schoolName, initialTab, loadAdminData, closeEditAccountPanel]);
+
+  // Real-time listener for Password Reset Requests (Admin-only)
+  useEffect(() => {
+    if (!isOpen || !adminStatus?.isAdmin) {
+      setResetRequests([]);
+      setPendingRequestsCount(0);
+      return;
+    }
+    const unsub = subscribeAdminPasswordResetRequests((items, pending) => {
+      setResetRequests(items);
+      setPendingRequestsCount(pending);
+    });
+    return () => {
+      try {
+        unsub();
+      } catch {}
+    };
+  }, [isOpen, adminStatus?.isAdmin]);
 
   const handleClaimAdmin = async () => {
     setClaiming(true);
@@ -218,9 +287,14 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
 
   const handleCopyCredentials = async () => {
     if (!issuedCredentials) return;
+    const pwdLine = issuedCredentials.password
+      ? isKm
+        ? `\nPassword ថ្មី៖ ${issuedCredentials.password}`
+        : `\nNew Password: ${issuedCredentials.password}`
+      : '';
     const text = isKm
-      ? `EduSpin Pro\nឈ្មោះគ្រូ៖ ${issuedCredentials.name}\nUsername៖ ${issuedCredentials.username}\nPassword៖ ${issuedCredentials.password}`
-      : `EduSpin Pro\nTeacher: ${issuedCredentials.name}\nUsername: ${issuedCredentials.username}\nPassword: ${issuedCredentials.password}`;
+      ? `EduSpin Pro\nឈ្មោះគ្រូ៖ ${issuedCredentials.name}\nUsername៖ ${issuedCredentials.username}${pwdLine}`
+      : `EduSpin Pro\nTeacher: ${issuedCredentials.name}\nUsername: ${issuedCredentials.username}${pwdLine}`;
     try {
       await navigator.clipboard.writeText(text);
       setIssuedCredentials((prev) => (prev ? { ...prev, copied: true } : null));
@@ -235,23 +309,138 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
     }
   };
 
-  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+  const findMatchingAccountForRequest = (req: PasswordResetRequestItem): AdminUserSummary | null => {
+    const cleanId = req.identifier.trim().toLowerCase().replace(/^@+/, '');
+    const cleanName = req.fullName.trim().toLowerCase();
+    if (cleanId) {
+      const exactMatch = accounts.find(
+        (a) =>
+          a.username.trim().toLowerCase() === cleanId ||
+          (a.email || '').trim().toLowerCase() === cleanId
+      );
+      if (exactMatch) return exactMatch;
+    }
+    if (cleanName) {
+      const nameMatch = accounts.find((a) => a.name.trim().toLowerCase() === cleanName);
+      if (nameMatch) return nameMatch;
+      const partialMatch = accounts.find((a) => a.name.trim().toLowerCase().includes(cleanName) || cleanName.includes(a.name.trim().toLowerCase()));
+      if (partialMatch) return partialMatch;
+    }
+    return null;
+  };
+
+  const handleSaveEditedAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTarget) return;
-    setResetBusy(true);
+    const targetId = editTarget?.id || editSelectedAccountId;
+    if (!targetId) {
+      setFeedback({
+        type: 'error',
+        text: isKm ? 'សូមជ្រើសរើសគណនីអ្នកប្រើប្រាស់ដែលត្រូវកែប្រែ!' : 'Please select a user account to update.',
+      });
+      return;
+    }
+    const pwdToApply = editNewPassword.trim();
+    if (pwdToApply && pwdToApply.length < 6) {
+      setFeedback({
+        type: 'error',
+        text: isKm ? 'ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!' : 'New password must be at least 6 characters.',
+      });
+      return;
+    }
+
+    setEditBusy(true);
     setFeedback(null);
-    const res = await cloudAdminResetUserPassword(resetTarget.id, '');
-    setResetBusy(false);
-    if ("error" in res) {
+    const res = await cloudAdminUpdateUserAccount({
+      accountId: targetId,
+      name: editName.trim(),
+      username: editUsername.trim(),
+      newPassword: pwdToApply || undefined,
+      resolveRequestId: linkedRequest?.id,
+    });
+    setEditBusy(false);
+
+    if ('error' in res) {
       setFeedback({ type: 'error', text: res.error });
       return;
     }
-    setResetTarget(null);
+
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === res.previousId || a.id === targetId ? res.account : a))
+    );
+
+    if (res.passwordChanged || editUsername.trim() !== (editTarget?.username || '')) {
+      setIssuedCredentials({
+        name: res.account.name,
+        username: res.account.username,
+        password: res.passwordChanged ? pwdToApply : undefined,
+      });
+    }
+
+    const msg = res.passwordChanged
+      ? isKm
+        ? `បានកំណត់ពាក្យសម្ងាត់ថ្មីសម្រាប់ «${res.account.name}» (@${res.account.username}) ដោយជោគជ័យ!`
+        : `Updated account & temporary password for "${res.account.name}" (@${res.account.username})!`
+      : isKm
+        ? `បានរក្សាទុកព័ត៌មានគណនី «${res.account.name}» (@${res.account.username}) ដោយជោគជ័យ!`
+        : `Saved account details for "${res.account.name}" (@${res.account.username})!`;
+
+    closeEditAccountPanel();
+    setFeedback({ type: 'success', text: msg });
+    onShowToast?.(isKm ? 'បានរក្សាទុកដោយជោគជ័យ!' : 'Saved successfully!');
+  };
+
+  const handleSendEmailResetOption = async () => {
+    if (!editTarget?.email) return;
+    setEmailResetBusy(true);
+    setFeedback(null);
+    const res = await cloudAdminResetUserPassword(editTarget.id, '');
+    setEmailResetBusy(false);
+    if ('error' in res) {
+      setFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    if (linkedRequest) {
+      await cloudAdminMarkResetRequestResolved(linkedRequest.id, {
+        resolvedTargetUid: editTarget.id,
+        resolvedUsername: editTarget.username,
+      });
+    }
+    closeEditAccountPanel();
     setFeedback({
       type: 'success',
       text: isKm
-        ? `បានផ្ញើតំណភ្ជាប់ប្ដូរលេខសម្ងាត់ទៅកាន់អ៊ីមែលរបស់ «${res.account.name}» រួចរាល់!`
-        : `Password reset email sent to "${res.account.name}"!`,
+        ? `បានផ្ញើតំណភ្ជាប់ប្ដូរពាក្យសម្ងាត់ទៅកាន់ ${editTarget.email} រួចរាល់!`
+        : `Password reset email sent to ${editTarget.email}!`,
+    });
+  };
+
+  const handleMarkRequestResolved = async (req: PasswordResetRequestItem) => {
+    setRequestBusyId(req.id);
+    setFeedback(null);
+    const res = await cloudAdminMarkResetRequestResolved(req.id);
+    setRequestBusyId(null);
+    if ('error' in res) {
+      setFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setFeedback({
+      type: 'success',
+      text: isKm ? 'បានសម្គាល់សំណើថា «បានដោះស្រាយរួច»!' : 'Marked request as resolved!',
+    });
+  };
+
+  const handleDeleteResetRequest = async (req: PasswordResetRequestItem) => {
+    setRequestBusyId(req.id);
+    setFeedback(null);
+    const res = await cloudAdminDeleteResetRequest(req.id);
+    setRequestBusyId(null);
+    if ('error' in res) {
+      setFeedback({ type: 'error', text: res.error });
+      return;
+    }
+    setFeedback({
+      type: 'success',
+      text: isKm ? 'បានលុបសំណើរួចរាល់។' : 'Reset request deleted.',
     });
   };
 
@@ -331,6 +520,26 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
       return '';
     }
   };
+
+  const formatDateTime = (iso?: string) => {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleString(isKm ? 'km-KH' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  };
+
+  const filteredRequests = resetRequests.filter((r) =>
+    requestFilter === 'pending' ? r.status === 'pending' : true
+  );
 
   const isSelf = (acc: AdminUserSummary) =>
     acc.id.toLowerCase() === teacher.id.toLowerCase() ||
@@ -491,20 +700,22 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="grid sm:grid-cols-2 gap-2 text-xs font-mono bg-white/80 dark:bg-slate-900/60 rounded-xl p-3 border border-emerald-200/80 dark:border-emerald-800/60">
+                  <div className={`grid ${issuedCredentials.password ? 'sm:grid-cols-2' : 'grid-cols-1'} gap-2 text-xs font-mono bg-white/80 dark:bg-slate-900/60 rounded-xl p-3 border border-emerald-200/80 dark:border-emerald-800/60`}>
                     <div>
                       <span className="text-slate-500">Username: </span>
                       <span className="font-bold text-slate-900 dark:text-white select-all">{issuedCredentials.username}</span>
                     </div>
-                    <div>
-                      <span className="text-slate-500">Password: </span>
-                      <span className="font-bold text-slate-900 dark:text-white select-all">{issuedCredentials.password}</span>
-                    </div>
+                    {issuedCredentials.password && (
+                      <div>
+                        <span className="text-slate-500">Password: </span>
+                        <span className="font-bold text-slate-900 dark:text-white select-all">{issuedCredentials.password}</span>
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={handleCopyCredentials}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
                   >
                     {issuedCredentials.copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>
@@ -512,9 +723,13 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                         ? isKm
                           ? 'បានចម្លង!'
                           : 'Copied!'
-                        : isKm
-                          ? 'ចម្លង Username & Password'
-                          : 'Copy Username & Password'}
+                        : issuedCredentials.password
+                          ? isKm
+                            ? 'ចម្លង Username & Password'
+                            : 'Copy Credentials'
+                          : isKm
+                            ? 'ចម្លង Username'
+                            : 'Copy Username'}
                     </span>
                   </button>
                 </div>
@@ -522,11 +737,11 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
 
               {/* Switcher Tabs */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setActiveView('list')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                       activeView === 'list'
                         ? 'bg-white dark:bg-slate-900 text-[#255484] dark:text-sky-300 shadow-xs'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -537,8 +752,31 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setActiveView('requests')}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      activeView === 'requests'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>{isKm ? 'សំណើសុំប្ដូរពាក្យសម្ងាត់' : 'Reset Requests'}</span>
+                    {pendingRequestsCount > 0 && (
+                      <span
+                        className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                          activeView === 'requests'
+                            ? 'bg-white text-amber-700'
+                            : 'bg-red-500 text-white'
+                        }`}
+                      >
+                        {pendingRequestsCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setActiveView('create')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                       activeView === 'create'
                         ? 'bg-[#255484] text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -553,7 +791,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                   type="button"
                   onClick={loadAdminData}
                   disabled={loadingUsers}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
                   <span>{isKm ? 'ផ្ទុកឡើងវិញ' : 'Refresh'}</span>
@@ -703,6 +941,151 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                     </button>
                   </div>
                 </form>
+              ) : activeView === 'requests' ? (
+                /* View 3: Real-Time Password Reset Requests Inbox */
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                      {isKm
+                        ? `សំណើរង់ចាំដោះស្រាយ៖ ${pendingRequestsCount} • សរុប៖ ${resetRequests.length}`
+                        : `Pending: ${pendingRequestsCount} • Total: ${resetRequests.length}`}
+                    </div>
+                    <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => setRequestFilter('pending')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          requestFilter === 'pending'
+                            ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {isKm ? `កំពុងរង់ចាំ (${pendingRequestsCount})` : `Pending (${pendingRequestsCount})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRequestFilter('all')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          requestFilter === 'all'
+                            ? 'bg-white dark:bg-slate-900 text-[#255484] dark:text-sky-300 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {isKm ? `ទាំងអស់ (${resetRequests.length})` : `All (${resetRequests.length})`}
+                      </button>
+                    </div>
+                  </div>
+
+                  {filteredRequests.length === 0 ? (
+                    <div className="py-10 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 text-sm text-slate-500 dark:text-slate-400 space-y-1.5">
+                      <CheckCircle2 className="w-7 h-7 mx-auto text-emerald-500/80" />
+                      <p className="font-semibold">
+                        {requestFilter === 'pending'
+                          ? isKm
+                            ? 'មិនមានសំណើសុំប្ដូរពាក្យសម្ងាត់ថ្មីទេ!'
+                            : 'No pending password reset requests!'
+                          : isKm
+                            ? 'មិនទាន់មានសំណើសុំប្ដូរពាក្យសម្ងាត់ណាមួយទេ។'
+                            : 'No password reset requests yet.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {filteredRequests.map((req) => {
+                        const matchedAcc = findMatchingAccountForRequest(req);
+                        const isPending = req.status === 'pending';
+                        const isBusy = requestBusyId === req.id;
+                        return (
+                          <div
+                            key={req.id}
+                            className={`rounded-2xl border p-3.5 space-y-2.5 transition-colors ${
+                              isPending
+                                ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/70'
+                                : 'bg-white dark:bg-slate-900/40 border-slate-200 dark:border-slate-700/80'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-black text-slate-900 dark:text-white">
+                                    {req.fullName}
+                                  </span>
+                                  {isPending ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700">
+                                      <Clock className="w-2.5 h-2.5" />
+                                      {isKm ? 'កំពុងរង់ចាំ' : 'Pending'}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-700">
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                      {isKm ? 'បានដោះស្រាយរួច' : 'Resolved'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                                  {req.identifier && (
+                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                                      {req.identifier.includes('@') ? req.identifier : `@${req.identifier}`}
+                                    </span>
+                                  )}
+                                  {req.createdAt && (
+                                    <span className="text-slate-400 dark:text-slate-500">
+                                      {formatDateTime(req.createdAt)}
+                                    </span>
+                                  )}
+                                </div>
+                                {req.message && (
+                                  <p className="text-xs text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 rounded-xl px-3 py-2 leading-relaxed">
+                                    {req.message}
+                                  </p>
+                                )}
+                                {matchedAcc && (
+                                  <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                                    {isKm
+                                      ? `គណនីដែលត្រូវគ្នា៖ ${matchedAcc.name} (@${matchedAcc.username})`
+                                      : `Matched account: ${matchedAcc.name} (@${matchedAcc.username})`}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditAccountPanel(matchedAcc, req)}
+                                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#255484] hover:bg-[#1E6B7B] text-white text-xs font-bold transition-colors cursor-pointer"
+                                >
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                  <span>{isKm ? 'កំណត់ពាក្យសម្ងាត់ថ្មី / កែគណនី' : 'Reset / Edit'}</span>
+                                </button>
+                                {isPending && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleMarkRequestResolved(req)}
+                                    className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                                    title={isKm ? 'សម្គាល់ថាបានដោះស្រាយរួច' : 'Mark resolved'}
+                                  >
+                                    {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                                    <span className="hidden sm:inline">{isKm ? 'ដោះស្រាយរួច' : 'Resolve'}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleDeleteResetRequest(req)}
+                                  className="min-h-[38px] p-2 rounded-xl border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer disabled:opacity-50"
+                                  title={isKm ? 'លុបសំណើ' : 'Delete request'}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               ) : (
                 /* View 2: Teacher Accounts List */
                 <div className="space-y-3">
@@ -714,7 +1097,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder={isKm ? 'ស្វែងរកតាមឈ្មោះ Username ឬសាលារៀន...' : 'Search by name, username, or school...'}
-                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
+                        className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
                       />
                     </div>
                     <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
@@ -727,7 +1110,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                           key={tab.id}
                           type="button"
                           onClick={() => setRoleFilter(tab.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
                             roleFilter === tab.id
                               ? 'bg-white dark:bg-slate-900 text-[#255484] dark:text-sky-300 shadow-xs'
                               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -795,14 +1178,12 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setResetTarget(acc);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                                title={isKm ? 'ប្ដូរលេខសម្ងាត់' : 'Reset password'}
+                                onClick={() => openEditAccountPanel(acc, null)}
+                                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                title={isKm ? 'កែគណនី / កំណត់ពាក្យសម្ងាត់ថ្មី' : 'Edit account / Reset password'}
                               >
-                                <KeyRound className="w-3.5 h-3.5 text-[#255484] dark:text-sky-300" />
-                                <span className="hidden sm:inline">{isKm ? 'ប្ដូរលេខសម្ងាត់' : 'Reset'}</span>
+                                <Pencil className="w-3.5 h-3.5 text-[#255484] dark:text-sky-300" />
+                                <span>{isKm ? 'កែ / ប្ដូរពាក្យសម្ងាត់' : 'Edit / Reset'}</span>
                               </button>
 
                               {!self && !acc.isEnvAdmin && (
@@ -811,7 +1192,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                                     type="button"
                                     disabled={roleBusyId === acc.id}
                                     onClick={() => handleToggleRole(acc)}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
+                                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
                                     title={acc.isAdmin ? (isKm ? 'ដកសិទ្ធិ Admin' : 'Remove Admin') : (isKm ? 'ផ្ដល់សិទ្ធិ Admin' : 'Make Admin')}
                                   >
                                     {roleBusyId === acc.id ? (
@@ -824,7 +1205,7 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setDeleteTarget(acc)}
-                                    className="p-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                                    className="min-h-[38px] p-2 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
                                     title={isKm ? 'លុបគណនី' : 'Delete account'}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -840,58 +1221,200 @@ const AdminAccountsModal: React.FC<AdminAccountsModalProps> = ({
                 </div>
               )}
 
-              {/* Inline Password Reset Dialog */}
-              {resetTarget && (
+              {/* Direct Edit Account & Set New Temporary Password Panel */}
+              {(editTarget || linkedRequest) && (
                 <form
-                  onSubmit={handleConfirmResetPassword}
-                  className="rounded-2xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 p-4 space-y-3"
+                  onSubmit={handleSaveEditedAccount}
+                  className="rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-sky-50/80 dark:bg-sky-950/35 p-4 space-y-3.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-black text-slate-900 dark:text-white">
-                      {isKm
-                        ? `ប្ដូរលេខសម្ងាត់សម្រាប់ «${resetTarget.name}» (@${resetTarget.username})`
-                        : `Reset password for "${resetTarget.name}" (@${resetTarget.username})`}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-[#255484] dark:text-sky-300 shrink-0" />
+                        <span>
+                          {isKm
+                            ? 'កែប្រែគណនី និងកំណត់ពាក្យសម្ងាត់ថ្មី'
+                            : 'Edit User Account & Set Temporary Password'}
+                        </span>
+                      </div>
+                      {linkedRequest && (
+                        <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 mt-1">
+                          {isKm
+                            ? `កំពុងដោះស្រាយសំណើរបស់៖ ${linkedRequest.fullName}${linkedRequest.identifier ? ` (${linkedRequest.identifier})` : ''}`
+                            : `Resolving request from: ${linkedRequest.fullName}${linkedRequest.identifier ? ` (${linkedRequest.identifier})` : ''}`}
+                        </p>
+                      )}
                     </div>
                     <button
                       type="button"
-                      onClick={() => setResetTarget(null)}
-                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      onClick={closeEditAccountPanel}
+                      className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  {resetTarget.email ? (
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {isKm
-                        ? `ប្រព័ន្ធនឹងផ្ញើតំណភ្ជាប់កំណត់លេខសម្ងាត់ថ្មីទៅកាន់អ៊ីមែល ${resetTarget.email} ។`
-                        : `A password reset link will be emailed to ${resetTarget.email}.`}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-                      {isKm
-                        ? 'គណនីនេះប្រើតែ Username និងមិនមានអ៊ីមែលពិតប្រាកដទេ។ សូមផ្លាស់ប្តូរលេខសម្ងាត់ផ្ទាល់ក្នុង Firebase Console → Authentication → Users ។'
-                        : 'This username-only account has no real email address. Please update its password directly in Firebase Console → Authentication → Users.'}
-                    </p>
-                  )}
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setResetTarget(null)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
-                    >
-                      {isKm ? 'បិទ' : 'Close'}
-                    </button>
-                    {resetTarget.email && (
-                      <button
-                        type="submit"
-                        disabled={resetBusy}
-                        className="px-4 py-1.5 rounded-lg bg-[#255484] hover:bg-[#1E6B7B] text-white text-xs font-bold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+
+                  {/* Account selector if opened from a Reset Request with no exact match or to switch target */}
+                  {linkedRequest && (
+                    <div>
+                      <label className="block text-xs font-bold mb-1 text-slate-700 dark:text-slate-200">
+                        {isKm ? 'ជ្រើសរើសគណនីគ្រូ *' : 'Select Teacher Account *'}
+                      </label>
+                      <select
+                        value={editSelectedAccountId}
+                        onChange={(e) => {
+                          const picked = accounts.find((a) => a.id === e.target.value) || null;
+                          setEditSelectedAccountId(e.target.value);
+                          setEditTarget(picked);
+                          setEditName(picked?.name || '');
+                          setEditUsername(picked?.username || '');
+                        }}
+                        required
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
                       >
-                        {resetBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <span>{isKm ? 'ផ្ញើតំណភ្ជាប់ Reset' : 'Send Reset Email'}</span>
-                      </button>
-                    )}
-                  </div>
+                        <option value="">
+                          {isKm ? '— ជ្រើសរើសគណនី —' : '— Select an account —'}
+                        </option>
+                        {accounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} (@{acc.username}){acc.email ? ` • ${acc.email}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {editTarget && (
+                    <>
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold mb-1 text-slate-700 dark:text-slate-200">
+                            {isKm ? 'ប្ដូរឈ្មោះ (Display Name) *' : 'Display Name *'}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={160}
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold mb-1 text-slate-700 dark:text-slate-200">
+                            {isKm ? 'ប្ដូរឈ្មោះអ្នកប្រើប្រាស់ (Username) *' : 'Username *'}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={40}
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            value={editUsername}
+                            onChange={(e) => setEditUsername(e.target.value)}
+                            className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                            {isKm
+                              ? 'កំណត់ពាក្យសម្ងាត់ថ្មី (ទុកទទេប្រសិនបើមិនប្ដូរ)'
+                              : 'Set New Temporary Password (leave blank to keep current)'}
+                          </label>
+                          {!isSelf(editTarget) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditNewPassword(generateStrongPassword(10));
+                                setShowEditPassword(true);
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E6B7B] dark:text-sky-300 hover:underline cursor-pointer shrink-0"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>{isKm ? 'បង្កើតពាក្យសម្ងាត់ចៃដន្យ' : 'Generate Random'}</span>
+                            </button>
+                          )}
+                        </div>
+                        {isSelf(editTarget) ? (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
+                            {isKm
+                              ? 'ដើម្បីប្ដូរពាក្យសម្ងាត់គណនីផ្ទាល់ខ្លួនរបស់អ្នក សូមប្រើ «ការកំណត់ → ការកំណត់គណនី»។'
+                              : 'To change your own password, use Settings → Account Settings.'}
+                          </p>
+                        ) : (
+                          <>
+                            <div className="relative">
+                              <input
+                                type={showEditPassword ? 'text' : 'password'}
+                                minLength={6}
+                                value={editNewPassword}
+                                onChange={(e) => setEditNewPassword(e.target.value)}
+                                placeholder={isKm ? 'បញ្ចូលពាក្យសម្ងាត់ថ្មី (យ៉ាងតិច ៦ តួអក្សរ)...' : 'Enter new temporary password (min 6 chars)...'}
+                                className="w-full min-h-[44px] pl-3 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E6B7B]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowEditPassword((p) => !p)}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                                aria-label={showEditPassword ? 'Hide password' : 'Show password'}
+                              >
+                                {showEditPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
+                            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                              {isKm
+                                ? 'ឯកជនភាព៖ ពាក្យសម្ងាត់ចាស់មិនត្រូវបានរក្សាទុកជាអក្សរធម្មតាទេ។ ពេលរក្សាទុក អ្នកប្រើប្រាស់អាចចូលភ្លាមៗដោយ Username និងពាក្យសម្ងាត់ថ្មីលើគ្រប់ឧបករណ៍។'
+                                : 'Privacy: existing passwords are never stored in plain text. Once saved, the user can immediately log in on any device.'}
+                            </p>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                        <div>
+                          {editTarget.email && !isSelf(editTarget) && (
+                            <button
+                              type="button"
+                              disabled={emailResetBusy || editBusy}
+                              onClick={handleSendEmailResetOption}
+                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                            >
+                              {emailResetBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                              <span>{isKm ? 'ផ្ញើតំណ Reset តាម Email' : 'Email Reset Link'}</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={closeEditAccountPanel}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
+                          >
+                            {isKm ? 'បោះបង់' : 'Cancel'}
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={editBusy}
+                            className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#255484] hover:bg-[#1E6B7B] text-white text-xs font-bold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                          >
+                            {editBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>
+                              {isKm
+                                ? linkedRequest
+                                  ? 'រក្សាទុក & ដោះស្រាយសំណើ'
+                                  : 'រក្សាទុកការផ្លាស់ប្ដូរ'
+                                : linkedRequest
+                                  ? 'Save & Resolve Request'
+                                  : 'Save Changes'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </form>
               )}
 

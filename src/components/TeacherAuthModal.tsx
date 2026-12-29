@@ -23,6 +23,8 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { TeacherAccount } from '../types';
+import { formatAppVersionWithBrand } from '../lib/appVersion';
+import { getSavedLanguage } from '../lib/translations';
 import { doc } from 'firebase/firestore';
 import {
   db,
@@ -39,6 +41,7 @@ import {
   cloudLoginAccount,
   cloudOAuthSyncAccount,
   cloudRegisterAccount,
+  cloudSubmitPasswordResetRequest,
   mergeTeacherProfiles,
   stripSensitiveAccountFields,
 } from '../lib/cloudAccountClient';
@@ -50,6 +53,7 @@ interface TeacherAuthModalProps {
   onLoginSuccess: (account: TeacherAccount, initialWorkspace?: CloudWorkspacePayload | null) => void;
   initialMode?: 'login' | 'register';
   fullScreen?: boolean;
+  language?: 'km' | 'en';
 }
 
 // Brand SVG Icons
@@ -118,20 +122,30 @@ export default function TeacherAuthModal({
   onLoginSuccess,
   initialMode = 'login',
   fullScreen = false,
+  language,
 }: TeacherAuthModalProps) {
+  const activeLang: 'km' | 'en' = language || getSavedLanguage();
   const [isLoginView, setIsLoginView] = useState(initialMode === 'login');
   const [isLoading, setIsLoading] = useState(false);
-  const [activeSubModal, setActiveSubModal] = useState<'none' | 'email' | 'google' | 'facebook' | 'telegram' | 'forgot_password'>('none');
+  const [activeSubModal, setActiveSubModal] = useState<'none' | 'email' | 'google' | 'facebook' | 'telegram' | 'forgot_password' | 'request_admin_reset'>('none');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Forgot Password fields
+  // Forgot Password fields (Email reset & Admin reset request)
   const [forgotEmail, setForgotEmail] = useState('');
+  const [resetReqFullName, setResetReqFullName] = useState('');
+  const [resetReqIdentifier, setResetReqIdentifier] = useState('');
+  const [resetReqMessage, setResetReqMessage] = useState('');
+  const [resetReqSubmitted, setResetReqSubmitted] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setIsLoginView(initialMode === 'login');
       setActiveSubModal('none');
       setForgotEmail('');
+      setResetReqFullName('');
+      setResetReqIdentifier('');
+      setResetReqMessage('');
+      setResetReqSubmitted(false);
     }
   }, [initialMode, isOpen]);
 
@@ -378,7 +392,37 @@ export default function TeacherAuthModal({
     }
   };
 
-  // ----------------------- FORGOT PASSWORD HANDLER -----------------------
+  // ----------------------- FORGOT PASSWORD -> REQUEST FROM ADMIN -----------------------
+  const handleSubmitAdminResetRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!resetReqFullName.trim()) {
+      setErrorMsg('សូមបំពេញឈ្មោះពេញរបស់អ្នក!');
+      return;
+    }
+
+    setIsLoading(true);
+    const res = await cloudSubmitPasswordResetRequest({
+      fullName: resetReqFullName.trim(),
+      identifier: resetReqIdentifier.trim(),
+      message: resetReqMessage.trim(),
+    });
+    setIsLoading(false);
+
+    if (!res.ok || 'error' in res) {
+      setErrorMsg('error' in res ? res.error : 'មិនអាចផ្ញើសំណើបានទេ។');
+      return;
+    }
+
+    setResetReqSubmitted(true);
+    setSuccessMsg('បានផ្ញើសំណើទៅកាន់ Admin រួចរាល់! សូមរង់ចាំការឆ្លើយតប។');
+    setResetReqFullName('');
+    setResetReqIdentifier('');
+    setResetReqMessage('');
+  };
+
+  // ----------------------- FORGOT PASSWORD EMAIL HANDLER -----------------------
   const handleSendEmailReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -661,7 +705,121 @@ export default function TeacherAuthModal({
                 </div>
               )}
 
-              {/* ----------------------- SUB-MODAL 5: FORGOT PASSWORD RECOVERY ----------------------- */}
+              {/* ----------------------- SUB-MODAL 5A: REQUEST PASSWORD RESET FROM ADMIN ----------------------- */}
+              {activeSubModal === 'request_admin_reset' && (
+                <div className="space-y-4">
+                  <div className="p-3.5 bg-sky-50 border border-sky-200/80 rounded-2xl text-xs text-sky-900 font-medium leading-relaxed flex items-start gap-2.5">
+                    <ShieldCheck className="w-4.5 h-4.5 text-sky-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold text-sky-950 mb-0.5">ស្នើសុំប្ដូរពាក្យសម្ងាត់ពី Admin</p>
+                      <p>បំពេញព័ត៌មានខាងក្រោម ដើម្បីផ្ញើសំណើទៅកាន់ Admin ជួយកំណត់ពាក្យសម្ងាត់ថ្មីជូនអ្នក។</p>
+                    </div>
+                  </div>
+
+                  {resetReqSubmitted ? (
+                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center space-y-3">
+                      <CheckCircle className="w-9 h-9 text-emerald-600 mx-auto" />
+                      <p className="text-sm font-bold text-emerald-900 leading-relaxed">
+                        បានផ្ញើសំណើទៅកាន់ Admin រួចរាល់! សូមរង់ចាំការឆ្លើយតប។
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetReqSubmitted(false);
+                          setActiveSubModal('none');
+                        }}
+                        className="w-full min-h-[44px] py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        ← ត្រឡប់ទៅផ្ទាំងចូលគណនីវិញ
+                      </button>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSubmitAdminResetRequest} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          ឈ្មោះពេញ (Full Name) *
+                        </label>
+                        <div className="relative">
+                          <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={resetReqFullName}
+                            onChange={(e) => setResetReqFullName(e.target.value)}
+                            placeholder="ឧ. លោកគ្រូ សុខ វិបុល"
+                            maxLength={160}
+                            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-600"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          ឈ្មោះអ្នកប្រើប្រាស់ / អ៊ីមែល (ប្រសិនបើចាំ)
+                        </label>
+                        <div className="relative">
+                          <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={resetReqIdentifier}
+                            onChange={(e) => setResetReqIdentifier(e.target.value)}
+                            placeholder="ឧ. sok.vibol ឬ teacher@school.edu.kh"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            maxLength={180}
+                            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-600"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          មូលហេតុ ឬព័ត៌មានបន្ថែម (ជម្រើស)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={resetReqMessage}
+                          onChange={(e) => setResetReqMessage(e.target.value)}
+                          placeholder="ឧ. ភ្លេចពាក្យសម្ងាត់ ឬសាលារៀន/លេខទំនាក់ទំនង..."
+                          maxLength={500}
+                          className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-600 resize-none"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full min-h-[46px] py-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+                      >
+                        {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                        <span>{isLoading ? 'កំពុងផ្ញើសំណើ...' : 'ផ្ញើសំណើទៅកាន់ Admin'}</span>
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setActiveSubModal('none')}
+                          className="min-h-[38px] px-2 text-xs text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
+                        >
+                          ← ត្រឡប់ទៅផ្ទាំងចូលគណនី
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (resetReqIdentifier.includes('@')) setForgotEmail(resetReqIdentifier);
+                            setActiveSubModal('forgot_password');
+                          }}
+                          className="min-h-[38px] px-2 text-xs text-indigo-600 hover:text-indigo-800 font-bold hover:underline cursor-pointer"
+                        >
+                          Reset តាម Email?
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {/* ----------------------- SUB-MODAL 5B: FORGOT PASSWORD EMAIL RECOVERY ----------------------- */}
               {activeSubModal === 'forgot_password' && (
                 <div className="space-y-4">
                   <form onSubmit={handleSendEmailReset} className="space-y-3.5">
@@ -674,13 +832,13 @@ export default function TeacherAuthModal({
                         អាសយដ្ឋាន Email *
                       </label>
                       <div className="relative">
-                        <Mail className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                         <input
                           type="email"
                           value={forgotEmail}
                           onChange={(e) => setForgotEmail(e.target.value)}
                           placeholder="ឧ. teacher@school.edu.kh"
-                          className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
+                          className="w-full min-h-[44px] pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm"
                           required
                         />
                       </div>
@@ -689,27 +847,32 @@ export default function TeacherAuthModal({
                     <button
                       type="submit"
                       disabled={isLoading}
-                      className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 cursor-pointer"
+                      className="w-full min-h-[46px] py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 active:scale-95 disabled:opacity-50 cursor-pointer"
                     >
                       {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                       <span>{isLoading ? 'កំពុងផ្ញើ...' : 'ផ្ញើតំណភ្ជាប់សង្គ្រោះលេខសម្ងាត់'}</span>
                     </button>
                   </form>
 
-                  <div className="p-3 bg-amber-50/70 border border-amber-200/60 rounded-2xl text-[11.5px] text-amber-900 flex items-start gap-2 leading-relaxed">
-                    <span className="shrink-0 text-base">💡</span>
-                    <p>
-                      ប្រសិនបើលោកគ្រូប្រើតែ <strong>Username</strong> (គ្មាន Email) សូមទាក់ទង Admin ដើម្បីជួយកំណត់លេខសម្ងាត់ឡើងវិញ។ ប្រសិនបើធ្លាប់ភ្ជាប់ជាមួយ <strong>Google</strong> អាចចុចត្រឡប់ក្រោយ ហើយចូលតាម Google ដោយផ្ទាល់។
-                    </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubModal('none')}
+                      className="min-h-[38px] px-2 text-xs text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
+                    >
+                      ← ត្រឡប់ទៅការចូលប្រើប្រាស់វិញ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetReqSubmitted(false);
+                        setActiveSubModal('request_admin_reset');
+                      }}
+                      className="min-h-[38px] px-2 text-xs text-sky-700 hover:text-sky-900 font-bold hover:underline cursor-pointer"
+                    >
+                      ស្នើសុំពី Admin →
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubModal('none')}
-                    className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 font-bold text-center cursor-pointer"
-                  >
-                    ← ត្រឡប់ទៅការចូលប្រើប្រាស់វិញ
-                  </button>
                 </div>
               )}
 
@@ -802,21 +965,9 @@ export default function TeacherAuthModal({
                       </div>
 
                       <div>
-                        <div className="flex items-center justify-between mb-1.5">
-                          <label className="block text-xs font-semibold text-slate-700">
-                            លេខសម្ងាត់ (Password) *
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (loginUsername.includes('@')) setForgotEmail(loginUsername);
-                              setActiveSubModal('forgot_password');
-                            }}
-                            className="text-xs text-blue-700 hover:text-blue-800 font-semibold hover:underline cursor-pointer transition-colors"
-                          >
-                            ភ្លេចលេខសម្ងាត់?
-                          </button>
-                        </div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          លេខសម្ងាត់ (Password) *
+                        </label>
                         <div className="relative">
                           <Key className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                           <input
@@ -836,6 +987,22 @@ export default function TeacherAuthModal({
                             aria-label={showLoginPassword ? "Hide password" : "Show password"}
                           >
                             {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+
+                        <div className="mt-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetReqSubmitted(false);
+                              if (loginUsername.trim()) setResetReqIdentifier(loginUsername.trim());
+                              if (matchedLoginAccount?.name) setResetReqFullName(matchedLoginAccount.name);
+                              setActiveSubModal('request_admin_reset');
+                            }}
+                            className="inline-flex items-center gap-1.5 min-h-[34px] px-1 text-xs text-sky-700 hover:text-sky-900 font-bold hover:underline cursor-pointer transition-colors"
+                          >
+                            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>ភ្លេចពាក្យសម្ងាត់? ស្នើសុំពី Admin</span>
                           </button>
                         </div>
                       </div>
@@ -1075,16 +1242,16 @@ export default function TeacherAuthModal({
               </p>
             </div>
 
-            <div className="border-t border-white/15 divide-y divide-white/12">
-              <div className="py-3.5 flex items-baseline gap-4">
+            <div className="space-y-4 pt-1">
+              <div className="flex items-baseline gap-4">
                 <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">01.</span>
                 <h3 className="text-[15px] font-bold text-white">រក្សាទុកទិន្នន័យស្វ័យប្រវត្តិលើ Firebase Cloud</h3>
               </div>
-              <div className="py-3.5 flex items-baseline gap-4">
+              <div className="flex items-baseline gap-4">
                 <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">02.</span>
                 <h3 className="text-[15px] font-bold text-white">ហ្គេមសិក្សា Real-Time តាម QR Code</h3>
               </div>
-              <div className="py-3.5 flex items-baseline gap-4">
+              <div className="flex items-baseline gap-4">
                 <span className="text-sm font-bold tabular-nums text-amber-300/90 shrink-0">03.</span>
                 <h3 className="text-[15px] font-bold text-white">ឧបករណ៍បង្រៀនពេញលេញក្នុងកន្លែងតែមួយ</h3>
               </div>
@@ -1203,8 +1370,8 @@ export default function TeacherAuthModal({
           </div>
 
           {/* Quiet Footer */}
-          <div className="px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 text-center text-xs text-slate-400">
-            រក្សាទុកទិន្នន័យដោយសុវត្ថិភាពខ្ពស់នៅលើ Firebase Cloud · សម្រាប់គ្រប់ឧបករណ៍
+          <div className="px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 text-center text-xs font-medium text-slate-400 tabular-nums">
+            {formatAppVersionWithBrand(activeLang)}
           </div>
         </section>
       </div>
@@ -1285,6 +1452,10 @@ export default function TeacherAuthModal({
                 </div>
               )}
               {authBodyContent}
+            </div>
+
+            <div className="px-6 py-2.5 border-t border-slate-100 bg-slate-50/70 text-center text-[11px] font-medium text-slate-400 tabular-nums">
+              {formatAppVersionWithBrand(activeLang)}
             </div>
           </motion.div>
         </div>

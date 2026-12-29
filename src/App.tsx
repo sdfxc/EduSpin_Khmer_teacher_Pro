@@ -11,7 +11,7 @@ import { isSoundEnabled, setSoundEnabled, playChimeSound } from './lib/soundUtil
 import { Student, Question, QuizCard, ClassInfo, TeacherAccount, QuizRoom, QuizChapter, QuizSubject, isStudentInClass } from './types';
 import { collection, doc, getDoc, getDocs, arrayUnion } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded, isDemoClassObject, isDemoStudentObject, saveAccountLocalSnapshot, restoreAccountLocalSnapshot, migrateLegacyTeacherDataIfNeeded } from './lib/firebase';
+import { auth, db, handleFirestoreError, OperationType, safeSetDoc, safeDeleteDoc, safeOnSnapshot, safeGetDoc, safeGetDocs, isQuotaExceeded, isDemoClassObject, isDemoStudentObject, saveAccountLocalSnapshot, restoreAccountLocalSnapshot, migrateLegacyTeacherDataIfNeeded, saveTeacherToLocalRegistry } from './lib/firebase';
 import {
   applyCloudWorkspaceToLocal,
   applyRemoteWorkspaceAuthoritative,
@@ -34,6 +34,7 @@ import {
   purgeActiveWorkspaceLocalStorage,
   setActiveCachedUserId,
   stripSensitiveAccountFields,
+  subscribeAdminPasswordResetRequests,
   syncAlreadySignedUpAccountsToCloud,
 } from './lib/cloudAccountClient';
 import {
@@ -771,6 +772,7 @@ export default function App() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [showAdminButton, setShowAdminButton] = useState(false);
+  const [pendingResetRequestsCount, setPendingResetRequestsCount] = useState(0);
   const [cloudSessionNeedsReauth, setCloudSessionNeedsReauth] = useState(false);
   const [loginTriggerSeq, setLoginTriggerSeq] = useState(0);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
@@ -1484,11 +1486,15 @@ export default function App() {
       .then(({ status, data }) => {
         if (cancelled) return;
         if (status === 200 && data) {
+          const verifiedAdmin = Boolean(data.isAdmin);
           setCloudSessionNeedsReauth(false);
-          setShowAdminButton(Boolean(data.isAdmin || data.canClaimAdmin));
+          setShowAdminButton(verifiedAdmin);
+          if (!verifiedAdmin) {
+            setIsAdminModalOpen(false);
+          }
           setTeacher((prev) => {
-            if (!prev || prev.isAdmin === Boolean(data.isAdmin)) return prev;
-            const next = { ...prev, isAdmin: Boolean(data.isAdmin) };
+            if (!prev || prev.isAdmin === verifiedAdmin) return prev;
+            const next = { ...prev, isAdmin: verifiedAdmin };
             try {
               localStorage.setItem('logged_in_teacher', JSON.stringify(next));
             } catch {}
@@ -1496,18 +1502,41 @@ export default function App() {
           });
         } else if (status === 401) {
           setShowAdminButton(false);
+          setIsAdminModalOpen(false);
           setCloudSessionNeedsReauth(true);
         } else {
           setShowAdminButton(false);
+          setIsAdminModalOpen(false);
         }
       })
       .catch(() => {
-        if (!cancelled) setShowAdminButton(false);
+        if (!cancelled) {
+          setShowAdminButton(false);
+          setIsAdminModalOpen(false);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [teacher?.id, teacher?.isAdmin, cloudSessionReadySeq]);
+
+  // Real-time pending password reset requests badge counter (strictly Admin-only)
+  useEffect(() => {
+    if (!teacher?.id || !showAdminButton || teacher.isAdmin !== true) {
+      setPendingResetRequestsCount(0);
+      return;
+    }
+    const unsubscribe = subscribeAdminPasswordResetRequests(
+      (items) => {
+        const pendingCount = items.filter((item) => item.status === 'pending').length;
+        setPendingResetRequestsCount(pendingCount);
+      },
+      () => {
+        setPendingResetRequestsCount(0);
+      }
+    );
+    return () => unsubscribe();
+  }, [teacher?.id, teacher?.isAdmin, showAdminButton]);
   const suppressNextAutoSaveRef = useRef(false);
   const isHydratingAccountRef = useRef(false);
   const activeUserIdRef = useRef<string>(teacher?.id || '');
@@ -5085,6 +5114,7 @@ export default function App() {
           onClose={() => {}}
           onLoginSuccess={handleAuthLoginSuccess}
           initialMode={authModalMode}
+          language={language}
         />
       </Suspense>
     );
@@ -5131,9 +5161,13 @@ export default function App() {
         onAddClass={handleOpenAddClass}
         onOpenProfile={() => setIsProfileModalOpen(true)}
         onOpenSettings={() => setIsSettingsDrawerOpen(true)}
-        onOpenAdmin={() => setIsAdminModalOpen(true)}
-        showAdminButton={showAdminButton}
-        cloudSessionNeedsReauth={cloudSessionNeedsReauth}
+        onOpenAdmin={() => {
+          if (showAdminButton && teacher?.isAdmin === true) {
+            setIsAdminModalOpen(true);
+          }
+        }}
+        showAdminButton={showAdminButton && teacher?.isAdmin === true}
+        pendingResetRequestsCount={pendingResetRequestsCount}
         onLogout={handleLogout}
         onOpenAuth={(mode) => {
           setAuthModalMode(mode);
@@ -5923,6 +5957,7 @@ export default function App() {
             onClose={() => setIsAuthModalOpen(false)}
             onLoginSuccess={handleAuthLoginSuccess}
             initialMode={authModalMode}
+            language={language}
           />
         </Suspense>
       )}
@@ -5946,7 +5981,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {teacher && isAdminModalOpen && (
+      {teacher && showAdminButton && teacher.isAdmin === true && isAdminModalOpen && (
         <Suspense fallback={null}>
           <AdminAccountsModal
             isOpen={isAdminModalOpen}
@@ -5954,10 +5989,11 @@ export default function App() {
             teacher={teacher}
             language={language}
             isDarkMode={isDarkMode}
+            initialTab={pendingResetRequestsCount > 0 ? 'requests' : 'list'}
             onAdminClaimed={(updated) => {
               const safeUpdated = stripSensitiveAccountFields(updated);
               setTeacher(safeUpdated);
-              setShowAdminButton(true);
+              setShowAdminButton(Boolean(safeUpdated.isAdmin));
             }}
             onShowToast={showToast}
           />
@@ -6060,6 +6096,14 @@ export default function App() {
             chapters={chapters}
             activeClassId={activeClassId}
             onRestoreFullData={handleRestoreFullData}
+            onTeacherUpdated={(updated) => {
+              const safeUpdated = stripSensitiveAccountFields(updated);
+              setTeacher(safeUpdated);
+              try {
+                localStorage.setItem('logged_in_teacher', JSON.stringify(safeUpdated));
+              } catch {}
+              saveTeacherToLocalRegistry(safeUpdated);
+            }}
             onShowToast={showToast}
           />
         </Suspense>

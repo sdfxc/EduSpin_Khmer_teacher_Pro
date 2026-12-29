@@ -1130,10 +1130,13 @@ export function applyRemoteWorkspaceAuthoritative(
 
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
+  updatePassword,
   updateProfile,
   User as FirebaseUser,
 } from "firebase/auth";
@@ -1144,6 +1147,8 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   setDoc,
   writeBatch,
@@ -1204,6 +1209,143 @@ export function usernameToAuthEmail(rawIdentifier: string): string {
   if (clean.includes("@")) return clean;
   const safeLocal = clean.replace(/[^a-z0-9._-]/g, "_") || "teacher";
   return `${safeLocal}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+export function normalizeUsernameKey(rawUsername: string): string {
+  return String(rawUsername || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "")
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9._-]/g, "")
+    .slice(0, 64);
+}
+
+export function isValidUsernameFormat(rawUsername: string): boolean {
+  const clean = String(rawUsername || "").trim().replace(/^@+/, "");
+  return /^[a-zA-Z0-9._-]{3,40}$/.test(clean);
+}
+
+async function hashEmailLookupKey(email: string): Promise<string> {
+  const normalized = String(email || "").trim().toLowerCase();
+  if (!normalized) return "";
+  try {
+    if (typeof window !== "undefined" && window.crypto?.subtle) {
+      const data = new TextEncoder().encode(`eduspin_email_${normalized}`);
+      const hashBuf = await window.crypto.subtle.digest("SHA-256", data);
+      const hex = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      return `email_${hex.slice(0, 32)}`;
+    }
+  } catch {}
+  // Deterministic fallback for older WebViews without crypto.subtle
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hex = (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+  return `email_fb_${hex}`;
+}
+
+async function upsertUsernameLookup(
+  username: string,
+  uid: string,
+  authEmail: string,
+  realEmail?: string
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const safeAuthEmail = String(authEmail || "").trim().toLowerCase().slice(0, 180);
+  if (!uid || !safeAuthEmail) return;
+
+  const key = normalizeUsernameKey(username);
+  if (key.length >= 2) {
+    try {
+      await setDoc(doc(db, "usernames", key), {
+        uid,
+        authEmail: safeAuthEmail,
+        updatedAt: nowIso,
+      });
+    } catch {
+      // Non-fatal if another user already owns a legacy key
+    }
+  }
+
+  const cleanEmail = String(realEmail || "").trim().toLowerCase();
+  if (cleanEmail && cleanEmail.includes("@") && !isSyntheticAuthEmail(cleanEmail)) {
+    try {
+      const emailKey = await hashEmailLookupKey(cleanEmail);
+      if (emailKey) {
+        await setDoc(doc(db, "usernames", emailKey), {
+          uid,
+          authEmail: safeAuthEmail,
+          updatedAt: nowIso,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+export async function checkUsernameAvailability(
+  rawUsername: string,
+  excludeUid?: string
+): Promise<{ available: boolean; normalizedKey: string }> {
+  const key = normalizeUsernameKey(rawUsername);
+  if (key.length < 2) {
+    return { available: false, normalizedKey: key };
+  }
+  try {
+    const snap = await getDoc(doc(db, "usernames", key));
+    if (snap.exists()) {
+      const ownerUid = String((snap.data() as any)?.uid || "");
+      if (ownerUid && (!excludeUid || ownerUid !== excludeUid)) {
+        return { available: false, normalizedKey: key };
+      }
+    }
+  } catch {
+    // Allow fallback check if offline
+  }
+  return { available: true, normalizedKey: key };
+}
+
+async function resolveAuthEmailForLogin(rawIdentifier: string): Promise<string> {
+  const clean = String(rawIdentifier || "").trim().replace(/^@+/, "");
+  if (!clean) return "";
+
+  if (clean.includes("@")) {
+    const lowerEmail = clean.toLowerCase();
+    try {
+      const emailKey = await hashEmailLookupKey(lowerEmail);
+      if (emailKey) {
+        const snap = await getDoc(doc(db, "usernames", emailKey));
+        if (snap.exists()) {
+          const mapped = String((snap.data() as any)?.authEmail || "").trim().toLowerCase();
+          if (mapped && mapped.includes("@")) return mapped;
+        }
+      }
+    } catch {}
+    return lowerEmail;
+  }
+
+  const key = normalizeUsernameKey(clean);
+  if (key.length >= 2) {
+    try {
+      const snap = await getDoc(doc(db, "usernames", key));
+      if (snap.exists()) {
+        const mapped = String((snap.data() as any)?.authEmail || "").trim().toLowerCase();
+        if (mapped && mapped.includes("@")) return mapped;
+      }
+    } catch {}
+  }
+
+  return usernameToAuthEmail(clean);
 }
 
 function isBootstrappedAdminUser(user: FirebaseUser | null | undefined): boolean {
@@ -1436,20 +1578,37 @@ async function ensureTeacherProfileInFirestore(
       ),
       createdAt: nowIso,
       lastLoginAt: nowIso,
+      ...(user.email ? { authEmail: user.email.toLowerCase().slice(0, 180) } : {}),
     };
     try {
       await setDoc(ref, createdDoc);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
+    if (user.email) {
+      const createdUsername = String((createdDoc as Record<string, any>).username || "");
+      if (createdUsername) {
+        upsertUsernameLookup(createdUsername, uid, user.email, realEmail || undefined).catch(() => {});
+      }
+    }
     return { account: docDataToTeacherAccount(createdDoc, uid, isAdminFlag), disabled: false };
   }
 
-  // Update lastLoginAt (and keep admin flag visually accurate) without touching restricted keys for non-admins
+  // Update lastLoginAt (and keep authEmail & username routing index up to date)
   try {
-    await setDoc(ref, { lastLoginAt: nowIso, updatedAt: nowIso }, { merge: true });
+    const loginPatch: Record<string, any> = { lastLoginAt: nowIso, updatedAt: nowIso };
+    if (user.email && !existingData.authEmail) {
+      loginPatch.authEmail = user.email.toLowerCase().slice(0, 180);
+    }
+    await setDoc(ref, loginPatch, { merge: true });
   } catch {
     // Non-fatal
+  }
+
+  if (user.email && existingData.username) {
+    const realEmail =
+      existingData.email && !isSyntheticAuthEmail(existingData.email) ? String(existingData.email) : undefined;
+    upsertUsernameLookup(String(existingData.username), uid, user.email, realEmail).catch(() => {});
   }
 
   return {
@@ -1717,6 +1876,13 @@ export async function cloudRegisterAccount(params: {
     } catch {}
   }
 
+  if (cleanUsername) {
+    const availability = await checkUsernameAvailability(cleanUsername);
+    if (!availability.available) {
+      return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ!" };
+    }
+  }
+
   const authEmail = cleanEmail || usernameToAuthEmail(cleanUsername);
 
   try {
@@ -1726,14 +1892,17 @@ export async function cloudRegisterAccount(params: {
       updateProfile(user, { displayName: params.name.trim() }).catch(() => {});
     }
 
+    const finalUsername = cleanUsername || (cleanEmail ? cleanEmail.split("@")[0] : user.uid.slice(0, 8));
     const { account } = await ensureTeacherProfileInFirestore(user, {
       name: params.name.trim(),
       schoolName: params.schoolName.trim(),
       subjects: params.subjects?.trim() || undefined,
-      username: cleanUsername || (cleanEmail ? cleanEmail.split("@")[0] : user.uid.slice(0, 8)),
+      username: finalUsername,
       email: cleanEmail || undefined,
       authProvider: params.authProvider || (cleanEmail ? "email" : "username"),
     });
+
+    await upsertUsernameLookup(finalUsername, user.uid, authEmail, cleanEmail || undefined);
 
     purgeActiveWorkspaceLocalStorage();
     setCloudSessionToken(user.uid);
@@ -1775,7 +1944,7 @@ export async function cloudLoginAccount(params: {
     return { ok: false, error: "សូមបំពេញឈ្មោះគណនី និងលេខសម្ងាត់!" };
   }
 
-  const authEmail = usernameToAuthEmail(cleanIdentifier);
+  const authEmail = await resolveAuthEmailForLogin(cleanIdentifier);
 
   try {
     const cred = await signInWithEmailAndPassword(auth, authEmail, params.password);
@@ -2261,14 +2430,33 @@ export async function cloudAdminCreateUser(payload: {
 }): Promise<{ ok: true; account: AdminUserSummary; totalAccountsCount: number } | { ok: false; error: string }> {
   const adminUser = auth.currentUser;
   if (!adminUser) return { ok: false, error: "Unauthorized" };
-  const cleanUsername = String(payload.username || "").trim().replace(/^@/, "");
+  const cleanUsername = String(payload.username || "").trim().replace(/^@+/, "");
   const cleanEmail = payload.email ? String(payload.email).trim().toLowerCase() : "";
   if (!cleanUsername || !payload.name.trim()) {
     return { ok: false, error: "សូមបំពេញឈ្មោះគ្រូ និង Username!" };
   }
+  if (!isValidUsernameFormat(cleanUsername)) {
+    return { ok: false, error: "Username ត្រូវមាន ៣–៤០ តួអក្សរ (a-z, 0-9, ., _, -)!" };
+  }
   if (!payload.password || payload.password.length < 6) {
     return { ok: false, error: "លេខសម្ងាត់ត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
   }
+
+  // Check duplicate username across /usernames index and existing teacher docs
+  const availability = await checkUsernameAvailability(cleanUsername);
+  if (!availability.available) {
+    return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ!" };
+  }
+  try {
+    const existingTeachers = await getDocs(query(collection(db, "teachers"), limit(200)));
+    const dup = existingTeachers.docs.some((d) => {
+      const u = normalizeUsernameKey(String((d.data() as any)?.username || ""));
+      return u && u === availability.normalizedKey;
+    });
+    if (dup) {
+      return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ!" };
+    }
+  } catch {}
 
   const authEmail = cleanEmail || usernameToAuthEmail(cleanUsername);
   const secondaryAuth = getSecondaryAuth();
@@ -2295,12 +2483,14 @@ export async function cloudAdminCreateUser(payload: {
         newUid,
         Boolean(payload.makeAdmin)
       ),
+      authEmail: authEmail.toLowerCase().slice(0, 180),
       createdAt: nowIso,
       lastLoginAt: "",
     };
 
-    // Admin writes the teacher profile doc using their own authenticated primary db session
+    // Admin writes the teacher profile doc and username lookup using their own authenticated primary db session
     await setDoc(doc(db, "teachers", newUid), profileDoc);
+    await upsertUsernameLookup(cleanUsername, newUid, authEmail, cleanEmail || undefined);
     if (payload.makeAdmin) {
       await setDoc(doc(db, "admins", newUid), {
         uid: newUid,
@@ -2337,8 +2527,14 @@ export async function cloudAdminCreateUser(payload: {
 
 export async function cloudAdminResetUserPassword(
   accountId: string,
-  _newPassword: string
+  newPassword: string
 ): Promise<{ ok: true; account: AdminUserSummary } | { ok: false; error: string }> {
+  const trimmedPwd = String(newPassword || "");
+  if (trimmedPwd.length >= 6) {
+    const res = await cloudAdminUpdateUserAccount({ accountId, newPassword: trimmedPwd });
+    if (!res.ok) return res;
+    return { ok: true, account: res.account };
+  }
   try {
     const snap = await getDoc(doc(db, "teachers", accountId));
     if (!snap.exists()) {
@@ -2349,7 +2545,7 @@ export async function cloudAdminResetUserPassword(
     if (!realEmail) {
       return {
         ok: false,
-        error: "គណនីនេះមិនមានអ៊ីមែលពិតប្រាកដទេ។ សូមផ្លាស់ប្តូរលេខសម្ងាត់ផ្ទាល់ក្នុង Firebase Console → Authentication → Users ។",
+        error: "សូមបញ្ចូលពាក្យសម្ងាត់ថ្មី (យ៉ាងតិច ៦ តួអក្សរ) ឬចុចបង្កើតពាក្យសម្ងាត់ចៃដន្យ។",
       };
     }
     await sendPasswordResetEmail(auth, realEmail);
@@ -2435,6 +2631,18 @@ export async function cloudAdminDeleteUser(
     return { ok: false, error: "មិនអាចលុបគណនី Admin ផ្ទាល់ខ្លួនបានទេ!" };
   }
   try {
+    const teacherSnap = await getDoc(doc(db, "teachers", accountId)).catch(() => null);
+    const teacherData = teacherSnap?.exists() ? (teacherSnap.data() as Record<string, any>) : null;
+    if (teacherData?.username) {
+      const oldKey = normalizeUsernameKey(String(teacherData.username));
+      if (oldKey.length >= 2) {
+        await deleteDoc(doc(db, "usernames", oldKey)).catch(() => {});
+      }
+    }
+    if (teacherData?.email && !isSyntheticAuthEmail(teacherData.email)) {
+      const emailKey = await hashEmailLookupKey(String(teacherData.email));
+      if (emailKey) await deleteDoc(doc(db, "usernames", emailKey)).catch(() => {});
+    }
     await deleteDoc(doc(db, "admins", accountId)).catch(() => {});
     await setDoc(
       doc(db, "teachers", accountId),
@@ -2446,5 +2654,656 @@ export async function cloudAdminDeleteUser(
   } catch (err: any) {
     handleFirestoreError(err, OperationType.DELETE, `teachers/${accountId}`);
     return { ok: false, error: "មិនអាចលុបគណនីបានទេ។" };
+  }
+}
+
+// =========================================================================
+// SELF-SERVICE ACCOUNT SETTINGS (DISPLAY NAME, USERNAME, PASSWORD)
+// =========================================================================
+
+export function currentUserHasPasswordProvider(): boolean {
+  const user = auth.currentUser;
+  if (!user) return false;
+  return user.providerData.some((p) => p?.providerId === "password");
+}
+
+export async function cloudUpdateOwnAccountProfile(params: {
+  name: string;
+  username: string;
+}): Promise<{ ok: true; account: TeacherAccount } | { ok: false; error: string }> {
+  const user = auth.currentUser || (await waitForFirebaseAuth());
+  if (!user) {
+    return { ok: false, error: "សូមចូលគណនីឡើងវិញជាមុនសិន!" };
+  }
+
+  const cleanName = String(params.name || "").trim().slice(0, 160);
+  const cleanUsername = String(params.username || "").trim().replace(/^@+/, "");
+  if (!cleanName) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះបង្ហាញ (Display Name)!" };
+  }
+  if (!isValidUsernameFormat(cleanUsername)) {
+    return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់ត្រូវមាន ៣–៤០ តួអក្សរ (a-z, 0-9, ., _, -)!" };
+  }
+
+  const teacherRef = doc(db, "teachers", user.uid);
+  const snap = await getDoc(teacherRef).catch(() => null);
+  const existingData = snap?.exists() ? (snap.data() as Record<string, any>) : {};
+  const oldUsername = String(existingData.username || "");
+  const oldKey = normalizeUsernameKey(oldUsername);
+  const newKey = normalizeUsernameKey(cleanUsername);
+
+  if (newKey !== oldKey) {
+    const availability = await checkUsernameAvailability(cleanUsername, user.uid);
+    if (!availability.available) {
+      return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ" };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const nowTs = Date.now();
+  const activeAuthEmail = String(user.email || existingData.authEmail || usernameToAuthEmail(cleanUsername))
+    .trim()
+    .toLowerCase();
+
+  try {
+    // 1. Reserve new username key first so another user cannot claim it concurrently
+    await setDoc(doc(db, "usernames", newKey), {
+      uid: user.uid,
+      authEmail: activeAuthEmail,
+      updatedAt: nowIso,
+    });
+
+    // 2. Update teacher profile document
+    const profilePatch: Record<string, any> = {
+      name: cleanName,
+      username: cleanUsername,
+      profileUpdatedAt: nowTs,
+      updatedAt: nowIso,
+    };
+    if (user.email) {
+      profilePatch.authEmail = user.email.toLowerCase().slice(0, 180);
+    }
+    await setDoc(teacherRef, profilePatch, { merge: true });
+
+    // 3. Release old username lookup key if changed
+    if (oldKey && oldKey !== newKey && oldKey.length >= 2) {
+      await deleteDoc(doc(db, "usernames", oldKey)).catch(() => {});
+    }
+
+    // 4. Keep Firebase Auth displayName in sync
+    updateProfile(user, { displayName: cleanName }).catch(() => {});
+
+    const isAdminFlag = await checkIsAdminUid(user);
+    const updatedAccount = docDataToTeacherAccount(
+      { ...existingData, ...profilePatch, id: user.uid },
+      user.uid,
+      isAdminFlag
+    );
+
+    try {
+      localStorage.setItem("logged_in_teacher", JSON.stringify(updatedAccount));
+    } catch {}
+
+    return { ok: true, account: updatedAccount };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.UPDATE, `teachers/${user.uid}`);
+    return { ok: false, error: "មិនអាចរក្សាទុកការផ្លាស់ប្ដូរបានទេ។ សូមព្យាយាមម្ដងទៀត!" };
+  }
+}
+
+export async function cloudChangeOwnPassword(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = auth.currentUser || (await waitForFirebaseAuth());
+  if (!user || !user.email) {
+    return { ok: false, error: "សូមចូលគណនីឡើងវិញជាមុនសិន!" };
+  }
+
+  if (!user.providerData.some((p) => p?.providerId === "password")) {
+    return {
+      ok: false,
+      error: "គណនីនេះចូលប្រើតាម Google — សូមប្ដូរពាក្យសម្ងាត់ផ្ទាល់នៅក្នុងគណនី Google របស់អ្នក។",
+    };
+  }
+
+  const currentPassword = String(params.currentPassword || "");
+  const newPassword = String(params.newPassword || "");
+
+  if (!currentPassword) {
+    return { ok: false, error: "សូមបញ្ចូលពាក្យសម្ងាត់បច្ចុប្បន្ន!" };
+  }
+  if (newPassword.length < 6) {
+    return { ok: false, error: "ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
+  }
+  if (newPassword === currentPassword) {
+    return { ok: false, error: "ពាក្យសម្ងាត់ថ្មីត្រូវតែខុសពីពាក្យសម្ងាត់បច្ចុប្បន្ន!" };
+  }
+
+  try {
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+    return { ok: true };
+  } catch (err: any) {
+    const code = String(err?.code || "");
+    if (code === "auth/wrong-password" || code === "auth/invalid-credential") {
+      return { ok: false, error: "ពាក្យសម្ងាត់បច្ចុប្បន្នមិនត្រឹមត្រូវទេ!" };
+    }
+    if (code === "auth/requires-recent-login") {
+      return { ok: false, error: "សូមចាកចេញ ហើយចូលគណនីម្ដងទៀតដើម្បីប្ដូរពាក្យសម្ងាត់!" };
+    }
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចប្ដូរពាក្យសម្ងាត់បានទេ។ សូមព្យាយាមម្ដងទៀត!") };
+  }
+}
+
+// =========================================================================
+// FORGOT PASSWORD -> ADMIN RESET REQUEST INBOX & DIRECT ADMIN ACCOUNT EDIT
+// =========================================================================
+
+export interface PasswordResetRequestItem {
+  id: string;
+  fullName: string;
+  identifier: string;
+  message: string;
+  status: "pending" | "resolved";
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolvedTargetUid?: string;
+  resolvedUsername?: string;
+}
+
+function generateShortRandomId(length = 8): string {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint32Array(length);
+  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 0xffffffff);
+  }
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+export async function cloudSubmitPasswordResetRequest(params: {
+  fullName: string;
+  identifier?: string;
+  message?: string;
+}): Promise<{ ok: true; requestId: string } | { ok: false; error: string }> {
+  const fullName = String(params.fullName || "").trim().slice(0, 160);
+  const identifier = String(params.identifier || "").trim().replace(/^@+/, "").slice(0, 180);
+  const message = String(params.message || "").trim().slice(0, 500);
+
+  if (!fullName) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះពេញរបស់អ្នក!" };
+  }
+
+  const requestId = `req_${Date.now()}_${generateShortRandomId(6)}`;
+  const payload = {
+    id: requestId,
+    fullName,
+    identifier,
+    message,
+    status: "pending" as const,
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    await setDoc(doc(db, "password_reset_requests", requestId), payload);
+    return { ok: true, requestId };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.CREATE, `password_reset_requests/${requestId}`);
+    return { ok: false, error: "មិនអាចផ្ញើសំណើទៅកាន់ Admin បានទេ។ សូមពិនិត្យអ៊ីនធឺណិត ហើយព្យាយាមម្ដងទៀត!" };
+  }
+}
+
+export function subscribeAdminPasswordResetRequests(
+  onUpdate: (items: PasswordResetRequestItem[], pendingCount: number) => void,
+  onError?: (err: any) => void
+): () => void {
+  const user = auth.currentUser;
+  if (!user) {
+    onUpdate([], 0);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, "password_reset_requests"),
+    orderBy("createdAt", "desc"),
+    limit(100)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: PasswordResetRequestItem[] = [];
+      let pendingCount = 0;
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, any>;
+        if (!d) return;
+        const status: "pending" | "resolved" = d.status === "resolved" ? "resolved" : "pending";
+        if (status === "pending") pendingCount += 1;
+        items.push({
+          id: docSnap.id,
+          fullName: String(d.fullName || ""),
+          identifier: String(d.identifier || ""),
+          message: String(d.message || ""),
+          status,
+          createdAt: String(d.createdAt || ""),
+          resolvedAt: d.resolvedAt ? String(d.resolvedAt) : undefined,
+          resolvedBy: d.resolvedBy ? String(d.resolvedBy) : undefined,
+          resolvedTargetUid: d.resolvedTargetUid ? String(d.resolvedTargetUid) : undefined,
+          resolvedUsername: d.resolvedUsername ? String(d.resolvedUsername) : undefined,
+        });
+      });
+      onUpdate(items, pendingCount);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, "password_reset_requests");
+      onError?.(err);
+    }
+  );
+}
+
+export async function cloudAdminMarkResetRequestResolved(
+  requestId: string,
+  extra?: { resolvedTargetUid?: string; resolvedUsername?: string }
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  try {
+    const patch: Record<string, any> = {
+      status: "resolved",
+      resolvedAt: new Date().toISOString(),
+      resolvedBy: adminUser.uid,
+    };
+    if (extra?.resolvedTargetUid) {
+      patch.resolvedTargetUid = String(extra.resolvedTargetUid).slice(0, 128);
+    }
+    if (extra?.resolvedUsername) {
+      patch.resolvedUsername = String(extra.resolvedUsername).slice(0, 120);
+    }
+    await setDoc(doc(db, "password_reset_requests", requestId), patch, { merge: true });
+    return { ok: true };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.UPDATE, `password_reset_requests/${requestId}`);
+    return { ok: false, error: "មិនអាចធ្វើបច្ចុប្បន្នភាពស្ថានភាពសំណើបានទេ។" };
+  }
+}
+
+export async function cloudAdminDeleteResetRequest(
+  requestId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  try {
+    await deleteDoc(doc(db, "password_reset_requests", requestId));
+    return { ok: true };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.DELETE, `password_reset_requests/${requestId}`);
+    return { ok: false, error: "មិនអាចលុបសំណើនេះបានទេ។" };
+  }
+}
+
+function rewriteUidKey(key: string, oldUid: string, newUid: string): string {
+  if (!oldUid || !newUid || oldUid === newUid) return key;
+  const prefixes = [
+    "khmer_teacher_classes_",
+    "khmer_teacher_deleted_classes_",
+    "khmer_teacher_active_class_id_",
+  ];
+  for (const prefix of prefixes) {
+    if (key === `${prefix}${oldUid}`) {
+      return `${prefix}${newUid}`;
+    }
+  }
+  return key;
+}
+
+async function migrateTeacherCloudDataForCredentialRotation(
+  oldUid: string,
+  newUid: string,
+  newProfileDoc: Record<string, any>,
+  wasAdmin: boolean,
+  adminUid: string
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  // 1. Write the new teacher profile document first
+  await setDoc(doc(db, "teachers", newUid), newProfileDoc);
+
+  // 2. Migrate workspace meta + all native map chunks with rewritten ownerId & per-UID keys
+  const oldMetaSnap = await getDoc(doc(db, "teachers", oldUid, "workspace", "meta")).catch(() => null);
+  const oldChunkIds: string[] = [];
+  if (oldMetaSnap?.exists()) {
+    const oldMeta = oldMetaSnap.data() as Record<string, any>;
+    const chunkIds: string[] = Array.isArray(oldMeta.chunkIds)
+      ? oldMeta.chunkIds.map((x: any) => String(x)).filter((id: string) => /^[a-zA-Z0-9_.-]+$/.test(id))
+      : [];
+    oldChunkIds.push(...chunkIds);
+
+    const chunkDocs = await Promise.all(
+      chunkIds.map(async (chunkId) => {
+        const snap = await getDoc(doc(db, "teachers", oldUid, "workspace", chunkId)).catch(() => null);
+        return snap?.exists() ? { id: chunkId, data: snap.data() as Record<string, any> } : null;
+      })
+    );
+
+    const writeWorkspaceBatch = writeBatch(db);
+    for (const chunk of chunkDocs) {
+      if (!chunk) continue;
+      const oldEntries = chunk.data.entries && typeof chunk.data.entries === "object" ? chunk.data.entries : {};
+      const nextEntries: Record<string, any> = {};
+      for (const [k, v] of Object.entries(oldEntries)) {
+        nextEntries[rewriteUidKey(k, oldUid, newUid)] = v;
+      }
+      writeWorkspaceBatch.set(doc(db, "teachers", newUid, "workspace", chunk.id), {
+        ownerId: newUid,
+        version: Number(chunk.data.version || Date.now()),
+        updatedAt: nowIso,
+        entries: nextEntries,
+      });
+    }
+
+    const oldKeyTs =
+      oldMeta.keyTimestamps && typeof oldMeta.keyTimestamps === "object" ? oldMeta.keyTimestamps : {};
+    const nextKeyTs: Record<string, number> = {};
+    for (const [k, v] of Object.entries(oldKeyTs)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        nextKeyTs[rewriteUidKey(k, oldUid, newUid)] = v;
+      }
+    }
+
+    writeWorkspaceBatch.set(doc(db, "teachers", newUid, "workspace", "meta"), {
+      ownerId: newUid,
+      version: Math.max(Number(oldMeta.version || 0) + 1, Date.now()),
+      updatedAt: nowIso,
+      profileUpdatedAt: Number(newProfileDoc.profileUpdatedAt || Date.now()),
+      classes: Array.isArray(oldMeta.classes) ? oldMeta.classes : [],
+      chunkIds,
+      keyTimestamps: nextKeyTs,
+      dataCounts: oldMeta.dataCounts && typeof oldMeta.dataCounts === "object" ? oldMeta.dataCounts : {},
+      originClientId: SYNC_CLIENT_ID,
+    });
+    await writeWorkspaceBatch.commit();
+  }
+
+  // 3. Migrate legacy nested classes subcollection if present
+  try {
+    const classesSnap = await getDocs(query(collection(db, "teachers", oldUid, "classes"), limit(100)));
+    for (const clsDoc of classesSnap.docs) {
+      const clsData = clsDoc.data() as Record<string, any>;
+      await setDoc(doc(db, "teachers", newUid, "classes", clsDoc.id), {
+        ...clsData,
+        teacherId: newUid,
+        updatedAt: nowIso,
+      }).catch(() => {});
+
+      const studentsSnap = await getDocs(
+        query(collection(db, "teachers", oldUid, "classes", clsDoc.id, "students"), limit(200))
+      ).catch(() => null);
+      if (studentsSnap && !studentsSnap.empty) {
+        const sBatch = writeBatch(db);
+        studentsSnap.forEach((sDoc) => {
+          sBatch.set(doc(db, "teachers", newUid, "classes", clsDoc.id, "students", sDoc.id), sDoc.data());
+        });
+        await sBatch.commit().catch(() => {});
+      }
+    }
+  } catch {}
+
+  // 4. Preserve admin role marker if target account was an admin
+  if (wasAdmin) {
+    await setDoc(doc(db, "admins", newUid), {
+      uid: newUid,
+      grantedBy: adminUid,
+      createdAt: nowIso,
+    }).catch(() => {});
+    await deleteDoc(doc(db, "admins", oldUid)).catch(() => {});
+  }
+
+  // 5. Clean up old workspace docs and remove old teacher doc so there is no duplicate entry
+  try {
+    const cleanupBatch = writeBatch(db);
+    for (const cid of oldChunkIds) {
+      cleanupBatch.delete(doc(db, "teachers", oldUid, "workspace", cid));
+    }
+    if (oldMetaSnap?.exists()) {
+      cleanupBatch.delete(doc(db, "teachers", oldUid, "workspace", "meta"));
+    }
+    await cleanupBatch.commit().catch(() => {});
+  } catch {}
+
+  await deleteDoc(doc(db, "teachers", oldUid)).catch(() => {});
+}
+
+export async function cloudAdminUpdateUserAccount(params: {
+  accountId: string;
+  name?: string;
+  username?: string;
+  newPassword?: string;
+  resolveRequestId?: string;
+}): Promise<
+  | { ok: true; account: AdminUserSummary; previousId: string; passwordChanged: boolean }
+  | { ok: false; error: string }
+> {
+  const adminUser = auth.currentUser;
+  if (!adminUser) return { ok: false, error: "Unauthorized" };
+  const isAdminFlag = await checkIsAdminUid(adminUser);
+  if (!isAdminFlag) {
+    return { ok: false, error: "គ្មានសិទ្ធិ Admin ដើម្បីកែប្រែគណនីអ្នកប្រើប្រាស់ទេ!" };
+  }
+
+  const targetRef = doc(db, "teachers", params.accountId);
+  const snap = await getDoc(targetRef).catch(() => null);
+  if (!snap || !snap.exists()) {
+    return { ok: false, error: "រកមិនឃើញគណនីអ្នកប្រើប្រាស់នេះក្នុងប្រព័ន្ធទេ។" };
+  }
+
+  const existingData = snap.data() as Record<string, any>;
+  const oldUsername = String(existingData.username || params.accountId);
+  const oldKey = normalizeUsernameKey(oldUsername);
+
+  const nextName = String(params.name !== undefined ? params.name : existingData.name || oldUsername)
+    .trim()
+    .slice(0, 160);
+  const nextUsername = String(params.username !== undefined ? params.username : oldUsername)
+    .trim()
+    .replace(/^@+/, "");
+  const newKey = normalizeUsernameKey(nextUsername);
+  const newPassword = String(params.newPassword || "");
+
+  if (!nextName) {
+    return { ok: false, error: "សូមបំពេញឈ្មោះបង្ហាញ (Display Name)!" };
+  }
+  if (!isValidUsernameFormat(nextUsername)) {
+    return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់ត្រូវមាន ៣–៤០ តួអក្សរ (a-z, 0-9, ., _, -)!" };
+  }
+  if (newPassword && newPassword.length < 6) {
+    return { ok: false, error: "ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!" };
+  }
+
+  // Validate duplicate username across /usernames and all teachers
+  if (newKey !== oldKey) {
+    const availability = await checkUsernameAvailability(nextUsername, params.accountId);
+    if (!availability.available) {
+      return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ" };
+    }
+    try {
+      const teachersSnap = await getDocs(query(collection(db, "teachers"), limit(200)));
+      const duplicateTeacher = teachersSnap.docs.some((d) => {
+        if (d.id === params.accountId) return false;
+        const u = normalizeUsernameKey(String((d.data() as any)?.username || ""));
+        return u && u === newKey;
+      });
+      if (duplicateTeacher) {
+        return { ok: false, error: "ឈ្មោះអ្នកប្រើប្រាស់នេះមានគេប្រើរួចហើយ" };
+      }
+    } catch {}
+  }
+
+  const nowIso = new Date().toISOString();
+  const realEmail =
+    existingData.email && !isSyntheticAuthEmail(existingData.email)
+      ? String(existingData.email).trim().toLowerCase()
+      : undefined;
+
+  // Determine existing Firebase Auth login email for this account
+  let currentAuthEmail = String(existingData.authEmail || "").trim().toLowerCase();
+  if (!currentAuthEmail && oldKey.length >= 2) {
+    const lookupSnap = await getDoc(doc(db, "usernames", oldKey)).catch(() => null);
+    if (lookupSnap?.exists()) {
+      currentAuthEmail = String((lookupSnap.data() as any)?.authEmail || "").trim().toLowerCase();
+    }
+  }
+  if (!currentAuthEmail) {
+    currentAuthEmail = realEmail || usernameToAuthEmail(oldUsername);
+  }
+
+  // CASE 1: Update Display Name and/or Username only (no password change)
+  if (!newPassword) {
+    try {
+      await setDoc(
+        targetRef,
+        {
+          name: nextName,
+          username: nextUsername,
+          authEmail: currentAuthEmail.slice(0, 180),
+          profileUpdatedAt: Date.now(),
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+      await upsertUsernameLookup(nextUsername, params.accountId, currentAuthEmail, realEmail);
+      if (oldKey && oldKey !== newKey && oldKey.length >= 2) {
+        await deleteDoc(doc(db, "usernames", oldKey)).catch(() => {});
+      }
+
+      if (params.resolveRequestId) {
+        await cloudAdminMarkResetRequestResolved(params.resolveRequestId, {
+          resolvedTargetUid: params.accountId,
+          resolvedUsername: nextUsername,
+        });
+      }
+
+      return {
+        ok: true,
+        previousId: params.accountId,
+        passwordChanged: false,
+        account: {
+          id: params.accountId,
+          username: nextUsername,
+          name: nextName,
+          email: realEmail,
+          schoolName: String(existingData.schoolName || ""),
+          subjects: existingData.subjects || undefined,
+          gender: existingData.gender,
+          title: existingData.title,
+          isAdmin: Boolean(existingData.isAdmin),
+          isEnvAdmin: Boolean(realEmail && realEmail === BOOTSTRAPPED_ADMIN_EMAIL),
+          authProvider: existingData.authProvider || "username",
+          createdAt: String(existingData.createdAt || ""),
+          lastLoginAt: String(existingData.lastLoginAt || ""),
+          updatedAt: nowIso,
+        },
+      };
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.UPDATE, `teachers/${params.accountId}`);
+      return { ok: false, error: "មិនអាចកែប្រែគណនីបានទេ។ សូមព្យាយាមម្ដងទៀត!" };
+    }
+  }
+
+  // CASE 2: Admin sets a New Temporary Password (Firebase Auth credential rotation — zero plaintext stored!)
+  if (params.accountId === adminUser.uid) {
+    return {
+      ok: false,
+      error: "ដើម្បីប្ដូរពាក្យសម្ងាត់គណនី Admin ផ្ទាល់ខ្លួន សូមប្រើ «ការកំណត់ → ការកំណត់គណនី»!",
+    };
+  }
+
+  const rotatedAuthEmail = `u_${newKey.replace(/[^a-z0-9]/g, "").slice(0, 22) || "teacher"}_${generateShortRandomId(6)}@${SYNTHETIC_EMAIL_DOMAIN}`;
+  const secondaryAuth = getSecondaryAuth();
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, rotatedAuthEmail, newPassword);
+    const newUid = cred.user.uid;
+    await firebaseSignOut(secondaryAuth).catch(() => {});
+
+    const wasAdmin = Boolean(existingData.isAdmin);
+    const newProfileDoc: Record<string, any> = {
+      ...sanitizeTeacherProfileDoc(
+        {
+          id: newUid,
+          name: nextName,
+          username: nextUsername,
+          email: realEmail,
+          schoolName: String(existingData.schoolName || ""),
+          subjects: existingData.subjects,
+          role: existingData.role,
+          gender: existingData.gender,
+          title: existingData.title,
+          avatarUrl: existingData.avatarUrl,
+          schoolLogoUrl: existingData.schoolLogoUrl,
+          telegramUsername: existingData.telegramUsername,
+          authProvider: "username",
+          preferences: existingData.preferences,
+          profileUpdatedAt: Date.now(),
+        },
+        newUid,
+        wasAdmin
+      ),
+      authEmail: rotatedAuthEmail,
+      createdAt: String(existingData.createdAt || nowIso),
+      lastLoginAt: String(existingData.lastLoginAt || ""),
+    };
+
+    await migrateTeacherCloudDataForCredentialRotation(
+      params.accountId,
+      newUid,
+      newProfileDoc,
+      wasAdmin,
+      adminUser.uid
+    );
+
+    // Point username (and real email lookup if any) to the new Firebase Auth credential
+    await upsertUsernameLookup(nextUsername, newUid, rotatedAuthEmail, realEmail);
+    if (oldKey && oldKey !== newKey && oldKey.length >= 2) {
+      await deleteDoc(doc(db, "usernames", oldKey)).catch(() => {});
+    }
+
+    if (params.resolveRequestId) {
+      await cloudAdminMarkResetRequestResolved(params.resolveRequestId, {
+        resolvedTargetUid: newUid,
+        resolvedUsername: nextUsername,
+      });
+    }
+
+    return {
+      ok: true,
+      previousId: params.accountId,
+      passwordChanged: true,
+      account: {
+        id: newUid,
+        username: nextUsername,
+        name: nextName,
+        email: realEmail,
+        schoolName: String(existingData.schoolName || ""),
+        subjects: existingData.subjects || undefined,
+        gender: existingData.gender,
+        title: existingData.title,
+        isAdmin: wasAdmin,
+        isEnvAdmin: false,
+        authProvider: "username",
+        createdAt: String(existingData.createdAt || nowIso),
+        lastLoginAt: String(existingData.lastLoginAt || ""),
+        updatedAt: nowIso,
+      },
+    };
+  } catch (err: any) {
+    await firebaseSignOut(secondaryAuth).catch(() => {});
+    return { ok: false, error: mapFirebaseAuthError(err, "មិនអាចកំណត់ពាក្យសម្ងាត់ថ្មីបានទេ! សូមព្យាយាមម្ដងទៀត។") };
   }
 }

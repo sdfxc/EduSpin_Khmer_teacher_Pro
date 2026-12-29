@@ -24,6 +24,7 @@
         "role": { "type": "string", "maxLength": 120 },
         "username": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "maxLength": 180 },
+        "authEmail": { "type": "string", "maxLength": 180 },
         "gender": { "type": "string", "enum": ["ប្រុស", "ស្រី"] },
         "title": { "type": "string", "maxLength": 60 },
         "avatarUrl": { "type": "string", "maxLength": 200000 },
@@ -155,12 +156,49 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["classId", "date", "records"]
+    },
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Non-sensitive login routing index mapping a normalized username or hashed email key to an active Firebase Auth UID and routing authEmail (zero passwords or PII)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "authEmail": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "authEmail", "updatedAt"]
+    },
+    "PasswordResetRequest": {
+      "title": "PasswordResetRequest",
+      "description": "User-submitted password reset request delivered to the Admin inbox",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "identifier": { "type": "string", "maxLength": 180 },
+        "message": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "resolvedBy": { "type": "string", "maxLength": 128 },
+        "resolvedTargetUid": { "type": "string", "maxLength": 128 },
+        "resolvedUsername": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "fullName", "identifier", "message", "status", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{adminUid}": {
       "schema": "AdminRole",
       "description": "Admin role markers readable by self or admins and writable only by admins."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": "UsernameLookup",
+      "description": "Single-document username-to-authEmail lookup for login routing and duplicate-username prevention (no listing allowed)."
+    },
+    "/password_reset_requests/{requestId}": {
+      "schema": "PasswordResetRequest",
+      "description": "Password reset requests created by users from the login screen; strictly readable and manageable only by Admins."
     },
     "/teachers/{teacherId}": {
       "schema": "Teacher",

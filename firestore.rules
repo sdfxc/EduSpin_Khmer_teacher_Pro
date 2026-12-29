@@ -50,11 +50,51 @@ service cloud.firestore {
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
     }
 
+    // Non-sensitive username lookup for login routing & duplicate-username checks (zero passwords/PII)
+    function isValidUsernameLookup(data) {
+      return data.keys().hasAll(['uid', 'authEmail', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'authEmail', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_.\\-]+$')
+        && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 180
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64;
+    }
+
+    // Password reset request submitted by a user on the login screen
+    function isValidPasswordResetRequestCreate(data, requestId) {
+      return data.keys().hasAll(['id', 'fullName', 'identifier', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fullName', 'identifier', 'message', 'status', 'createdAt'])
+        && data.id is string && data.id == requestId && data.id.size() > 0 && data.id.size() <= 128
+        && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 160
+        && data.identifier is string && data.identifier.size() <= 180
+        && data.message is string && data.message.size() <= 500
+        && data.status == 'pending'
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    // Password reset request resolution update by Admin only
+    function isValidPasswordResetRequestUpdate(data, requestId) {
+      return data.keys().hasAll(['id', 'fullName', 'identifier', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'fullName', 'identifier', 'message', 'status', 'createdAt',
+          'resolvedAt', 'resolvedBy', 'resolvedTargetUid', 'resolvedUsername'
+        ])
+        && data.id is string && data.id == requestId && data.id.size() > 0 && data.id.size() <= 128
+        && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 160
+        && data.identifier is string && data.identifier.size() <= 180
+        && data.message is string && data.message.size() <= 500
+        && data.status in ['pending', 'resolved']
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && (!('resolvedAt' in data) || (data.resolvedAt is string && data.resolvedAt.size() <= 64))
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 128))
+        && (!('resolvedTargetUid' in data) || (data.resolvedTargetUid is string && data.resolvedTargetUid.size() <= 128))
+        && (!('resolvedUsername' in data) || (data.resolvedUsername is string && data.resolvedUsername.size() <= 120));
+    }
+
     // Teacher profile validation (strictly forbids password fields and shadow keys)
     function isValidTeacher(data, teacherId) {
       return data.keys().hasAll(['id', 'name', 'username'])
         && data.keys().hasOnly([
-          'id', 'uid', 'name', 'schoolName', 'subjects', 'role', 'username', 'email',
+          'id', 'uid', 'name', 'schoolName', 'subjects', 'role', 'username', 'email', 'authEmail',
           'gender', 'title', 'avatarUrl', 'schoolLogoUrl', 'telegramUsername',
           'authProvider', 'isAdmin', 'disabled', 'preferences',
           'profileUpdatedAt', 'lastLoginAt', 'updatedAt', 'createdAt'
@@ -67,6 +107,7 @@ service cloud.firestore {
         && (!('subjects' in data) || (data.subjects is string && data.subjects.size() <= 200))
         && (!('role' in data) || (data.role is string && data.role.size() <= 120))
         && (!('email' in data) || (data.email is string && data.email.size() <= 180))
+        && (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() <= 180))
         && (!('gender' in data) || data.gender in ['ប្រុស', 'ស្រី'])
         && (!('title' in data) || (data.title is string && data.title.size() <= 60))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000))
@@ -172,6 +213,36 @@ service cloud.firestore {
       allow delete: if isValidId(adminUid) && isAdmin() && adminUid != request.auth.uid;
     }
 
+    // Single-document username routing index (no listing allowed; no PII/passwords)
+    match /usernames/{usernameKey} {
+      allow get: if isValidId(usernameKey);
+      allow list: if false;
+      allow create: if isValidId(usernameKey)
+        && isValidUsernameLookup(incoming())
+        && (isAdmin() || (isSignedIn() && incoming().uid == request.auth.uid));
+      allow update: if isValidId(usernameKey)
+        && isValidUsernameLookup(incoming())
+        && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid && incoming().uid == request.auth.uid));
+      allow delete: if isValidId(usernameKey)
+        && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+    }
+
+    // User-submitted password reset requests (Admin-only inbox)
+    match /password_reset_requests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && isValidPasswordResetRequestCreate(incoming(), requestId);
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPasswordResetRequestUpdate(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolvedAt', 'resolvedBy', 'resolvedTargetUid', 'resolvedUsername'
+        ]);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
     // Teachers collection (strictly private to owner or admin; zero passwords)
     match /teachers/{teacherId} {
       allow get: if isValidId(teacherId) && (isOwner(teacherId) || isAdmin());
@@ -194,10 +265,11 @@ service cloud.firestore {
             isOwner(teacherId)
             && existing().get('disabled', false) != true
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'schoolName', 'subjects', 'role', 'username', 'email',
+              'name', 'schoolName', 'subjects', 'role', 'username', 'email', 'authEmail',
               'gender', 'title', 'avatarUrl', 'schoolLogoUrl', 'telegramUsername',
               'authProvider', 'preferences', 'profileUpdatedAt', 'lastLoginAt', 'updatedAt'
             ])
+            && (!('authEmail' in incoming().diff(existing()).affectedKeys()) || incoming().authEmail == request.auth.token.email)
           )
         );
       allow delete: if isValidId(teacherId) && isAdmin() && teacherId != request.auth.uid;

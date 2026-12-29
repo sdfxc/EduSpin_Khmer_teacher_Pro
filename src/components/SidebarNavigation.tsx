@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import SovannaphumiLogo from './SovannaphumiLogo';
 import type { ClassInfo, TeacherAccount } from '../types';
+import { APP_VERSION, formatAppVersion } from '../lib/appVersion';
 
 export type MainNavTab = 'wheel' | 'groups' | 'students' | 'quiz' | 'exams-room' | 'lessons' | 'smart-notes';
 export type WheelSubTab = 'wheel' | 'games' | 'pickers' | 'races';
@@ -51,7 +52,7 @@ interface SidebarNavigationProps {
   onOpenSettings: () => void;
   onOpenAdmin?: () => void;
   showAdminButton?: boolean;
-  cloudSessionNeedsReauth?: boolean;
+  pendingResetRequestsCount?: number;
   onLogout: () => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
   isCollapsed: boolean;
@@ -80,7 +81,7 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
   onOpenSettings,
   onOpenAdmin,
   showAdminButton = false,
-  cloudSessionNeedsReauth = false,
+  pendingResetRequestsCount = 0,
   onLogout,
   onOpenAuth,
   isCollapsed,
@@ -619,43 +620,44 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
           collapsedMode ? 'px-2.5 py-3' : 'px-3.5 py-3'
         } ${isMobileDrawer ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}
       >
-        {teacher && showAdminButton && onOpenAdmin && (
+        {teacher && showAdminButton && teacher.isAdmin === true && onOpenAdmin && (
           <button
             type="button"
             onClick={() => {
               onOpenAdmin();
               if (isMobileDrawer) onCloseMobile();
             }}
-            className={`w-full rounded-xl flex items-center text-amber-200 hover:text-white bg-white/10 hover:bg-white/20 border border-white/15 transition-colors cursor-pointer font-bold ${
-              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
+            className={`relative w-full rounded-xl flex items-center text-amber-200 hover:text-white bg-white/10 hover:bg-white/20 border border-white/15 transition-colors cursor-pointer font-bold min-h-[44px] ${
+              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3 justify-between'
             }`}
-            title={language === 'km' ? 'គ្រប់គ្រងគណនី (Admin)' : 'Admin Accounts'}
+            title={
+              pendingResetRequestsCount > 0
+                ? language === 'km'
+                  ? `គ្រប់គ្រងគណនី (Admin) — មានសំណើប្ដូរពាក្យសម្ងាត់ ${pendingResetRequestsCount}`
+                  : `Admin Accounts — ${pendingResetRequestsCount} pending password reset request(s)`
+                : language === 'km'
+                  ? 'គ្រប់គ្រងគណនី (Admin)'
+                  : 'Admin Accounts'
+            }
           >
-            <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
-            {!collapsedMode && (
-              <span className="text-[13px] whitespace-nowrap truncate">
-                {language === 'km' ? 'គ្រប់គ្រងគណនី (Admin)' : 'Admin Accounts'}
+            <span className="flex items-center gap-3 min-w-0">
+              <span className="relative shrink-0">
+                <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
+                {collapsedMode && pendingResetRequestsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center shadow-sm">
+                    {pendingResetRequestsCount > 99 ? '99+' : pendingResetRequestsCount}
+                  </span>
+                )}
               </span>
-            )}
-          </button>
-        )}
-
-        {teacher && !showAdminButton && cloudSessionNeedsReauth && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenAuth('login');
-              if (isMobileDrawer) onCloseMobile();
-            }}
-            className={`w-full rounded-xl flex items-center text-amber-200 hover:text-white bg-amber-500/15 hover:bg-amber-500/25 border border-amber-300/30 transition-colors cursor-pointer font-bold ${
-              collapsedMode ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-3'
-            }`}
-            title={language === 'km' ? 'ចូលគណនី Cloud ឡើងវិញដើម្បីបើកសិទ្ធិ Admin' : 'Sign in to Cloud to unlock Admin'}
-          >
-            <LogIn className="w-4.5 h-4.5 shrink-0" />
-            {!collapsedMode && (
-              <span className="text-[12.5px] whitespace-nowrap truncate">
-                {language === 'km' ? 'ចូលគណនីឡើងវិញ (Admin)' : 'Sign in (Admin/Cloud)'}
+              {!collapsedMode && (
+                <span className="text-[13px] whitespace-nowrap truncate">
+                  {language === 'km' ? 'គ្រប់គ្រងគណនី (Admin)' : 'Admin Accounts'}
+                </span>
+              )}
+            </span>
+            {!collapsedMode && pendingResetRequestsCount > 0 && (
+              <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center shadow-sm">
+                {pendingResetRequestsCount > 99 ? '99+' : pendingResetRequestsCount}
               </span>
             )}
           </button>
@@ -700,6 +702,22 @@ const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
             )}
           </button>
         )}
+
+        <div
+          className={`pt-1.5 select-none text-white/45 font-medium tracking-wide ${
+            collapsedMode ? 'text-center text-[10px]' : 'px-3 text-[11px] flex items-center justify-between'
+          }`}
+          title={`EduSpin Pro • ${formatAppVersion(language)}`}
+        >
+          {collapsedMode ? (
+            <span>v{APP_VERSION}</span>
+          ) : (
+            <>
+              <span className="truncate">EduSpin Pro</span>
+              <span className="shrink-0 tabular-nums">{formatAppVersion(language)}</span>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
