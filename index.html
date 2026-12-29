@@ -18,9 +18,43 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Hanuman:wght@400;700&family=Kantumruy+Pro:wght@400;500;600;700&family=Moul&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Siemreap&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+    <style>
+      @keyframes eduspinFlatSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      .eduspin-boot-loader {
+        min-height: 100vh;
+        min-height: 100dvh;
+        width: 100%;
+        background: #FAF9F6;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        box-sizing: border-box;
+        font-family: 'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif;
+      }
+      .eduspin-boot-ring {
+        animation: eduspinFlatSpin 0.95s linear infinite;
+        display: block;
+        margin: 0 auto 16px auto;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="eduspin-boot-loader" role="status" aria-live="polite">
+        <div style="text-align:center;">
+          <svg class="eduspin-boot-ring" width="48" height="48" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <circle cx="24" cy="24" r="19" stroke="#1B5E63" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="68 52" stroke-dashoffset="0" />
+            <circle cx="24" cy="24" r="19" stroke="#D4A34A" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="34 86" stroke-dashoffset="-78" />
+          </svg>
+          <p style="margin:0;font-size:16px;font-weight:700;color:#1B5E63;line-height:1.4;">កំពុងដំណើរការ...</p>
+          <p style="margin:4px 0 0 0;font-size:13px;font-weight:500;color:#D4A34A;line-height:1.4;">សូមរង់ចាំបន្តិច!</p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

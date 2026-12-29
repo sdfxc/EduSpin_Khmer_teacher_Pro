@@ -46,6 +46,7 @@ import {
   stripSensitiveAccountFields,
 } from '../lib/cloudAccountClient';
 import SovannaphumiLogo from './SovannaphumiLogo';
+import MinimalLoadingOverlay from './MinimalLoadingOverlay';
 
 interface TeacherAuthModalProps {
   isOpen: boolean;
@@ -912,7 +913,7 @@ export default function TeacherAuthModal({
                               setLoginUsername(e.target.value);
                               setShowUsernameSuggestions(true);
                             }}
-                            placeholder="ឧ. steve_123 ឬ teacher@school.edu.kh"
+                            placeholder="ឧ. Steve.job"
                             className="w-full min-h-[44px] pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition-colors"
                             required
                           />
@@ -1191,6 +1192,7 @@ export default function TeacherAuthModal({
         className="min-h-screen min-h-[100dvh] w-full bg-white text-slate-900 grid grid-cols-1 lg:grid-cols-12"
         style={{ fontFamily: "'Times New Roman', 'Tinos', Times, 'Battambang', serif" }}
       >
+        {isLoading && <MinimalLoadingOverlay variant="overlay" />}
         {/* Left Visual Showcase Panel (Desktop) */}
         <section className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden bg-[#0B1220] text-white flex-col justify-between p-12 xl:p-16">
           {/* School Campus Background Photograph with Fallback Gradient */}
@@ -1385,6 +1387,7 @@ export default function TeacherAuthModal({
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          {isLoading && <MinimalLoadingOverlay variant="overlay" />}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

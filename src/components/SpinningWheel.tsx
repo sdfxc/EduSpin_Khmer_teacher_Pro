@@ -7,6 +7,7 @@ import StudentListCallingModal from './StudentListCallingModal';
 import { getCurrentDateScoreSlot, getStudentCurrentWeekActivityScore } from '../lib/scoreUtils';
 import { playTickSound, playWinnerSound } from '../lib/soundUtils';
 import { useLanguage } from '../context/LanguageContext';
+import { cleanDisplayStudentName, parseBulkStudentText, truncateKhmerSafe } from '../lib/studentNameParser';
 
 interface SpinningWheelProps {
   students: Student[];
@@ -27,9 +28,11 @@ interface SpinningWheelProps {
   className?: string;
   displayMode?: 'profile' | 'emoji';
   onToggleDisplayMode?: (mode: 'profile' | 'emoji') => void;
+  compact?: boolean;
 }
 
 const PALETTE = ['#06b6d4', '#6366f1', '#ec4899', '#10b981', '#f59e0b', '#8b5cf6', '#14b8a6', '#ef4444'];
+const SLICE_TEXT_COLORS = ['#0f172a', '#ffffff', '#ffffff', '#052e16', '#0f172a', '#ffffff', '#042f2e', '#ffffff'];
 const WINNER_EMOJIS = ['🎉', '🥳', '🌟', '🏆', '👑', '😎', '🚀', '🤩', '🎯', '✨', '👏', '🔥', '🌈', '💯', '🎖️', '🦸‍♂️', '🦸‍♀️'];
 
 export default function SpinningWheel({
@@ -50,7 +53,8 @@ export default function SpinningWheel({
   isDarkMode = false,
   className = 'ថ្នាក់រៀន',
   displayMode: propDisplayMode,
-  onToggleDisplayMode: propOnToggleDisplayMode
+  onToggleDisplayMode: propOnToggleDisplayMode,
+  compact = false,
 }: SpinningWheelProps) {
   const { language, t } = useLanguage();
   const [rotationDegrees, setRotationDegrees] = useState(0);
@@ -250,40 +254,48 @@ export default function SpinningWheel({
   const handleBulkSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (bulkText.trim()) {
-      const names = bulkText.split('\n').filter(n => n.trim());
-      if (onBulkAddStudents) {
-        onBulkAddStudents(names.map(name => ({
-          name: name.trim(),
-          gender: 'ប្រុស' as const,
-          status: 'សកម្ម' as const
-        })));
-      } else {
-        names.forEach(name => onAddStudent(name.trim()));
+      const parsed = parseBulkStudentText(bulkText);
+      if (parsed.length > 0) {
+        if (onBulkAddStudents) {
+          onBulkAddStudents(
+            parsed.map((item) => ({
+              name: item.name,
+              gender: item.gender,
+              status: item.status,
+            }))
+          );
+        } else {
+          parsed.forEach((item) => onAddStudent(`${item.name}\t${item.gender}`));
+        }
       }
       setBulkText('');
       setShowBulkInput(false);
     }
   };
 
-  // Helper to draw SVG slices with vertical spoke text
+  // Helper to draw high-resolution SVG slices (600x600) with Khmer-safe radial text
   const renderSectors = () => {
+    const CX = 300;
+    const CY = 300;
+    const R = 294;
     const N = students.length;
+
     if (N === 0) {
       return PALETTE.slice(0, 6).map((color, idx) => {
         const startRad = (idx * 60 * Math.PI) / 180;
         const endRad = ((idx + 1) * 60 * Math.PI) / 180;
-        const x1 = 200 + 180 * Math.cos(startRad);
-        const y1 = 200 + 180 * Math.sin(startRad);
-        const x2 = 200 + 180 * Math.cos(endRad);
-        const y2 = 200 + 180 * Math.sin(endRad);
-        
+        const x1 = CX + R * Math.cos(startRad);
+        const y1 = CY + R * Math.sin(startRad);
+        const x2 = CX + R * Math.cos(endRad);
+        const y2 = CY + R * Math.sin(endRad);
+
         return (
           <path
             key={idx}
-            d={`M 200 200 L ${x1} ${y1} A 180 180 0 0 1 ${x2} ${y2} Z`}
+            d={`M ${CX} ${CY} L ${x1} ${y1} A ${R} ${R} 0 0 1 ${x2} ${y2} Z`}
             fill={color}
-            opacity="0.15"
-            stroke="#ffffff20"
+            opacity="0.16"
+            stroke="#ffffff30"
             strokeWidth="2"
           />
         );
@@ -291,63 +303,101 @@ export default function SpinningWheel({
     }
 
     if (N === 1) {
+      const cleanName = cleanDisplayStudentName(students[0].name).name || students[0].name;
       return (
         <g id="single-student-sector">
-          <circle cx="200" cy="200" r="180" fill={PALETTE[0]} stroke="#fff" strokeWidth="3.5" />
+          <circle cx={CX} cy={CY} r={R} fill={PALETTE[0]} stroke="#fff" strokeWidth="4" />
           <text
-            x="200"
-            y="200"
-            fill="#000000"
+            x={CX}
+            y={CY - 82}
+            fill="#0f172a"
             textAnchor="middle"
-            dominantBaseline="middle"
-            className="font-black text-xl select-none"
+            dominantBaseline="central"
+            style={{
+              fontFamily: "'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif",
+              fontSize: '26px',
+              fontWeight: 700,
+              letterSpacing: '0px',
+            }}
+            className="select-none"
           >
-            {students[0].name}
+            {cleanName}
           </text>
         </g>
       );
     }
 
     const sectorAngle = 360 / N;
+    const strokeWidth = N > 50 ? 0.7 : N > 32 ? 1.1 : N > 18 ? 1.6 : 2.4;
+
+    // Dynamic radial typography scaled to slice count so 50-60+ Khmer names remain crisp & legible
+    const fontSize =
+      N <= 8 ? 22
+      : N <= 12 ? 18.5
+      : N <= 18 ? 15.5
+      : N <= 26 ? 13.2
+      : N <= 36 ? 11.4
+      : N <= 48 ? 9.8
+      : N <= 60 ? 8.6
+      : N <= 75 ? 7.5
+      : 6.6;
+
+    const outerPad = N > 40 ? 10 : 14;
+    const textOuterX = CX + (R - outerPad);
+    const maxGraphemes =
+      N <= 16 ? 20
+      : N <= 32 ? 22
+      : N <= 48 ? 23
+      : 22;
+
     return students.map((student, idx) => {
       const startAngle = idx * sectorAngle;
       const endAngle = (idx + 1) * sectorAngle;
-      
+
       const startRad = (startAngle * Math.PI) / 180;
       const endRad = (endAngle * Math.PI) / 180;
 
-      // Inner coords
-      const x1 = 200 + 180 * Math.cos(startRad);
-      const y1 = 200 + 180 * Math.sin(startRad);
-      const x2 = 200 + 180 * Math.cos(endRad);
-      const y2 = 200 + 180 * Math.sin(endRad);
+      const x1 = CX + R * Math.cos(startRad);
+      const y1 = CY + R * Math.sin(startRad);
+      const x2 = CX + R * Math.cos(endRad);
+      const y2 = CY + R * Math.sin(endRad);
+      const largeArcFlag = sectorAngle > 180 ? 1 : 0;
 
       const color = PALETTE[idx % PALETTE.length];
+      const textFill = SLICE_TEXT_COLORS[idx % SLICE_TEXT_COLORS.length];
       const midAngle = startAngle + sectorAngle / 2;
       const isPicked = pickedIds.includes(student.id) || manualCalledIds.includes(student.id);
+      const cleanName = cleanDisplayStudentName(student.name).name || student.name;
+      const displayName = truncateKhmerSafe(cleanName, maxGraphemes);
 
       return (
         <g key={student.id}>
-          {/* Slice Path */}
           <path
-            d={`M 200 200 L ${x1} ${y1} A 180 180 0 0 1 ${x2} ${y2} Z`}
+            d={`M ${CX} ${CY} L ${x1} ${y1} A ${R} ${R} 0 ${largeArcFlag} 1 ${x2} ${y2} Z`}
             fill={color}
-            opacity={isPicked ? 0.35 : 1}
+            opacity={isPicked ? 0.32 : 1}
             stroke="#ffffff"
-            strokeWidth="2.5"
-            className="transition-opacity duration-300"
+            strokeWidth={strokeWidth}
           />
-          {/* Student Radial Labels: Written vertically outwards along the spoke (kâm) for maximum fit without truncation */}
-          <g transform={`rotate(${midAngle} 200 200)`}>
+          {/* Radial Khmer-safe label: anchored near outer rim (widest slice area) pointing cleanly toward center, zero letter-spacing so Khmer subscripts/vowels stay intact */}
+          <g transform={`rotate(${midAngle} ${CX} ${CY})`}>
             <text
-              x="245"
-              y="200"
-              fill="#000000"
-              textAnchor="start"
-              dominantBaseline="middle"
-              className="font-black text-[13px] sm:text-sm select-none tracking-tight"
+              x={textOuterX}
+              y={CY}
+              fill={textFill}
+              opacity={isPicked ? 0.55 : 1}
+              textAnchor="end"
+              dominantBaseline="central"
+              textRendering="geometricPrecision"
+              style={{
+                fontFamily: "'Kantumruy Pro', 'Battambang', 'Khmer OS Siemreap', 'Noto Sans Khmer', sans-serif",
+                fontSize: `${fontSize}px`,
+                fontWeight: N > 36 ? 600 : 700,
+                letterSpacing: '0px',
+              }}
+              className="select-none"
             >
-              {student.name}
+              {displayName}
             </text>
           </g>
         </g>
@@ -355,14 +405,18 @@ export default function SpinningWheel({
     });
   };
 
+  const wheelSizeClass = compact
+    ? 'w-[min(86vw,340px)] sm:w-[370px] md:w-[min(34vw,420px)] lg:w-[min(36vw,440px)] aspect-square'
+    : 'w-[min(92vw,370px)] sm:w-[min(84vw,480px)] md:w-[min(54vw,calc(100dvh-215px),540px)] lg:w-[min(56vw,calc(100dvh-200px),620px)] xl:w-[min(58vw,calc(100dvh-190px),680px)] 2xl:w-[min(60vw,calc(100dvh-185px),740px)] aspect-square';
+
   return (
-    <div className="flex flex-col items-center justify-center p-4 my-auto w-full">
+    <div className="flex flex-col items-center justify-center p-2.5 sm:p-4 my-auto w-full">
       {/* Visual Canvas Wheel Area */}
-      <div className="relative w-[280px] h-[280px] sm:w-[320px] sm:h-[320px] md:w-[340px] md:h-[340px] lg:w-[380px] lg:h-[380px] max-w-[95vw] aspect-square flex items-center justify-center mb-6">
-        {/* Pointer Pointer (Static at 12 o'clock) with dynamic matched needle color */}
-        <div className="absolute top-[-8px] scale-125 z-20 pointer-events-none drop-shadow-md transition-all duration-75 active:scale-110">
-          <svg width="24" height="28" viewBox="0 0 24 28" fill="none" className="filter drop-shadow">
-            <path d="M12 28L24 4C24 4 18 0 12 0C6 0 0 4 0 4L12 28Z" fill={needleColor} className="transition-colors duration-100" />
+      <div className={`relative ${wheelSizeClass} flex items-center justify-center mb-4 sm:mb-5`}>
+        {/* Pointer (Static at 12 o'clock) with dynamic matched needle color */}
+        <div className="absolute -top-2.5 scale-125 z-20 pointer-events-none transition-transform duration-75">
+          <svg width="26" height="30" viewBox="0 0 24 28" fill="none">
+            <path d="M12 28L24 4C24 4 18 0 12 0C6 0 0 4 0 4L12 28Z" fill={needleColor} stroke="#ffffff" strokeWidth="1.5" />
           </svg>
         </div>
 
@@ -370,10 +424,10 @@ export default function SpinningWheel({
         <motion.div
           ref={wheelRef}
           animate={controls}
-          className="w-full h-full rounded-full shadow-2xl bg-white dark:bg-[#0e1524] border-8 border-white dark:border-slate-800 p-1 relative overflow-hidden"
+          className="w-full h-full rounded-full shadow-xl bg-white dark:bg-[#0e1524] border-[6px] sm:border-8 border-white dark:border-slate-800 p-0.5 relative overflow-hidden"
           style={{ originX: '50%', originY: '50%' }}
         >
-          <svg viewBox="0 0 400 400" className="w-full h-full overflow-visible">
+          <svg viewBox="0 0 600 600" className="w-full h-full">
             {renderSectors()}
           </svg>
         </motion.div>
@@ -382,9 +436,9 @@ export default function SpinningWheel({
         <button
           onClick={handleSpin}
           disabled={isSpinning || students.length === 0}
-          className="absolute w-16 h-16 bg-white dark:bg-slate-800 rounded-full border-4 border-indigo-600 dark:border-indigo-500 shadow-xl flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-extrabold hover:scale-105 active:scale-95 disabled:scale-100 disabled:opacity-40 transition-all z-10 cursor-pointer"
+          className="absolute w-14 h-14 sm:w-16 sm:h-16 bg-white dark:bg-slate-800 rounded-full border-4 border-indigo-600 dark:border-indigo-500 shadow-lg flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-extrabold hover:scale-105 active:scale-95 disabled:scale-100 disabled:opacity-40 transition-transform z-10 cursor-pointer"
         >
-          <Play className="w-8 h-8 fill-indigo-600 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400" />
+          <Play className="w-7 h-7 sm:w-8 sm:h-8 fill-indigo-600 text-indigo-600 dark:fill-indigo-400 dark:text-indigo-400" />
         </button>
       </div>
 
@@ -595,19 +649,19 @@ export default function SpinningWheel({
               </div>
 
               {/* Student Name */}
-              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-4 tracking-tight">
-                {winnerStudent.name}
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-4">
+                {cleanDisplayStudentName(winnerStudent.name).name || winnerStudent.name}
               </h2>
 
               {/* Badges / Sub info */}
               <div className="flex items-center gap-2 mt-2">
-                {winnerStudent.gender && (
+                {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) && (
                   <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                    winnerStudent.gender === 'ស្រី'
+                    (cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី'
                       ? 'bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-500/20'
                       : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
                   }`}>
-                    {winnerStudent.gender === 'ស្រី' ? t('female') : t('male')}
+                    {(cleanDisplayStudentName(winnerStudent.name).detectedGender || winnerStudent.gender) === 'ស្រី' ? t('female') : t('male')}
                   </span>
                 )}
                 {winnerStudent.studentId && (

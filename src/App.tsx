@@ -48,6 +48,8 @@ import { appToast } from './lib/toast';
 import SidebarNavigation from './components/SidebarNavigation';
 import { BookOpen, FileSpreadsheet } from 'lucide-react';
 import { addActivityPointsToStudent, setActivityScoreForStudent, addGroupWorkPointsToStudent, getCurrentDateScoreSlot } from './lib/scoreUtils';
+import { cleanDisplayStudentName, parseStudentLine } from './lib/studentNameParser';
+import MinimalLoadingOverlay from './components/MinimalLoadingOverlay';
 
 // Lazy-loaded tabs, games, and modals for fast startup on older/low-RAM phones
 const StudentPanel = lazy(() => import('./components/StudentPanel'));
@@ -74,17 +76,8 @@ const LessonsPanel = lazy(() => import('./components/lessons/LessonsPanel'));
 const GoogleSheetsSyncModal = lazy(() => import('./components/GoogleSheetsSyncModal'));
 const AdminAccountsModal = lazy(() => import('./components/AdminAccountsModal'));
 
-const LazyViewFallback: React.FC<{ isDarkMode?: boolean; fullScreen?: boolean }> = ({ isDarkMode = false, fullScreen = false }) => (
-  <div
-    className={`flex items-center justify-center w-full ${fullScreen ? 'min-h-screen min-h-[100dvh]' : 'flex-1 h-full min-h-[240px]'} ${
-      isDarkMode ? 'bg-[#1f1e22] text-slate-300' : 'bg-[#f4f7fb] text-slate-600'
-    }`}
-  >
-    <div className="flex flex-col items-center gap-2.5">
-      <Loader2 className="w-7 h-7 animate-spin text-[#255484] dark:text-sky-400" />
-      <span className="text-xs font-bold opacity-80">កំពុងដំណើរការ...</span>
-    </div>
-  </div>
+const LazyViewFallback: React.FC<{ isDarkMode?: boolean; fullScreen?: boolean }> = ({ fullScreen = false }) => (
+  <MinimalLoadingOverlay variant={fullScreen ? 'fullscreen' : 'inline'} />
 );
 const LEGACY_DEMO_CLASS_ID = 'class-grade-8k1';
 
@@ -1723,6 +1716,7 @@ export default function App() {
     (async () => {
       isHydratingAccountRef.current = true;
       suppressNextAutoSaveRef.current = true;
+      setLoadingCloudData(true);
       clearPendingSaveTimers();
       try {
         if (!getCloudSessionToken()) {
@@ -1819,6 +1813,9 @@ export default function App() {
           }
         }
       } finally {
+        if (!cancelled) {
+          setLoadingCloudData(false);
+        }
         window.setTimeout(() => {
           if (!cancelled && sameAccountId(activeUserIdRef.current, currentTeacher.id)) {
             suppressNextAutoSaveRef.current = false;
@@ -4465,14 +4462,17 @@ export default function App() {
     });
   };
 
-  const addStudent = useCallback(async (name: string) => {
+  const addStudent = useCallback(async (rawInput: string) => {
+    const parsed = parseStudentLine(rawInput);
+    const cleanName = parsed?.name || rawInput.trim();
+    if (!cleanName) return;
     const randomEmoji = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
     const newStudent: Student = {
       id: `s-${Date.now()}-${Math.random()}`,
-      name,
+      name: cleanName,
       score: 0,
       emoji: randomEmoji,
-      gender: 'ប្រុស',
+      gender: parsed?.gender || 'ប្រុស',
       status: 'សកម្ម',
       classId: activeClassId
     };
@@ -4491,14 +4491,17 @@ export default function App() {
   }, [activeClassId, teacher]);
 
   const addStudentDetail = useCallback(async (fields: { name: string; gender: 'ប្រុស' | 'ស្រី'; status: 'ឆ្នើម' | 'សកម្ម' | 'កំពុងរីកចម្រើន' | 'គួរឲ្យបារម្ភ'; classId: string; studentId?: string }) => {
+    const parsed = parseStudentLine(fields.name);
+    const cleanName = parsed?.name || fields.name.trim();
+    const resolvedGender = parsed?.hasExplicitGender ? parsed.gender : fields.gender;
     const randomEmoji = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
     const newStudent: Student = {
       id: `s-${Date.now()}-${Math.random()}`,
       studentId: fields.studentId?.trim() || undefined,
-      name: fields.name,
+      name: cleanName,
       score: 0,
       emoji: randomEmoji,
-      gender: fields.gender,
+      gender: resolvedGender,
       status: fields.status,
       classId: fields.classId
     };
@@ -4539,15 +4542,22 @@ export default function App() {
   ) => {
     const targetClassId = targetClassIdParam || activeClassId;
     const randomEmoji = () => EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
-    const newStudents: Student[] = list.map(item => ({
-      id: `s-${Date.now()}-${Math.random()}`,
-      name: item.name,
-      score: 0,
-      emoji: randomEmoji(),
-      gender: item.gender,
-      status: item.status,
-      classId: targetClassId
-    }));
+    const newStudents: Student[] = list
+      .map((item): Student | null => {
+        const parsed = parseStudentLine(item.name);
+        const cleanName = parsed?.name || item.name.trim();
+        if (!cleanName) return null;
+        return {
+          id: `s-${Date.now()}-${Math.random()}`,
+          name: cleanName,
+          score: 0,
+          emoji: randomEmoji(),
+          gender: parsed?.hasExplicitGender ? parsed.gender : item.gender,
+          status: item.status,
+          classId: targetClassId
+        };
+      })
+      .filter((s): s is Student => s !== null);
 
     const currentTeacherId = teacher?.id || 'local';
     try {
@@ -4583,20 +4593,22 @@ export default function App() {
   ) => {
     const targetClassId = targetClassIdParam || activeClassId;
     const currentTeacherId = teacher?.id || 'local';
-    const cleanNames = names.map(n => n.trim()).filter(Boolean);
+    const parsedEntries = names
+      .map(raw => parseStudentLine(raw))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null && Boolean(entry.name));
     const randomEmoji = () => EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
 
     const targetCls = classes.find(c => c.id === targetClassId);
     const existingCurrent = students.filter(s => isStudentInClass(s, targetClassId, targetCls?.name));
 
     if (mode === 'append') {
-      const newStudents: Student[] = cleanNames.map(name => ({
+      const newStudents: Student[] = parsedEntries.map(entry => ({
         id: `s-${Date.now()}-${Math.random()}`,
-        name,
+        name: entry.name,
         score: 0,
         emoji: randomEmoji(),
-        gender: 'ប្រុស',
-        status: 'សកម្ម',
+        gender: entry.gender,
+        status: entry.status,
         classId: targetClassId
       }));
 
@@ -4620,23 +4632,27 @@ export default function App() {
     const unusedExisting = [...existingCurrent];
     const finalStudents: Student[] = [];
 
-    cleanNames.forEach(name => {
-      const matchIndex = unusedExisting.findIndex(s => s.name.trim().toLowerCase() === name.toLowerCase());
+    parsedEntries.forEach(entry => {
+      const matchIndex = unusedExisting.findIndex(s => {
+        const cleanExisting = cleanDisplayStudentName(s.name).name.toLowerCase();
+        return cleanExisting === entry.name.toLowerCase();
+      });
       if (matchIndex >= 0) {
         const matched = unusedExisting.splice(matchIndex, 1)[0];
         finalStudents.push({
           ...matched,
-          name,
+          name: entry.name,
+          gender: entry.hasExplicitGender ? entry.gender : matched.gender,
           classId: targetClassId
         });
       } else {
         finalStudents.push({
           id: `s-${Date.now()}-${Math.random()}`,
-          name,
+          name: entry.name,
           score: 0,
           emoji: randomEmoji(),
-          gender: 'ប្រុស',
-          status: 'សកម្ម',
+          gender: entry.gender,
+          status: entry.status,
           classId: targetClassId
         });
       }
@@ -5142,6 +5158,7 @@ export default function App() {
 
   return (
     <div className={`flex flex-row h-screen h-[100dvh] w-full max-w-full overflow-hidden pb-[env(safe-area-inset-bottom)] ${isDarkMode ? 'bg-[#1f1e22] text-slate-100 dark' : 'bg-[#f4f7fb] text-slate-900'}`}>
+      {loadingCloudData && <MinimalLoadingOverlay variant="overlay" />}
       {/* Modern Left Vertical Sidebar (Desktop collapsible + Mobile slide-over drawer) */}
       <SidebarNavigation
         isDarkMode={isDarkMode}
@@ -5556,7 +5573,7 @@ export default function App() {
             {/* Sub-Tab 1: Wheel Spin & Student Panel */}
             {wheelSubTab === 'wheel' && (
               <div className="flex-1 flex overflow-hidden">
-                <section className="flex-1 md:basis-3/5 h-full overflow-y-auto flex flex-col bg-slate-50 dark:bg-[#272525]">
+                <section className="flex-1 md:basis-3/5 lg:basis-[65%] xl:basis-[67%] h-full overflow-y-auto flex flex-col bg-slate-50 dark:bg-[#272525]">
                   <SpinningWheel
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
@@ -5579,7 +5596,7 @@ export default function App() {
                   />
                 </section>
                 
-                <aside className="hidden md:block md:basis-2/5 h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
+                <aside className="hidden md:block md:basis-2/5 lg:basis-[35%] xl:basis-[33%] h-full shrink-0 border-l border-slate-200 dark:border-[#333333]">
                   <StudentPanel
                     students={currentClassStudents}
                     pickedIds={currentClassPickedIds}
@@ -5589,6 +5606,7 @@ export default function App() {
                     onAwardActivityPoints={awardStudentActivityPoints}
                     onSetExactActivityScore={handleSetExactActivityScore}
                     onAddStudent={addStudent}
+                    onBulkAddStudents={handleBulkAddStudents}
                     onRemoveStudent={removeStudent}
                     onClearStudents={clearStudents}
                     onSelectStudent={(s) => setSelectedStudentId(s.id)}
@@ -5743,6 +5761,7 @@ export default function App() {
                     className={activeClass?.name || 'ថ្នាក់រៀន'}
                     displayMode={wheelDisplayMode}
                     onToggleDisplayMode={setWheelDisplayMode}
+                    compact={true}
                   />
                 </div>
               ) : (
@@ -5756,6 +5775,7 @@ export default function App() {
                     onAwardActivityPoints={awardStudentActivityPoints}
                     onSetExactActivityScore={handleSetExactActivityScore}
                     onAddStudent={addStudent}
+                    onBulkAddStudents={handleBulkAddStudents}
                     onRemoveStudent={removeStudent}
                     onClearStudents={clearStudents}
                     onSelectStudent={(s) => setSelectedStudentId(s.id)}

@@ -11,6 +11,7 @@ import { getCurrentDateScoreSlot, getStudentCurrentWeekActivityScore } from '../
 import { playTickSound, playWinnerSound } from '../lib/soundUtils';
 import { useLanguage } from '../context/LanguageContext';
 import ListPaginationBar from './ListPaginationBar';
+import { cleanDisplayStudentName, parseBulkStudentText } from '../lib/studentNameParser';
 
 interface StudentPanelProps {
   students: Student[];
@@ -21,6 +22,7 @@ interface StudentPanelProps {
   onAwardActivityPoints?: (studentId: string, points: number) => void;
   onSetExactActivityScore?: (studentId: string, exactScore: number) => void;
   onAddStudent: (name: string) => void;
+  onBulkAddStudents?: (list: { name: string; gender: 'ប្រុស' | 'ស្រី'; status: 'ឆ្នើម' | 'សកម្ម' | 'កំពុងរីកចម្រើន' | 'គួរឲ្យបារម្ភ' }[]) => void;
   onRemoveStudent: (id: string) => void;
   onClearStudents: () => void;
   onSelectStudent: (student: Student) => void;
@@ -44,6 +46,7 @@ export default function StudentPanel({
   onAwardActivityPoints,
   onSetExactActivityScore,
   onAddStudent, 
+  onBulkAddStudents,
   onRemoveStudent, 
   onClearStudents,
   onSelectStudent,
@@ -95,8 +98,20 @@ export default function StudentPanel({
   };
 
   const handleBulkAdd = (text: string) => {
-    const names = text.split('\n').filter(n => n.trim());
-    names.forEach(name => onAddStudent(name.trim()));
+    const parsed = parseBulkStudentText(text);
+    if (parsed.length > 0) {
+      if (onBulkAddStudents) {
+        onBulkAddStudents(
+          parsed.map((item) => ({
+            name: item.name,
+            gender: item.gender,
+            status: item.status,
+          }))
+        );
+      } else {
+        parsed.forEach((item) => onAddStudent(`${item.name}\t${item.gender}`));
+      }
+    }
     setBulkText('');
     setShowBulkInput(false);
   };
@@ -307,13 +322,19 @@ export default function StudentPanel({
           >
             <div className="bg-white dark:bg-slate-900 border-2 border-indigo-100 dark:border-indigo-950/30 rounded-2xl p-4 shadow-inner">
               <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase mb-2">
-                {language === 'km' ? 'បញ្ចូលឈ្មោះច្រើន (មួយជួរ ឈ្មោះមួយ)' : 'Bulk Add Students (One name per line)'}
+                {language === 'km'
+                  ? 'បញ្ចូលឈ្មោះច្រើន (អាចបិទភ្ជាប់ ឈ្មោះ + ភេទ ស្វ័យប្រវត្តិ)'
+                  : 'Bulk Add Students (Auto-splits Name & Gender)'}
               </p>
               <textarea
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
                 className="w-full h-32 p-3 text-sm border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-none bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                placeholder={language === 'km' ? 'ឈ្មោះសិស្ស ១&#10;ឈ្មោះសិស្ស ២...' : 'Student Name 1&#10;Student Name 2...'}
+                placeholder={
+                  language === 'km'
+                    ? 'កុសល រតនា\tប្រុស\nសាន ស្រីរ័ត្ន\tស្រី'
+                    : 'Kosal Ratana\tM\nSan Sreyroth\tF'
+                }
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && e.ctrlKey) {
                     e.preventDefault();
@@ -400,7 +421,7 @@ export default function StudentPanel({
                 ) : (
                   <span className="text-4xl">{selectedStudent.emoji}</span>
                 )}
-                <span>{selectedStudent.name}</span>
+                <span>{cleanDisplayStudentName(selectedStudent.name).name || selectedStudent.name}</span>
               </h3>
               <div className={`flex items-center justify-center gap-1.5 font-bold text-xs ${
                 isDarkMode ? 'text-slate-300' : 'text-red-700/60'
@@ -483,18 +504,27 @@ export default function StudentPanel({
 
                 <div className="min-w-0 cursor-pointer" onClick={() => setEditingProfileStudent(student)}>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <p className={`font-semibold leading-none truncate ${selectedStudent?.id === student.id ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-800 dark:text-slate-200'}`}>
-                      {student.name}
-                    </p>
-                    {student.gender && (
-                      <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
-                        student.gender === 'ស្រី'
-                          ? 'bg-pink-100 dark:bg-pink-950/60 text-pink-600 dark:text-pink-400 border border-pink-200 dark:border-pink-800'
-                          : 'bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
-                      }`}>
-                        {student.gender}
-                      </span>
-                    )}
+                    {(() => {
+                      const cleaned = cleanDisplayStudentName(student.name);
+                      const displayName = cleaned.name || student.name;
+                      const displayGender = cleaned.detectedGender || student.gender;
+                      return (
+                        <>
+                          <p className={`font-semibold leading-snug truncate ${selectedStudent?.id === student.id ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-800 dark:text-slate-200'}`}>
+                            {displayName}
+                          </p>
+                          {displayGender && (
+                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                              displayGender === 'ស្រី'
+                                ? 'bg-pink-100 dark:bg-pink-950/60 text-pink-600 dark:text-pink-400 border border-pink-200 dark:border-pink-800'
+                                : 'bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
+                            }`}>
+                              {displayGender}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                     {manualCalledIds.includes(student.id) ? (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 rounded">
                         {language === 'km' ? 'គ្រូហៅ' : 'Teacher'}

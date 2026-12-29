@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.0.2';
+export const APP_VERSION = '3.1.0';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 export const LAST_UPDATED = '2026-12-28';
 
@@ -12,6 +12,24 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '3.1.0',
+    date: '2026-12-28',
+    titleKm: 'ពង្រីកកងបង្វិលសម្រាប់ថ្នាក់ធំ បំបែកឈ្មោះ-ភេទស្វ័យប្រវត្តិ និងផ្ទាំងផ្ទុកស្រាល',
+    titleEn: 'Larger Khmer-Safe Spinning Wheel, Auto Name/Gender Parser & Minimal Loader',
+    changesKm: [
+      'ពង្រីកទំហំកងបង្វិលឱ្យធំច្បាស់សម្រាប់សិស្ស ៥០-៦០+ នាក់ ដោយកែតម្រូវទំហំអក្សរស្វ័យប្រវត្តិ និងរក្សាជើងអក្សរខ្មែរមិនឱ្យដាច់ឬជាន់គ្នា',
+      'បំបែក «ឈ្មោះ» និង «ភេទ (ប្រុស/ស្រី)» ស្វ័យប្រវត្តិពេលបិទភ្ជាប់ឬបន្ថែមច្រើន ហើយកងបង្វិលបង្ហាញតែឈ្មោះសិស្សស្អាតប៉ុណ្ណោះ',
+      'កែសម្រួលឧទាហរណ៍ប្រអប់ឈ្មោះគណនីលើផ្ទាំងចូលគណនីទៅជា «ឧ. Steve.job»',
+      'បន្ថែមផ្ទាំងផ្ទុក CSS ស្រាលបំផុត (ពណ៌ #FAF9F6 និងរង្វង់ពណ៌ #1B5E63 / #D4A34A) ដើម្បីដំណើរការរលូនលើទូរស័ព្ទចាស់ៗ',
+    ],
+    changesEn: [
+      'Enlarged the spinning wheel for 50-60+ students with dynamic radial sizing and fixed Khmer SVG shaping',
+      'Auto-split Name and Gender on bulk paste/add so gender fills cleanly and the wheel displays only clean student names',
+      'Updated the Sign In username placeholder to "ឧ. Steve.job"',
+      'Added an ultra-lightweight flat CSS-only loading indicator (#FAF9F6 background, teal/gold ring, two Khmer lines) for older phones',
+    ],
+  },
   {
     version: '3.0.2',
     date: '2026-12-28',

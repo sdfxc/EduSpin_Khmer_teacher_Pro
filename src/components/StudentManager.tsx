@@ -25,6 +25,7 @@ import {
   triggerDebouncedSheetsAutoSync,
   subscribeSheetsConfigFromCloud
 } from '../lib/googleSheetsService';
+import { parseBulkStudentText, parseStudentLine } from '../lib/studentNameParser';
 
 interface StudentManagerProps {
   students: Student[];
@@ -672,45 +673,30 @@ export default function StudentManager({
 
   const handleBulkTextChange = (text: string) => {
     setBulkTextInput(text);
-    const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-    
+    const parsedRows = parseBulkStudentText(text);
+
     setParsedStudents(prev => {
-      return lines.map((name, i) => {
+      return parsedRows.map((row, i) => {
         const existing = prev[i];
-        if (existing && existing.name === name) {
-          return existing;
+        if (existing && existing.name === row.name) {
+          return row.hasExplicitGender
+            ? { ...existing, gender: row.gender }
+            : existing;
         }
 
-        const existingByName = prev.find(s => s.name === name);
+        const existingByName = prev.find(s => s.name === row.name);
         if (existingByName) {
           return {
-            name,
-            gender: existingByName.gender,
+            name: row.name,
+            gender: row.hasExplicitGender ? row.gender : existingByName.gender,
             status: existingByName.status
           };
         }
 
-        // Guess gender slightly for better UX
-        let defaultGender: 'ប្រុស' | 'ស្រី' = 'ប្រុស';
-        const lowerName = name.toLowerCase();
-        if (
-          lowerName.includes('ស្រី') || 
-          lowerName.includes('កញ្ញា') ||
-          lowerName.endsWith('ណា') ||
-          lowerName.endsWith('នី') ||
-          lowerName.endsWith('លាភ') ||
-          lowerName.endsWith('លីន') ||
-          lowerName.endsWith('ទេវី') ||
-          lowerName.endsWith('ម៉ា') ||
-          lowerName.endsWith('ផល្លា')
-        ) {
-          defaultGender = 'ស្រី';
-        }
-        
         return {
-          name,
-          gender: defaultGender,
-          status: 'សកម្ម' as const
+          name: row.name,
+          gender: row.gender,
+          status: row.status
         };
       });
     });
@@ -750,10 +736,13 @@ export default function StudentManager({
   const handleSingleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (newName.trim()) {
+      const parsed = parseStudentLine(newName);
+      const cleanName = parsed?.name || newName.trim();
+      const resolvedGender = parsed?.hasExplicitGender ? parsed.gender : newGender;
       onAddStudentDetail({
         studentId: newStudentId.trim() || undefined,
-        name: newName.trim(),
-        gender: newGender,
+        name: cleanName,
+        gender: resolvedGender,
         status: newStatus,
         classId: newClassId
       });
@@ -1529,13 +1518,13 @@ export default function StudentManager({
 
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                  បិទភ្ជាប់ (Paste) ឈ្មោះសិស្ស (មួយជួរ មួយឈ្មោះ)៖
+                  បិទភ្ជាប់ (Paste) ឈ្មោះសិស្ស (អាចបិទភ្ជាប់ ឈ្មោះ និងភេទ ប្រុស/ស្រី វានឹងបំបែកស្វ័យប្រវត្តិ)៖
                 </label>
                 <textarea
                   rows={5}
                   value={bulkTextInput}
                   onChange={(e) => handleBulkTextChange(e.target.value)}
-                  placeholder="សុខ រីបុល&#10;ចាន់ ថាវី&#10;កែវ សុផល..."
+                  placeholder={'កុសល រតនា\tប្រុស\nសាន ស្រីរ័ត្ន\tស្រី\nកែវ សុផល ប្រុស'}
                   className="w-full p-3 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
               </div>
